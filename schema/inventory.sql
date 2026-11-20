@@ -90,7 +90,7 @@ CREATE TABLE units (
 CREATE INDEX ix_units_project_status ON units (project_id, status);
 CREATE INDEX ix_units_project_type ON units (project_id, unit_type_id);
 CREATE INDEX ix_units_organization_id ON units (organization_id);
--- The booking reference (units -> bookings) is added by the bookings migration (step 5).
+-- A booking reference on a unit is added by the booking migration, when bookings exist.
 
 -- Append-only record of every status change: who, when, why.
 CREATE TABLE unit_status_history (
@@ -128,7 +128,7 @@ CREATE TABLE unit_holds (
   unit_id          uuid         NOT NULL,
   held_by          uuid REFERENCES users (id) ON DELETE SET NULL,
   held_by_label    varchar(150) NOT NULL,
-  lead_id          uuid,                                   -- FK to leads added by the leads migration (step 3)
+  lead_id          uuid,                                   -- FK to leads is added by the leads migration, when leads exist
   note             varchar(300),
   expires_at       timestamptz  NOT NULL,
   extended_at      timestamptz,                            -- a hold can be extended once, by a manager
