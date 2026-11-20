@@ -17,8 +17,9 @@ itself (done outside, only the reference is recorded), and tax returns (no TDS o
 
 ## 2. Concepts
 
-- **Partner**: a firm or an individual. Belongs to the organization. Status `pending`, `active`, `suspended`,
-  `terminated`.
+- **Partner**: a person who brings buyers, with an optional company or firm name. Belongs to the organization. Has a
+  **partner code** (for example `BON076`), a status (`pending`, `active`, `suspended`, `terminated`), labels, a source
+  manager (the staff member who manages them), a locality and a pincode.
 - **Empanelment**: a partner is allowed to work on a project, optionally with a commission rule of their own.
 - **Commission rule**: a rate, a basis (agreement value or base price), GST, and **tranches** (when it is paid, in
   parts that add up to 100 percent).
@@ -27,6 +28,12 @@ itself (done outside, only the reference is recorded), and tax returns (no TDS o
 
 ## 3. Partner onboarding and data
 
+- **The Partner List** is the main screen. Its columns are name, partner code, status, company or firm name, email,
+  mobile, and a row action menu. Its filters are status, label, source manager, locality and pincode, with a search box
+  (name, company, partner code), **Download**, and **Bulk actions**. Calling or messaging a partner uses the mobile
+  number, nothing is stored for it. The list is ordered by partner code, newest first.
+- The partner code is made by the system: the organization's prefix (setting `partners.code_prefix`) and a number
+  that never repeats, taken from an atomic counter. It is unique in the organization and cannot be edited.
 - Created as `pending`. Activation (`partners.approve`) needs a PAN, bank details, and the approval itself (the
   database refuses an `active` partner without them). If the organization setting `partners.require_rera` is on (the
   default), a RERA number is needed too.
@@ -127,15 +134,19 @@ note) or `waived` (with a reason). Open recoveries are listed. The cancellation 
 
 Partners belong to the organization (`/api/v1/partners/...`). Rules and the payout queue sit under
 `/api/v1/projects/{project_id}/...` where they are about one project. Every call is scoped to the caller's
-organization, and another organization's ids return 404. Lists use keyset pagination, limit capped at 100. Money is
+organization, and another organization's ids return 404. Lists use keyset pagination, limit capped at 100, except the Partner List (see its row). Money is
 returned as strings.
 
 ### Reads
 
 | Endpoint | Permission | Serves |
 |---|---|---|
-| `GET /partners` | `partners.view` | The list. Filters: `status`, `project_id`, `q`. Each row has leads, bookings, agreement value, and commission accrued, approved and paid, all from two grouped queries joined after grouping. |
-| `GET /partners/{id}` | `partners.view` | Profile with last four of PAN and account, empanelments, document list, and the summary. |
+| `GET /partners` | `partners.view` | The Partner List. Filters: `status`, `label`, `source_manager_id`, `locality`, `postal_code`, `q`. Returns exactly the list columns (name, code, status, company, email, mobile), nothing else, so it stays cheap. Paged with `page` and `rows` (20, 50 or 100) and returns the total, because the screen shows "1 to 20 of 75" and page numbers. A partner list is small, so this is the one list that does not use keyset paging. |
+| `GET /partners/facets` | `partners.view` | The values for the label, source manager, locality and pincode filters, in one query. |
+| `GET /partners/export` | `partners.view` | **Download**: the same filters and the same columns, CSV or XLSX, streamed, at most 50,000 rows, formula injection guarded, audited with the row count. |
+| `GET /partners/{id}` | `partners.view` | Profile with last four of PAN and account, empanelments, document list, and the summary: leads, bookings, agreement value, and commission accrued, approved and paid, from two grouped queries joined after grouping. |
+| `GET /partners/report` | `partners.view` | **View reports**: the same summary for every partner over a date range (`from`, `to`), with the list filters, paged, and exportable. |
+| `GET /projects/{pid}/leads?has_partner=true` | `sales.view` | The **Leads** page under Partners: the leads list from the leads feature, filtered to leads that came through a partner (`has_partner`, `partner_id`), with the partner shown on each row. It uses the leads filter object. |
 | `GET /partners/{id}/statement` | `partners.view` | Bookings and commission for a date range, as JSON or CSV, for settling with the partner. Formula-injection guarded. |
 | `GET /projects/{pid}/commission-rules` | `partners.view` | Rules with their tranches. |
 | `GET /commissions` | `partners.view` | Filters: `partner_id`, `project_id`, `booking_id`, `status`. |
@@ -149,6 +160,7 @@ returned as strings.
 |---|---|---|
 | `POST /partners`, `PATCH /partners/{id}` | `partners.manage` | Create and edit. `PATCH` needs `version` and never changes status. |
 | `POST /partners/{id}/actions` | per action | `approve`, `suspend`, `reactivate`, `terminate`, `reveal_pan`, `reveal_bank`. |
+| `POST /partners/actions` | per action | **Bulk actions** from the list: `add_label`, `remove_label`, `assign_source_manager`, `suspend`, `reactivate`. Either `partner_ids` or the same filters as the list. It is the same code as the single action, and returns changed and skipped counts with the reason for each skip. One audit entry per call. |
 | `PUT /partners/{id}/projects` | `partners.manage` | Replace the set of empanelments and each rule. |
 | `POST /projects/{pid}/commission-rules`, `PATCH .../{id}` | `partners.manage` | A rule with its tranches in one body, checked together. |
 | `POST /commissions/actions` | `partners.approve` | `recalculate`, `reattribute`, `create_missing`. |
@@ -188,7 +200,8 @@ Module `app/modules/partners/`, same layout as the others.
 
 ## 10. Performance and resources
 
-- Indexes: keyset `(organization_id, created_at DESC, id DESC)`, `(organization_id, status)`, trigram on the name,
+- Indexes: the unique partner code (the list order), `(organization_id, status)`, trigram on name, company and code, a
+  GIN index on labels, source manager, locality and pincode,
   the payout queue `(status, eligible_at)` for eligible and approved only, and pending installments by trigger.
 - Eligibility looks only at the installments of one booking, so an event never scans the table.
 - Every list is bounded. Statements stream in batches. No in-process cache and no new timer. The leak probe gets a
@@ -208,13 +221,17 @@ Module `app/modules/partners/`, same layout as the others.
 - Attribution: a partner not empanelled is rejected at the database, the protection period blocks a second claim, and
   attribution is locked after an approval.
 - Encryption: PAN and account numbers are not in any response, log or audit entry, and reveal is audited.
-- Totals: partner list totals are correct for a partner with many bookings and many installments.
+- Totals: partner summary totals are correct for a partner with many bookings and many installments.
+- Partner List: each filter alone and combined, the search box, paging with the total, the partner code is unique and
+  never reused (two partners created at once get different codes), and download returns the same rows as the list.
+- Bulk actions: add and remove a label, assign a source manager, with ids and with filters, and skipped rows are
+  reported with a reason.
 - Tenancy and permissions on every endpoint. `alembic check` and the migration round trip pass.
 
 ## 12. Defaults chosen (change here if wrong)
 
 - Commission is calculated on the agreement value, unless the rule says base price.
 - A rule has at most one default per project at a time, and the commission is created at booking.
-- Protection period 90 days. RERA number required to activate a partner.
+- Partner codes use the organization's prefix and three digits (`BON076`). Protection period 90 days. RERA number required to activate a partner.
 - Approval and payment are two different people.
 - A paid commission on a cancelled booking is recorded as recoverable, not taken back automatically.

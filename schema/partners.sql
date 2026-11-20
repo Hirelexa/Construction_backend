@@ -17,18 +17,32 @@ CREATE EXTENSION IF NOT EXISTS btree_gist;
 -- Partners
 -- ---------------------------------------------------------------------------
 
+-- Partner codes (BON076): the next number is taken with one atomic upsert, per organization:
+--   INSERT ... ON CONFLICT (organization_id) DO UPDATE SET last_number = partner_counters.last_number + 1 RETURNING last_number
+-- The prefix is an organization setting (`partners.code_prefix`), the number is padded to three digits.
+CREATE TABLE partner_counters (
+  organization_id  uuid   PRIMARY KEY REFERENCES organizations (id) ON DELETE CASCADE,
+  last_number      bigint NOT NULL DEFAULT 0 CHECK (last_number >= 0)
+);
+
 -- A partner belongs to the organization and is empanelled for chosen projects (partner_projects).
+-- The columns of the Partner List screen are: name, partner code, status, company or firm name, email, mobile.
+-- The filters are: status, label, source manager, locality, pincode.
 CREATE TABLE partners (
   id                    uuid PRIMARY KEY,
   organization_id       uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
-  name                  varchar(200) NOT NULL,                -- the firm, or the person
-  partner_type          varchar(10)  NOT NULL CHECK (partner_type IN ('firm', 'individual')),
-  contact_name          varchar(150),
-  phone_e164            varchar(20),
+  partner_code          varchar(20)  NOT NULL CHECK (partner_code ~ '^[A-Z0-9-]{3,20}$'),
+  name                  varchar(200) NOT NULL,                -- the person
+  company_name          varchar(200),                         -- NULL for someone working on their own
+  phone_e164            varchar(20),                          -- the mobile number
   email                 citext,
+  labels                text[]       NOT NULL DEFAULT '{}',
+  source_manager_id     uuid REFERENCES users (id) ON DELETE SET NULL,   -- the staff member who manages this partner
   address_line          varchar(300),
+  locality              varchar(100),
   city                  varchar(100),
   state                 varchar(100),
+  postal_code           varchar(10),                          -- the pincode
   rera_number           varchar(60),
   gst_number            varchar(15)
                         CHECK (gst_number ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'),
@@ -62,13 +76,19 @@ CREATE TABLE partners (
   ),
   CONSTRAINT ck_partners_status_reason CHECK (status NOT IN ('suspended', 'terminated') OR status_reason IS NOT NULL),
   CONSTRAINT ck_partners_has_contact CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL),
+  UNIQUE (organization_id, partner_code),
   UNIQUE (id, organization_id)
 );
 CREATE UNIQUE INDEX uq_partners_pan ON partners (organization_id, pan_hash) WHERE pan_hash IS NOT NULL;
 CREATE UNIQUE INDEX uq_partners_rera ON partners (organization_id, rera_number) WHERE rera_number IS NOT NULL;
 CREATE INDEX ix_partners_status ON partners (organization_id, status);
-CREATE INDEX ix_partners_name_trgm ON partners USING gin (name gin_trgm_ops);
-CREATE INDEX ix_partners_keyset ON partners (organization_id, created_at DESC, id DESC);
+-- The search box on the list: name, company, partner code.
+CREATE INDEX ix_partners_search_trgm ON partners USING gin
+  ((name || ' ' || COALESCE(company_name, '') || ' ' || partner_code) gin_trgm_ops);
+CREATE INDEX ix_partners_labels ON partners USING gin (labels);
+CREATE INDEX ix_partners_source_manager ON partners (organization_id, source_manager_id) WHERE source_manager_id IS NOT NULL;
+CREATE INDEX ix_partners_locality ON partners (organization_id, locality) WHERE locality IS NOT NULL;
+CREATE INDEX ix_partners_postal_code ON partners (organization_id, postal_code) WHERE postal_code IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- Commission rules
@@ -351,7 +371,7 @@ CREATE TRIGGER commission_events_append_only BEFORE UPDATE OR DELETE ON commissi
 -- Row level security (same pattern as schema/auth.sql)
 -- ---------------------------------------------------------------------------
 -- Enabled with a policy on organization_id = current_setting('app.org_id', true)::uuid for:
--- partners, commission_rules, commission_rule_tranches, partner_projects, commissions, commission_installments,
+-- partner_counters, partners, commission_rules, commission_rule_tranches, partner_projects, commissions, commission_installments,
 -- commission_events.
 --
 -- Also needed in the auth schema: add 'Partners' to audit_log.category's CHECK list.
