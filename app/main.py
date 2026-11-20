@@ -15,6 +15,7 @@ from app.core.middleware import RequestIdMiddleware
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
 from app.db.session import create_engine, create_session_factory
+from app.modules.auth.internal_router import router as internal_router
 from app.modules.health.router import router as health_router
 
 
@@ -60,5 +61,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(health_router)
+    app.include_router(internal_router)
     app.include_router(api_router)
     return app

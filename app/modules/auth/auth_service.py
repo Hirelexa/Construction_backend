@@ -182,6 +182,20 @@ class AuthService:
         await self.session.commit()
         raise InvalidCredentialsError
 
+    async def issue_session(
+        self, user: User, organization: Organization, client: ClientInfo, *, remember: bool = False
+    ) -> IssuedSession:
+        """Start a new login session for a user who has just proved who they are another way
+        (accepting an invitation). Does not commit: the caller's transaction does."""
+        return await self._issue(
+            user,
+            organization,
+            family_id=uuid.uuid4(),
+            expires_at=None,
+            persistent=remember,
+            client=client,
+        )
+
     # --- refresh and logout --------------------------------------------------------------------
 
     async def refresh(self, raw_token: str | None, client: ClientInfo) -> IssuedSession:

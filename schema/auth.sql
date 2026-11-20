@@ -98,6 +98,8 @@ CREATE UNIQUE INDEX uq_invitations_open_email
 CREATE TABLE password_reset_tokens (
   id          uuid PRIMARY KEY,
   user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  -- Lets the anonymous reset endpoint bind the organization before it touches the user (RLS).
+  organization_id uuid    NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
   token_hash  char(64)    NOT NULL UNIQUE,
   expires_at  timestamptz NOT NULL,
   used_at     timestamptz,
@@ -230,3 +232,15 @@ CREATE POLICY role_permissions_tenant ON role_permissions
 CREATE POLICY audit_log_select ON audit_log FOR SELECT USING (organization_id = app_org_id());
 CREATE POLICY audit_log_insert ON audit_log FOR INSERT
   WITH CHECK (organization_id IS NULL OR organization_id = app_org_id());
+
+-- Invitations (migration 0005). Accepting one is anonymous: the request may read and consume exactly
+-- the invitation whose token hash it holds (`app.invite_hash`), and may look up one email for an
+-- existing open invitation (the login email). Everything else is by organization.
+ALTER TABLE invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE invitations FORCE ROW LEVEL SECURITY;
+CREATE FUNCTION app_invite_hash() RETURNS text LANGUAGE sql STABLE AS
+  $$ SELECT NULLIF(current_setting('app.invite_hash', true), '') $$;
+CREATE POLICY invitations_tenant ON invitations USING (organization_id = app_org_id());
+CREATE POLICY invitations_token ON invitations FOR ALL
+  USING (token_hash = app_invite_hash()) WITH CHECK (token_hash = app_invite_hash());
+CREATE POLICY invitations_email_lookup ON invitations FOR SELECT USING (email = app_login_email());

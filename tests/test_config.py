@@ -13,6 +13,7 @@ SAFE_PRODUCTION: dict[str, object] = {
     "support_key_hashes": "ops-1:" + "a" * 64,
     "smtp_host": "smtp.example.test",
     "auth_cookie_secure": True,
+    "app_base_url": "https://app.example.test",
     "cors_origins": "https://app.example.test",
     # Explicit, because the test environment sets cheap argon2 values for speed.
     "argon2_time_cost": 3,
@@ -66,6 +67,7 @@ def test_a_complete_production_configuration_is_accepted() -> None:
         ({"cors_origins": "https://app.example.test,*"}, "CORS_ORIGINS"),
         ({"smtp_host": None}, "SMTP_HOST"),
         ({"auth_cookie_secure": False}, "AUTH_COOKIE_SECURE"),
+        ({"app_base_url": "http://app.example.test"}, "APP_BASE_URL"),
         ({"argon2_time_cost": 1}, "ARGON2"),
         ({"argon2_memory_kib": 1024}, "ARGON2"),
     ],

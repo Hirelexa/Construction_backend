@@ -159,6 +159,7 @@ def test_the_console_backend_is_refused_in_production() -> None:
         support_key_hashes="ops:" + "a" * 64,
         smtp_host="smtp.example.test",
         auth_cookie_secure=True,
+        app_base_url="https://app.example.test",
         argon2_time_cost=3,  # explicit: the test environment sets cheap values for speed
         argon2_memory_kib=65536,
     )

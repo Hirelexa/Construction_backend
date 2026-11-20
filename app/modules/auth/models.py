@@ -19,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import CITEXT
+from sqlalchemy.dialects.postgresql import CITEXT, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -144,4 +144,75 @@ class RefreshToken(UUIDPrimaryKeyMixin, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # absolute limit
     last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # idle limit
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Invitation(UUIDPrimaryKeyMixin, Base):
+    """A pending invitation. The user row is created only when it is accepted.
+
+    The emailed token is 32 random bytes; only its SHA-256 is stored. Single use, 7 days. At most
+    one open invitation per email and organization (a partial unique index); inviting again revokes
+    the previous one first, which is also how "resend" works.
+    """
+
+    __tablename__ = "invitations"
+    __table_args__ = (
+        Index(
+            "uq_invitations_open_email",
+            "organization_id",
+            "email",
+            unique=True,
+            postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("roles.id", ondelete="RESTRICT"), index=True
+    )
+    email: Mapped[str] = mapped_column(CITEXT)
+    name: Mapped[str | None] = mapped_column(String(150))  # prefilled for the first admin
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    invited_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )  # NULL when created by support
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    role: Mapped[Role] = relationship(lazy="joined")
+
+
+class PasswordResetToken(UUIDPrimaryKeyMixin, Base):
+    """Same pattern as invitations: hashed token, single use, 30 minutes."""
+
+    __tablename__ = "password_reset_tokens"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # Lets the anonymous reset endpoint bind the organization before it touches the user (RLS).
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class IdempotencyKey(Base):
+    """Support registration must not create two organizations when a request is retried."""
+
+    __tablename__ = "idempotency_keys"
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    request_hash: Mapped[str] = mapped_column(
+        String(64)
+    )  # the same key with another body is refused
+    response_code: Mapped[int]
+    response_body: Mapped[dict[str, object]] = mapped_column(JSONB)  # never holds a token or link
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

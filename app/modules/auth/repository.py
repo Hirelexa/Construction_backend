@@ -6,12 +6,36 @@ users (docs/AUTH_REQUIREMENTS.md section 7). Row level security backs this up in
 
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
 
-from sqlalchemy import insert, select
+from sqlalchemy import (
+    DateTime,
+    cast,
+    delete,
+    func,
+    insert,
+    literal,
+    null,
+    or_,
+    select,
+    union_all,
+    update,
+)
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import lazyload
 
-from app.modules.auth.models import AuditLog, Organization, Role, User
+from app.modules.auth.models import (
+    AuditLog,
+    IdempotencyKey,
+    Invitation,
+    Organization,
+    PasswordResetToken,
+    RefreshToken,
+    Role,
+    User,
+)
 
 
 class AuthRepository:
@@ -56,6 +80,37 @@ class AuthRepository:
         )
         return result.all()
 
+    async def role_usage(self, organization_id: uuid.UUID, role_id: uuid.UUID) -> tuple[int, int]:
+        """How many users and open invitations use this role."""
+        users = await self.session.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(User.organization_id == organization_id, User.role_id == role_id)
+        )
+        invites = await self.session.scalar(
+            select(func.count())
+            .select_from(Invitation)
+            .where(
+                Invitation.organization_id == organization_id,
+                Invitation.role_id == role_id,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+        )
+        return users or 0, invites or 0
+
+    async def user_counts_by_role(self, organization_id: uuid.UUID) -> dict[uuid.UUID, int]:
+        rows = await self.session.execute(
+            select(User.role_id, func.count())
+            .where(User.organization_id == organization_id)
+            .group_by(User.role_id)
+        )
+        return {role_id: count for role_id, count in rows.all()}
+
+    async def delete_role(self, role: Role) -> None:
+        await self.session.delete(role)
+        await self.session.flush()
+
     # --- users ---------------------------------------------------------------------------------
 
     async def add_user(self, user: User) -> User:
@@ -91,6 +146,280 @@ class AuthRepository:
         """(Re)load ``user.role``. Call after the organization is bound."""
         await self.session.refresh(user, attribute_names=["role"])
 
+    async def lock_active_administrators(self, organization_id: uuid.UUID) -> list[uuid.UUID]:
+        """Lock the organization's active Administrators and return their ids.
+
+        Two admins removing each other at once would otherwise leave zero (section 6): the second
+        transaction waits here until the first has committed, then sees the real count.
+        """
+        rows = await self.session.execute(
+            select(User.id)
+            .join(Role, Role.id == User.role_id)
+            .where(
+                User.organization_id == organization_id,
+                User.status == "active",
+                Role.is_system.is_(True),
+            )
+            .with_for_update(of=User)
+        )
+        return [row[0] for row in rows.all()]
+
+    async def list_members(
+        self, organization_id: uuid.UUID, *, limit: int, offset: int, query: str | None
+    ) -> tuple[list[Any], int]:
+        """Users and pending invitations as one list (pending ones show as "invited")."""
+        users = (
+            select(
+                literal("user").label("kind"),
+                User.id.label("id"),
+                User.name.label("name"),
+                cast(User.email, User.email.type).label("email"),
+                User.role_id.label("role_id"),
+                Role.name.label("role_name"),
+                User.status.label("status"),
+                User.last_login_at.label("last_login_at"),
+                cast(null(), DateTime(timezone=True)).label("expires_at"),
+                User.created_at.label("created_at"),
+            )
+            .join(Role, Role.id == User.role_id)
+            .where(User.organization_id == organization_id)
+        )
+        invitations = (
+            select(
+                literal("invitation").label("kind"),
+                Invitation.id,
+                func.coalesce(Invitation.name, "").label("name"),
+                cast(Invitation.email, Invitation.email.type).label("email"),
+                Invitation.role_id,
+                Role.name.label("role_name"),
+                literal("invited").label("status"),
+                cast(null(), DateTime(timezone=True)).label("last_login_at"),
+                Invitation.expires_at.label("expires_at"),
+                Invitation.created_at.label("created_at"),
+            )
+            .join(Role, Role.id == Invitation.role_id)
+            .where(
+                Invitation.organization_id == organization_id,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+        )
+        if query:
+            needle = f"%{query.lower()}%"
+            users = users.where(or_(func.lower(User.name).like(needle), User.email.ilike(needle)))
+            invitations = invitations.where(
+                or_(
+                    func.lower(func.coalesce(Invitation.name, "")).like(needle),
+                    Invitation.email.ilike(needle),
+                )
+            )
+        combined = union_all(users, invitations).subquery()
+        total = await self.session.scalar(select(func.count()).select_from(combined)) or 0
+        rows = await self.session.execute(
+            select(combined).order_by(combined.c.name, combined.c.email).limit(limit).offset(offset)
+        )
+        return list(rows.all()), total
+
+    # --- invitations ---------------------------------------------------------------------------
+
+    async def add_invitation(self, invitation: Invitation) -> Invitation:
+        self.session.add(invitation)
+        await self.session.flush()
+        return invitation
+
+    async def get_open_invitation(
+        self, organization_id: uuid.UUID, invitation_id: uuid.UUID
+    ) -> Invitation | None:
+        result = await self.session.execute(
+            select(Invitation).where(
+                Invitation.organization_id == organization_id,
+                Invitation.id == invitation_id,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_open_admin_invitation(self, organization_id: uuid.UUID) -> Invitation | None:
+        result = await self.session.execute(
+            select(Invitation)
+            .join(Role, Role.id == Invitation.role_id)
+            .where(
+                Invitation.organization_id == organization_id,
+                Role.is_system.is_(True),
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+            .order_by(Invitation.created_at.desc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def revoke_open_invitations(
+        self, organization_id: uuid.UUID, email: str, now: datetime
+    ) -> int:
+        result = await self.session.execute(
+            update(Invitation)
+            .where(
+                Invitation.organization_id == organization_id,
+                Invitation.email == email,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        return int(result.rowcount or 0)  # type: ignore[attr-defined]
+
+    async def open_invitation_for_email_exists(self, email: str) -> bool:
+        """Across organizations. Only works after ``bind_login_email`` (database policy)."""
+        found = await self.session.scalar(
+            select(Invitation.id)
+            .where(
+                Invitation.email == email,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+            .limit(1)
+        )
+        return found is not None
+
+    async def find_open_invitation_by_hash(
+        self, token_hash: str, now: datetime
+    ) -> Invitation | None:
+        """Look at a still-usable invitation without consuming it. Needs ``bind_invite_hash``."""
+        result = await self.session.execute(
+            select(Invitation)
+            .where(
+                Invitation.token_hash == token_hash,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+                Invitation.expires_at > now,
+            )
+            .options(lazyload(Invitation.role))
+        )
+        return result.scalar_one_or_none()
+
+    async def consume_invitation(self, token_hash: str, now: datetime) -> bool:
+        """Mark an invitation accepted, in ONE statement.
+
+        Check-then-update in Python would let two simultaneous clicks both succeed and create two
+        users; this lets exactly one win (zero rows means someone already did, or it is invalid).
+        """
+        result = await self.session.execute(
+            update(Invitation)
+            .where(
+                Invitation.token_hash == token_hash,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+                Invitation.expires_at > now,
+            )
+            .values(accepted_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        return bool(result.rowcount)  # type: ignore[attr-defined]
+
+    # --- password reset ------------------------------------------------------------------------
+
+    async def add_reset_token(self, token: PasswordResetToken) -> None:
+        self.session.add(token)
+        await self.session.flush()
+
+    async def invalidate_reset_tokens(self, user_id: uuid.UUID, now: datetime) -> None:
+        await self.session.execute(
+            update(PasswordResetToken)
+            .where(PasswordResetToken.user_id == user_id, PasswordResetToken.used_at.is_(None))
+            .values(used_at=now)
+        )
+
+    async def find_reset_token(self, token_hash: str) -> PasswordResetToken | None:
+        result = await self.session.execute(
+            select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+        )
+        return result.scalar_one_or_none()
+
+    async def consume_reset_token(self, token_id: uuid.UUID, now: datetime) -> bool:
+        """Single use, in ONE statement (same reasoning as ``consume_invitation``)."""
+        result = await self.session.execute(
+            update(PasswordResetToken)
+            .where(
+                PasswordResetToken.id == token_id,
+                PasswordResetToken.used_at.is_(None),
+                PasswordResetToken.expires_at > now,
+            )
+            .values(used_at=now)
+        )
+        return bool(result.rowcount)  # type: ignore[attr-defined]
+
+    # --- sessions ------------------------------------------------------------------------------
+
+    async def revoke_user_sessions(
+        self, user_id: uuid.UUID, now: datetime, *, except_family: uuid.UUID | None = None
+    ) -> None:
+        stmt = update(RefreshToken).where(
+            RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None)
+        )
+        if except_family is not None:
+            stmt = stmt.where(RefreshToken.family_id != except_family)
+        await self.session.execute(stmt.values(revoked_at=now))
+
+    async def revoke_family(self, user_id: uuid.UUID, family_id: uuid.UUID, now: datetime) -> int:
+        result = await self.session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.user_id == user_id,
+                RefreshToken.family_id == family_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        return int(result.rowcount or 0)  # type: ignore[attr-defined]
+
+    async def list_sessions(self, user_id: uuid.UUID, now: datetime) -> list[Any]:
+        """One row per live login session: when it started, last used, and where from."""
+        live = (
+            RefreshToken.user_id == user_id,
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now,
+        )
+        latest = (
+            select(RefreshToken.family_id, RefreshToken.user_agent, RefreshToken.ip)
+            .ext(distinct_on(RefreshToken.family_id))
+            .where(*live)
+            .order_by(RefreshToken.family_id, RefreshToken.created_at.desc())
+            .subquery()
+        )
+        span = (
+            select(
+                RefreshToken.family_id,
+                func.min(RefreshToken.created_at).label("started_at"),
+                func.max(RefreshToken.last_used_at).label("last_used_at"),
+            )
+            .where(*live)
+            .group_by(RefreshToken.family_id)
+            .subquery()
+        )
+        rows = await self.session.execute(
+            select(
+                span.c.family_id,
+                span.c.started_at,
+                span.c.last_used_at,
+                latest.c.user_agent,
+                latest.c.ip,
+            )
+            .join(latest, latest.c.family_id == span.c.family_id)
+            .order_by(span.c.last_used_at.desc())
+        )
+        return list(rows.all())
+
+    # --- idempotency ---------------------------------------------------------------------------
+
+    async def get_idempotency(self, key: str) -> IdempotencyKey | None:
+        return await self.session.get(IdempotencyKey, key)
+
+    async def add_idempotency(self, record: IdempotencyKey) -> None:
+        self.session.add(record)
+        await self.session.flush()
+
     # --- audit ---------------------------------------------------------------------------------
 
     async def add_audit(self, **values: object) -> None:
@@ -98,3 +427,43 @@ class AuthRepository:
         SELECT policy to returned rows, and an organization-less security event (a failed login for
         an unknown email) must be writable but never readable by a tenant."""
         await self.session.execute(insert(AuditLog).values(id=uuid.uuid4(), **values))
+
+    async def list_audit(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        limit: int,
+        offset: int,
+        category: str | None,
+        query: str | None,
+    ) -> tuple[Sequence[AuditLog], int]:
+        where: list[Any] = [AuditLog.organization_id == organization_id]
+        if category:
+            where.append(AuditLog.category == category)
+        if query:
+            needle = f"%{query.lower()}%"
+            where.append(
+                or_(
+                    func.lower(AuditLog.action).like(needle),
+                    func.lower(AuditLog.detail).like(needle),
+                    func.lower(AuditLog.actor_label).like(needle),
+                )
+            )
+        total = await self.session.scalar(select(func.count()).select_from(AuditLog).where(*where))
+        rows = await self.session.scalars(
+            select(AuditLog)
+            .where(*where)
+            .order_by(AuditLog.created_at.desc(), AuditLog.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return rows.all(), total or 0
+
+    async def purge_used_reset_tokens(self, now: datetime) -> int:
+        """For a scheduled job: drop used or expired password reset tokens."""
+        result = await self.session.execute(
+            delete(PasswordResetToken).where(
+                or_(PasswordResetToken.used_at.is_not(None), PasswordResetToken.expires_at < now)
+            )
+        )
+        return int(result.rowcount or 0)  # type: ignore[attr-defined]

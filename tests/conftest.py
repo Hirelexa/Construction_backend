@@ -13,6 +13,8 @@ TEST_DATABASE_URL = (
 )
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["ENVIRONMENT"] = "test"
+# A developer's .env may hold real SMTP settings; tests must never send real email.
+os.environ["SMTP_HOST"] = ""
 # Cheap argon2 parameters keep the suite fast; production-grade ones are checked in test_config.
 os.environ.setdefault("ARGON2_TIME_COST", "1")
 os.environ.setdefault("ARGON2_MEMORY_KIB", "1024")

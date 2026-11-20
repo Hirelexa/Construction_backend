@@ -63,8 +63,11 @@ class IdentityService:
             request_id=context.request_id,
         )
 
-    async def create_organization(self, name: str, context: AuditContext) -> Organization:
-        """Create an organization with its default roles, in one transaction."""
+    async def create_organization(
+        self, name: str, context: AuditContext, *, commit: bool = True
+    ) -> Organization:
+        """Create an organization with its default roles. ``commit=False`` joins the caller's
+        transaction (support registration creates the invitation and idempotency record too)."""
         organization = Organization(id=uuid.uuid4(), name=name.strip(), slug=slugify(name))
         # Bind first: the row level security policies only allow writes for the bound organization.
         await bind_tenant(self.session, organization.id)
@@ -92,24 +95,35 @@ class IdentityService:
             target_id=organization.id,
             detail=organization.name,
         )
-        await self.session.commit()
+        if commit:
+            await self.session.commit()
         return organization
 
     async def create_user(
         self,
         organization_id: uuid.UUID,
         *,
-        role_name: str,
+        role_name: str | None = None,
+        role_id: uuid.UUID | None = None,
         email: str,
         name: str,
         password: str,
         context: AuditContext,
+        commit: bool = True,
     ) -> User:
-        """Create a user with a policy-checked password. Used by invite acceptance and seeding."""
+        """Create a user with a policy-checked password, in a role given by name or id.
+
+        Used by invitation acceptance (``commit=False``: the user, the audit entry and the session
+        are one transaction) and by the seed command."""
         email = email.strip().lower()
         check_password_policy(password, email=email, name=name)
         await bind_tenant(self.session, organization_id)
-        role = await self.repo.get_role_by_name(organization_id, role_name)
+        if role_id is not None:
+            role = await self.repo.get_role(organization_id, role_id)
+        elif role_name is not None:
+            role = await self.repo.get_role_by_name(organization_id, role_name)
+        else:
+            raise ValueError("create_user needs a role_name or a role_id")
         if role is None:
             raise NotFoundError("Role not found.")
         user = User(
@@ -133,5 +147,6 @@ class IdentityService:
             target_id=user.id,
             detail=user.email,
         )
-        await self.session.commit()
+        if commit:
+            await self.session.commit()
         return user

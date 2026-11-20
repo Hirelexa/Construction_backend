@@ -18,12 +18,17 @@ from sqlalchemy.orm import Session, SessionTransaction
 
 _ORG = "app.org_id"
 _LOGIN_EMAIL = "app.login_email"
+_INVITE_HASH = "app.invite_hash"
 _SET = text("SELECT set_config(:name, :value, true)")  # true: local to the transaction
 
 
 @event.listens_for(Session, "after_begin")
 def _reapply(session: Session, _transaction: SessionTransaction, connection: Connection) -> None:
-    for name, key in ((_ORG, "tenant_org"), (_LOGIN_EMAIL, "login_email")):
+    for name, key in (
+        (_ORG, "tenant_org"),
+        (_LOGIN_EMAIL, "login_email"),
+        (_INVITE_HASH, "invite_hash"),
+    ):
         value = session.info.get(key)
         if value:
             connection.execute(_SET, {"name": name, "value": value})
@@ -39,8 +44,13 @@ async def bind_login_email(session: AsyncSession, email: str) -> None:
     await session.execute(_SET, {"name": _LOGIN_EMAIL, "value": email})
 
 
+async def bind_invite_hash(session: AsyncSession, token_hash: str) -> None:
+    session.sync_session.info["invite_hash"] = token_hash
+    await session.execute(_SET, {"name": _INVITE_HASH, "value": token_hash})
+
+
 async def clear_bindings(session: AsyncSession) -> None:
-    session.sync_session.info.pop("tenant_org", None)
-    session.sync_session.info.pop("login_email", None)
-    for name in (_ORG, _LOGIN_EMAIL):
+    for key in ("tenant_org", "login_email", "invite_hash"):
+        session.sync_session.info.pop(key, None)
+    for name in (_ORG, _LOGIN_EMAIL, _INVITE_HASH):
         await session.execute(_SET, {"name": name, "value": ""})

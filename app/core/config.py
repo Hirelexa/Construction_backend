@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     smtp_pass: SecretStr | None = None
     smtp_from: str = "no-reply@localhost"
 
+    # --- Links in emails (invitations, password reset). The token goes in the URL fragment, so it
+    # never reaches server logs or Referer headers: {app_base_url}/accept-invite#token=...
+    app_base_url: str = "http://localhost:5173"
+
     # --- Refresh-token cookie (section 4). Hosting is configuration, not code: the defaults work
     # on localhost; a shared parent domain uses strict + secure; a separate frontend domain uses
     # none + secure.
@@ -130,6 +134,8 @@ class Settings(BaseSettings):
             problems.append("SMTP_HOST is required (the console email backend is for development)")
         if not self.auth_cookie_secure:
             problems.append("AUTH_COOKIE_SECURE must be true")
+        if not self.app_base_url.startswith("https://"):
+            problems.append("APP_BASE_URL must be an https:// URL (it is put in emailed links)")
         if self.argon2_time_cost < 2 or self.argon2_memory_kib < 19456:
             problems.append("ARGON2_TIME_COST >= 2 and ARGON2_MEMORY_KIB >= 19456 are required")
         if problems:
