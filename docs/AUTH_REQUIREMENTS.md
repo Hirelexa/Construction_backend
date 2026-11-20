@@ -35,8 +35,8 @@ There is no public sign-up. Support registration is the only way an organization
   (404) when no key is configured. Production refuses to start with the key unset to a weak value. Support to
   be given two keys at a time so one can be rotated without downtime. Each key has an id that is written to
   the audit log as the actor.
-- Network: expected to be reachable only from the support tooling (IP allowlist setting, or a separate
-  internal listener). Rate limited regardless.
+- Network: rate limited. An optional IP allowlist setting (`SUPPORT_ALLOWED_IPS`, empty means off) is a later
+  addition once it is known where support calls from.
 - Input: organization name, admin name, admin email. `extra="forbid"`. Requires an `Idempotency-Key` header so a
   retry cannot create two organizations or send two emails.
 - Effect, in ONE transaction: create the organization, seed the default roles with their permissions, create the
@@ -80,10 +80,20 @@ There is no public sign-up. Support registration is the only way an organization
 - Reuse detection: presenting an already-rotated token revokes the whole family (session). To avoid logging a
   user out when two tabs refresh at once, the previous token stays valid for a 10 second grace window and
   returns the same new pair.
-- Transport: refresh token in an `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth` cookie. The access
-  token is held in memory by the client, never in localStorage. Because the refresh endpoint then uses a
-  cookie, it is protected against CSRF: `SameSite=Strict`, an `Origin` check against the allowlist, and a
-  required custom header.
+- Transport: refresh token in an `HttpOnly` cookie scoped to `Path=/api/v1/auth`. The access token is held in
+  memory by the client, never in localStorage. Because the refresh endpoint then uses a cookie, it is protected
+  against CSRF: the `SameSite` setting, an `Origin` check against the allowlist, and a required custom header.
+  Hosting is a configuration choice, not a code change:
+
+  | Setting | Local (default) | Production, frontend and API on the same parent domain | Frontend on a different domain |
+  |---|---|---|---|
+  | `AUTH_COOKIE_SECURE` | false | true | true |
+  | `AUTH_COOKIE_SAMESITE` | lax | strict | none |
+  | `AUTH_COOKIE_DOMAIN` | unset | `.yourdomain.com` (optional) | unset |
+
+  `SameSite=None` is refused unless `Secure` is on, and production refuses to start with `Secure` off. Ports do
+  not count as a different site, so `localhost:5173` talking to `localhost:8000` works with the local defaults.
+  The preferred production layout is `app.yourdomain.com` plus `api.yourdomain.com`.
 - CORS: explicit origin allowlist from settings, credentials on, no wildcard.
 - Logout revokes the session. Changing or resetting a password revokes all other sessions. Users can list and
   revoke their own sessions (device, last used, IP).
@@ -155,8 +165,10 @@ goes through the same policy. Rate limited like login. Same token machinery as i
 
 ## 9. Operational requirements
 
-- Email sender is an interface. The local console backend prints links and is refused when
-  `ENVIRONMENT=production`. Sending happens after commit and failures are logged and visible via "resend". If
+- Email sender is an interface with two backends: SMTP and console. SMTP is configured with `SMTP_HOST`,
+  `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` (`SMTP_SECURE=true` means implicit TLS,
+  normally port 465; otherwise STARTTLS, normally port 587). The console backend prints links, is used by
+  tests and when SMTP is not configured locally, and is refused when `ENVIRONMENT=production`. Sending happens after commit and failures are logged and visible via "resend". If
   loss becomes unacceptable, move to a transactional outbox table and a worker (the interface does not change).
 - Rate limiting covers login, forgot-password, accept-invite, invite create, and the support endpoint. Needs a
   shared store, so start with a Postgres table of window counters and move to Redis if it becomes hot.
@@ -206,12 +218,14 @@ updated or deleted by the app role. Secrets: no response, log line or audit row 
 4. Support registration endpoint and CLI.
 5. Invitations, accept-invite, password reset.
 6. Admin endpoints (users, roles, audit log), then connect the frontend.
-7. Stage 2, before real customers: TOTP MFA for administrators, breached-password check.
+7. Later: TOTP MFA for administrators, breached-password check, support IP allowlist.
 
-## 13. Open decisions
+## 13. Decisions
 
-1. Refresh token in a cookie (recommended) or in the response body.
-2. Production email provider (SES, Resend or SMTP).
-3. Whether admins must use MFA from day one (recommended before production).
-4. Project-level access now or later.
-5. Where support runs the registration call from, to set the IP allowlist.
+1. Refresh token travels in an `HttpOnly` cookie. Cookie flags and domain are settings (section 4), so moving
+   between local, same-domain hosting and a different frontend domain needs no code change.
+2. Email is SMTP, configured through the `SMTP_*` settings (section 9).
+3. MFA is out of scope for now. Login is built so it can be added later.
+4. Project-level access is out of scope. Access is controlled by roles and permissions only; every user sees
+   all projects of their organization.
+5. The support IP allowlist is out of scope for now (optional setting, off by default).
