@@ -86,3 +86,18 @@ def require_permission(*needed: str) -> Any:
         return context
 
     return Depends(check)
+
+
+def require_any_permission(*options: str) -> Any:
+    """Dependency factory: the caller must hold at least one of the listed permissions."""
+    if not options:
+        raise ValueError("require_any_permission needs at least one permission")
+    if bad := unknown_permissions(set(options)):
+        raise ValueError(f"unknown permission(s): {sorted(bad)}")
+
+    async def check(context: CurrentAuth) -> AuthContext:
+        if not set(options) & context.permissions:
+            raise ForbiddenError
+        return context
+
+    return Depends(check)
