@@ -1,0 +1,97 @@
+"""Test harness: real Postgres, schema built by the Alembic migrations, per-test rollback."""
+
+import os
+from collections.abc import AsyncIterator
+
+from dotenv import dotenv_values
+
+# Settings must point at the test database before anything imports the app.
+TEST_DATABASE_URL = (
+    os.environ.get("TEST_DATABASE_URL")
+    or dotenv_values(".env").get("TEST_DATABASE_URL")
+    or "postgresql+asyncpg://construction:construction@localhost:5432/construction_test"
+)
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["ENVIRONMENT"] = "test"
+
+import pytest  # noqa: E402
+import pytest_asyncio  # noqa: E402
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+from httpx import ASGITransport, AsyncClient  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+from sqlalchemy.engine import make_url  # noqa: E402
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine  # noqa: E402
+
+from app.core.config import get_settings  # noqa: E402
+from app.db.session import get_session  # noqa: E402
+from app.main import create_app  # noqa: E402
+
+
+def _alembic_config() -> Config:
+    return Config("alembic.ini")
+
+
+def _ensure_database() -> None:
+    """Create the test database if missing. Refuses to touch anything not named *_test."""
+    import asyncio
+
+    url = make_url(TEST_DATABASE_URL)
+    assert url.database is not None
+    assert url.database.endswith("_test"), (
+        f"Refusing to run tests against '{url.database}': the database name must end with '_test'."
+    )
+
+    async def create() -> None:
+        engine = create_async_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                exists = await conn.scalar(
+                    text("select 1 from pg_database where datname = :name"), {"name": url.database}
+                )
+                if not exists:
+                    await conn.execute(text(f'create database "{url.database}"'))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(create())
+
+
+@pytest.fixture(scope="session", autouse=True)
+def migrated_database() -> None:
+    """Apply every migration once per run, so migrations are exercised by the whole suite."""
+    get_settings.cache_clear()
+    _ensure_database()
+    command.upgrade(_alembic_config(), "head")
+
+
+@pytest_asyncio.fixture(scope="session")
+async def engine(migrated_database: None) -> AsyncIterator[AsyncEngine]:
+    engine = create_async_engine(get_settings().database_url)
+    yield engine
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def session(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+    """A session whose work (including service commits) is rolled back after each test."""
+    async with engine.connect() as connection:
+        transaction = await connection.begin()
+        async with AsyncSession(
+            bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        ) as session:
+            yield session
+        await transaction.rollback()
+
+
+@pytest_asyncio.fixture
+async def client(session: AsyncSession) -> AsyncIterator[AsyncClient]:
+    app = create_app(get_settings())
+
+    async def override_session() -> AsyncIterator[AsyncSession]:
+        yield session
+
+    app.dependency_overrides[get_session] = override_session
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as http:
+        yield http

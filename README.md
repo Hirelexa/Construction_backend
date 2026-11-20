@@ -1,0 +1,64 @@
+# Construction Backend
+
+FastAPI + PostgreSQL backend for the Bonsai OS construction platform (frontend: `Construction_frontend`).
+
+Stack: Python 3.13, FastAPI, SQLAlchemy 2 (async, asyncpg), Alembic, Pydantic v2, uv, pytest, ruff, mypy (strict).
+
+## Quick start
+
+```bash
+uv sync                                  # install dependencies
+cp .env.example .env                     # then edit if your Postgres differs
+docker compose up -d db                  # Postgres on :5432 (or use any local Postgres, see .env)
+uv run alembic upgrade head              # create the schema
+uv run uvicorn app.main:create_app --factory --reload
+```
+
+API docs: http://localhost:8000/docs (disabled when `ENVIRONMENT=production`).
+Probes: `/health/live`, `/health/ready` (checks the database).
+
+## Checks (run before every commit)
+
+```bash
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+uv run pytest
+```
+
+Tests use a real Postgres (`TEST_DATABASE_URL`, name must end in `_test`; created automatically). The schema is
+built by the Alembic migrations, and `test_migrations.py` fails if a model changed without a migration or a
+migration cannot be reversed. Each test runs in a rolled-back transaction.
+
+Install the git hooks once with `uv run pre-commit install`: ruff and mypy run on commit, pytest on push.
+
+## Layout
+
+```
+app/
+  main.py            app factory (middleware, error handlers, routers)
+  core/              settings, logging, error envelope, pagination, request-id middleware
+  db/                declarative base + mixins, session, model registry for Alembic
+  api/               shared dependencies and the /api/v1 router
+  modules/<name>/    one folder per business module
+migrations/          Alembic (async), one revision per schema change
+tests/
+```
+
+### Module rules
+
+A module owns its `models.py`, `schemas.py`, `repository.py` (queries only), `service.py` (rules and commits) and
+`router.py` (HTTP only). Modules must not import each other's internals; shared code goes in `app/core` or
+`app/db`. `modules/projects` is the reference implementation.
+
+Adding a module:
+
+1. Create `app/modules/<name>/` following `projects`.
+2. Import its models in `app/db/registry.py` and its router in `app/api/router.py`.
+3. `uv run alembic revision --autogenerate -m "<what changed>"`, review the file, then `alembic upgrade head`.
+4. Add tests under `tests/`.
+
+## Conventions
+
+- Errors are always `{"error": {"code", "message", "details", "request_id"}}`; raise `AppError` subclasses from services.
+- Every response carries `X-Request-ID`; the id is also in each log line.
+- Configuration comes only from environment variables (see `.env.example`). Never commit `.env`.

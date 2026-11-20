@@ -1,0 +1,34 @@
+# Local development stack: Postgres, and optionally the API (`docker compose --profile api up`).
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: construction
+      POSTGRES_PASSWORD: construction
+      POSTGRES_DB: construction
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U construction -d construction"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    profiles: ["api"]
+    build: .
+    environment:
+      ENVIRONMENT: local
+      DATABASE_URL: postgresql+asyncpg://construction:construction@db:5432/construction
+      CORS_ORIGINS: http://localhost:5173
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: sh -c "alembic upgrade head && uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000"
+
+volumes:
+  pgdata:
