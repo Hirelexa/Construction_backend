@@ -17,6 +17,13 @@ uv run uvicorn app.main:create_app --factory --reload
 API docs: http://localhost:8000/docs (disabled when `ENVIRONMENT=production`).
 Probes: `/health/live`, `/health/ready` (checks the database).
 
+## Security configuration
+
+Local and test run with development defaults. **Staging and production refuse to start** unless
+`JWT_SECRET` (32+ random characters), `SUPPORT_KEY_HASHES`, an explicit `CORS_ORIGINS` (no `*`), a
+real `EMAIL_BACKEND=smtp` with `SMTP_HOST`, and production-grade argon2 settings are configured. See
+`.env.example` and `docs/AUTH_REQUIREMENTS.md` (the auth work is built in the order of its section 12).
+
 ## Checks (run before every commit)
 
 ```bash

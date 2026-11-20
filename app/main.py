@@ -10,7 +10,10 @@ from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.mailer import build_email_sender
 from app.core.middleware import RequestIdMiddleware
+from app.core.security.passwords import PasswordService
+from app.core.security.tokens import TokenService
 from app.db.session import create_engine, create_session_factory
 from app.modules.health.router import router as health_router
 
@@ -24,6 +27,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_engine(settings)
         app.state.engine = engine
         app.state.session_factory = create_session_factory(engine)
+        # Built once per process. Production fails here, at startup, if the email backend is unsafe.
+        app.state.email_sender = build_email_sender(settings)
+        app.state.password_service = PasswordService.from_settings(settings)
+        app.state.token_service = TokenService.from_settings(settings)
         try:
             yield
         finally:

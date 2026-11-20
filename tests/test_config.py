@@ -1,11 +1,31 @@
 import pytest
 from pydantic import ValidationError
 
-from app.core.config import Settings
+from app.core.config import DEV_JWT_SECRET, Settings
+
+URL = "postgresql+asyncpg://u:p@localhost/db"
+
+# A complete, safe production configuration. Each test below breaks exactly one thing.
+SAFE_PRODUCTION: dict[str, object] = {
+    "database_url": URL,
+    "environment": "production",
+    "jwt_secret": "x" * 48,
+    "support_key_hashes": "ops-1:" + "a" * 64,
+    "email_backend": "smtp",
+    "smtp_host": "smtp.example.test",
+    "cors_origins": "https://app.example.test",
+    # Explicit, because the test environment sets cheap argon2 values for speed.
+    "argon2_time_cost": 3,
+    "argon2_memory_kib": 65536,
+}
 
 
 def make(**values: object) -> Settings:
     return Settings(_env_file=None, **values)  # type: ignore[arg-type]
+
+
+def production(**overrides: object) -> Settings:
+    return make(**{**SAFE_PRODUCTION, **overrides})
 
 
 def test_rejects_non_asyncpg_url() -> None:
@@ -14,14 +34,75 @@ def test_rejects_non_asyncpg_url() -> None:
 
 
 def test_cors_origins_split_from_comma_separated_string() -> None:
-    settings = make(
-        database_url="postgresql+asyncpg://u:p@localhost/db",
-        cors_origins="http://a.test, http://b.test,",
-    )
+    settings = make(database_url=URL, cors_origins="http://a.test, http://b.test,")
     assert settings.cors_origins == ["http://a.test", "http://b.test"]
 
 
 def test_docs_disabled_in_production() -> None:
-    url = "postgresql+asyncpg://u:p@localhost/db"
-    assert make(database_url=url, environment="local").docs_enabled
-    assert not make(database_url=url, environment="production").docs_enabled
+    assert make(database_url=URL, environment="local").docs_enabled
+    assert not production().docs_enabled
+
+
+def test_local_and_test_run_with_development_defaults() -> None:
+    for environment in ("local", "test"):
+        settings = make(database_url=URL, environment=environment)
+        assert settings.jwt_secret.get_secret_value() == DEV_JWT_SECRET
+        assert settings.email_backend == "console"
+
+
+def test_a_complete_production_configuration_is_accepted() -> None:
+    settings = production()
+    assert settings.is_production
+    assert settings.is_hardened
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"jwt_secret": DEV_JWT_SECRET}, "JWT_SECRET"),
+        ({"jwt_secret": "too-short"}, "JWT_SECRET"),
+        ({"support_key_hashes": ""}, "SUPPORT_KEY_HASHES"),
+        ({"cors_origins": "https://app.example.test,*"}, "CORS_ORIGINS"),
+        ({"email_backend": "console"}, "EMAIL_BACKEND"),
+        ({"smtp_host": None}, "SMTP_HOST"),
+        ({"argon2_time_cost": 1}, "ARGON2"),
+        ({"argon2_memory_kib": 1024}, "ARGON2"),
+    ],
+)
+def test_staging_and_production_refuse_unsafe_configuration(
+    environment: str, overrides: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        production(environment=environment, **overrides)
+
+
+def test_every_problem_is_reported_at_once() -> None:
+    with pytest.raises(ValidationError) as excinfo:
+        make(database_url=URL, environment="production")
+    text = str(excinfo.value)
+    for expected in ("JWT_SECRET", "SUPPORT_KEY_HASHES", "EMAIL_BACKEND"):
+        assert expected in text
+
+
+@pytest.mark.parametrize("entry", ["no-colon", "id:not-hex", "id:" + "a" * 63, ":" + "a" * 64])
+def test_support_key_hash_format_is_validated(entry: str) -> None:
+    with pytest.raises(ValidationError, match="SUPPORT_KEY_HASHES"):
+        make(database_url=URL, support_key_hashes=entry)
+
+
+def test_two_support_keys_can_be_listed_for_rotation() -> None:
+    settings = make(database_url=URL, support_key_hashes=f"old:{'a' * 64}, new:{'b' * 64}")
+    assert len(settings.support_key_hashes) == 2
+
+
+def test_previous_jwt_key_format_is_validated() -> None:
+    with pytest.raises(ValidationError, match="JWT_PREVIOUS_KEYS"):
+        make(database_url=URL, jwt_previous_keys="k0:short")
+
+
+def test_secrets_are_not_shown_when_settings_are_printed() -> None:
+    settings = production()
+    shown = repr(settings) + str(settings.model_dump())
+    assert "x" * 48 not in shown
+    assert "a" * 64 not in shown

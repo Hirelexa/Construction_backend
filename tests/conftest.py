@@ -13,6 +13,10 @@ TEST_DATABASE_URL = (
 )
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["ENVIRONMENT"] = "test"
+# Cheap argon2 parameters keep the suite fast; production-grade ones are checked in test_config.
+os.environ.setdefault("ARGON2_TIME_COST", "1")
+os.environ.setdefault("ARGON2_MEMORY_KIB", "1024")
+os.environ.setdefault("ARGON2_PARALLELISM", "1")
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
