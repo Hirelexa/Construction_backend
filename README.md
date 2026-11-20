@@ -11,8 +11,14 @@ uv sync                                  # install dependencies
 cp .env.example .env                     # then edit if your Postgres differs
 docker compose up -d db                  # Postgres on :5432 (or use any local Postgres, see .env)
 uv run alembic upgrade head              # create the schema
+uv run python -m app.cli seed-dev        # local only: a demo organization and Administrator to sign in as
 uv run uvicorn app.main:create_app --factory --reload
 ```
+
+`seed-dev` prints the login it created (`admin@demo.test` / `Construction-Dev-2026` by default; override with
+`--email`, `--password`, `--organization`, `--name`). It refuses to run outside the local and test environments, and
+needs a database user that can see every organization (the owner or a superuser), because it runs outside any tenant.
+Sign in with it on the frontend (`Construction_frontend`, `VITE_API_URL=http://localhost:8000`).
 
 API docs: http://localhost:8000/docs (disabled when `ENVIRONMENT=production`).
 Probes: `/health/live`, `/health/ready` (checks the database).
