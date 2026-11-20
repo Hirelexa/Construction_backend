@@ -46,7 +46,7 @@ uv run pytest          # needs Postgres; see README
 - Commit messages carry the **human author only**. Never add `Co-authored-by:`, "Generated with ..." or any
   AI/assistant attribution, including trailers added by tools. A commit-msg hook and CI reject them.
 - Branch off `main`, use `type/short-description` (e.g. `feat/inventory-units`), keep commits focused.
-- Run `uv run pre-commit install` once per clone.
+- Run `uv run pre-commit install` once per clone (it installs the pre-commit and commit-msg hooks).
 - Never commit with `--no-verify`; fix the failure instead.
 
 ## For AI assistants
