@@ -1,36 +1,21 @@
-"""Leak guards: repeated traffic must not strand connections, sessions or tasks."""
+"""Leak guard: the probe runs in a clean subprocess, so its checks are strict."""
 
-import asyncio
-import gc
+import os
+import subprocess
+import sys
+from pathlib import Path
 
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
-
-from app.core.config import get_settings
-from app.main import create_app
+ROOT = Path(__file__).resolve().parent.parent
 
 
-def _live(kind: type) -> int:
-    gc.collect()
-    return sum(1 for obj in gc.get_objects() if isinstance(obj, kind))
-
-
-async def test_traffic_releases_every_connection_and_session() -> None:
-    app = create_app(get_settings())
-    baseline_tasks = len(asyncio.all_tasks())
-    baseline_sessions = _live(AsyncSession)
-    baseline_connections = _live(AsyncConnection)
-    async with app.router.lifespan_context(app):
-        engine: AsyncEngine = app.state.engine
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as http:
-            for _ in range(150):
-                assert (await http.get("/health/ready")).status_code == 200
-                assert (await http.get("/api/v1/projects")).status_code == 200
-                assert (await http.get("/api/v1/projects/not-a-uuid")).status_code == 422
-
-        assert engine.pool.checkedout() == 0  # type: ignore[attr-defined]
-        assert _live(AsyncSession) <= baseline_sessions
-        assert _live(AsyncConnection) <= baseline_connections
-
-    assert len(asyncio.all_tasks()) <= baseline_tasks
+def test_traffic_leaves_no_connections_sessions_tasks_or_memory_growth() -> None:
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-W", "error", str(ROOT / "tests" / "leak_probe.py")],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, f"{result.stderr}\n{result.stdout}"
