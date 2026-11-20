@@ -1,0 +1,116 @@
+"""Identity and access tables: organizations, roles, users and the audit log.
+
+Design reference: schema/auth.sql. Alembic migrations are the source of truth. Every tenant table
+carries ``organization_id`` and is protected by row level security as well as by the repository
+filters (docs/AUTH_REQUIREMENTS.md section 7).
+"""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import CITEXT
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+STATUSES = ("active", "suspended")
+AUDIT_CATEGORIES = ("Roles", "Users", "Security")
+
+
+class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A customer account. Created only by support; everything else belongs to one organization."""
+
+    __tablename__ = "organizations"
+    __table_args__ = (CheckConstraint("status in ('active', 'suspended')", name="status"),)
+
+    name: Mapped[str] = mapped_column(String(200))
+    slug: Mapped[str] = mapped_column(String(80), unique=True)
+    status: Mapped[str] = mapped_column(String(20), server_default="active")
+
+
+class Role(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Per-organization role. The Administrator role is ``is_system`` and has no permission rows."""
+
+    __tablename__ = "roles"
+    __table_args__ = (UniqueConstraint("organization_id", "name"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(300), server_default="")
+    is_system: Mapped[bool] = mapped_column(server_default=text("false"))
+
+    permissions: Mapped[list["RolePermission"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class RolePermission(Base):
+    __tablename__ = "role_permissions"
+
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True
+    )
+    permission: Mapped[str] = mapped_column(String(80), primary_key=True)
+
+
+class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A user exists only after an invitation is accepted, so ``password_hash`` is always set."""
+
+    __tablename__ = "users"
+    __table_args__ = (CheckConstraint("status in ('active', 'suspended')", name="status"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("roles.id", ondelete="RESTRICT"), index=True
+    )
+    email: Mapped[str] = mapped_column(CITEXT, unique=True)  # one email, one organization, for now
+    name: Mapped[str] = mapped_column(String(150))
+    password_hash: Mapped[str] = mapped_column(String(255))  # argon2id
+    password_changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    status: Mapped[str] = mapped_column(String(20), server_default="active")
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    role: Mapped[Role] = relationship(lazy="joined")
+
+
+class AuditLog(UUIDPrimaryKeyMixin, Base):
+    """Append-only (a trigger enforces it). Never holds tokens, passwords or request bodies."""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (
+        CheckConstraint("category in ('Roles', 'Users', 'Security')", name="category"),
+        Index("ix_audit_log_org_created", "organization_id", text("created_at DESC")),
+    )
+
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    actor_label: Mapped[str] = mapped_column(String(150))  # survives user deletion
+    category: Mapped[str] = mapped_column(String(20))
+    action: Mapped[str] = mapped_column(String(80))
+    target_type: Mapped[str | None] = mapped_column(String(40))
+    target_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    detail: Mapped[str] = mapped_column(String(500), server_default="")
+    ip: Mapped[str | None] = mapped_column(String(45))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

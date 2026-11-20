@@ -158,6 +158,9 @@ $$;
 CREATE TRIGGER audit_log_no_update_delete
   BEFORE UPDATE OR DELETE ON audit_log
   FOR EACH ROW EXECUTE FUNCTION audit_log_immutable();
+CREATE TRIGGER audit_log_no_truncate
+  BEFORE TRUNCATE ON audit_log
+  FOR EACH STATEMENT EXECUTE FUNCTION audit_log_immutable();
 
 -- ---------------------------------------------------------------------------
 -- Abuse protection and idempotency
@@ -184,12 +187,43 @@ CREATE TABLE idempotency_keys (
 -- ---------------------------------------------------------------------------
 -- Row level security (defense in depth for tenant isolation)
 -- ---------------------------------------------------------------------------
--- The app sets `SET LOCAL app.org_id = '<uuid>'` at the start of each request transaction.
--- If a query forgets its organization filter, the database still refuses the other tenant's rows.
--- The support/maintenance role bypasses RLS. Shown for `users`; the same policy applies to
--- roles, invitations and audit_log (role_permissions follows its role).
+-- The app sets `app.org_id` for each request transaction (app/db/tenancy.py, re-applied after every
+-- commit). If a query forgets its organization filter, the database still refuses another tenant's
+-- rows. FORCE applies it to the table owner too; superusers and BYPASSRLS roles still bypass it, so
+-- the application must connect as a plain role (see docs/AUTH_REQUIREMENTS.md section 7).
+-- NULLIF guards the empty string a custom setting reports once its transaction has ended.
 
+CREATE FUNCTION app_org_id() RETURNS uuid LANGUAGE sql STABLE AS
+  $$ SELECT NULLIF(current_setting('app.org_id', true), '')::uuid $$;
+CREATE FUNCTION app_login_email() RETURNS citext LANGUAGE sql STABLE AS
+  $$ SELECT NULLIF(current_setting('app.login_email', true), '')::citext $$;
+
+ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;      -- and FORCE, for every table below
+ALTER TABLE roles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE role_permissions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE organizations FORCE ROW LEVEL SECURITY;
+ALTER TABLE roles FORCE ROW LEVEL SECURITY;
+ALTER TABLE role_permissions FORCE ROW LEVEL SECURITY;
 ALTER TABLE users FORCE ROW LEVEL SECURITY;
-CREATE POLICY users_tenant ON users
-  USING (organization_id = current_setting('app.org_id', true)::uuid);
+ALTER TABLE audit_log FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY organizations_tenant ON organizations USING (id = app_org_id());
+CREATE POLICY roles_tenant ON roles USING (organization_id = app_org_id());
+CREATE POLICY users_tenant ON users USING (organization_id = app_org_id());
+
+-- Login is anonymous, so the organization is not known yet. It may read exactly the one row whose
+-- email it is signing in (`app.login_email`), read-only, and nothing else.
+CREATE POLICY users_login_lookup ON users FOR SELECT USING (email = app_login_email());
+
+-- A role's permissions are visible exactly when the role is (roles has its own policy).
+CREATE POLICY role_permissions_tenant ON role_permissions
+  USING (EXISTS (SELECT 1 FROM roles r WHERE r.id = role_id));
+
+-- Audit: read only your own organization's rows. Write your own, or an organization-less security
+-- event (a login attempt for an unknown email). Insert without RETURNING: Postgres applies the
+-- SELECT policy to returned rows, which would reject an organization-less row.
+CREATE POLICY audit_log_select ON audit_log FOR SELECT USING (organization_id = app_org_id());
+CREATE POLICY audit_log_insert ON audit_log FOR INSERT
+  WITH CHECK (organization_id IS NULL OR organization_id = app_org_id());

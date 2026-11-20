@@ -1,0 +1,84 @@
+"""The permission catalogue and the default roles every organization starts with.
+
+The catalogue is code, not data (docs/AUTH_REQUIREMENTS.md section 6): an unknown key is rejected,
+so a typo can never silently grant nothing or everything. The 24 module keys mirror the frontend's
+site configuration (``module.action`` there, ``module:action`` here); the last four are the
+administration permissions, held only by Administrator unless an admin grants them.
+"""
+
+from dataclasses import dataclass
+
+# module -> actions. Keep in step with the frontend's MODULES in src/modules/admin/config.ts.
+_MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
+    "dashboard": ("view",),
+    "marketing": ("view", "spend", "campaign", "connect"),
+    "sales": ("view", "edit", "convert", "book", "delete"),
+    "inventory": ("view", "open", "hold", "book"),
+    "finance": ("view", "record", "invoice", "reports", "reconcile"),
+    "owners": ("view", "extended", "edit", "contract", "notify"),
+}
+_ADMIN_PERMISSIONS = ("users:invite", "users:manage", "roles:manage", "audit:view")
+
+MODULE_PERMISSIONS: frozenset[str] = frozenset(
+    f"{module}:{action}" for module, actions in _MODULE_ACTIONS.items() for action in actions
+)
+ADMIN_PERMISSIONS: frozenset[str] = frozenset(_ADMIN_PERMISSIONS)
+ALL_PERMISSIONS: frozenset[str] = MODULE_PERMISSIONS | ADMIN_PERMISSIONS
+
+ADMINISTRATOR = "Administrator"
+
+
+def is_valid_permission(key: str) -> bool:
+    return key in ALL_PERMISSIONS
+
+
+def unknown_permissions(keys: set[str] | frozenset[str]) -> set[str]:
+    return set(keys) - ALL_PERMISSIONS
+
+
+@dataclass(frozen=True)
+class DefaultRole:
+    name: str
+    description: str
+    permissions: frozenset[str]
+    is_system: bool = False
+
+
+def _views(keys: frozenset[str]) -> frozenset[str]:
+    return frozenset(k for k in keys if k.endswith(":view"))
+
+
+DEFAULT_ROLES: tuple[DefaultRole, ...] = (
+    DefaultRole(
+        name=ADMINISTRATOR,
+        description="Full access. Manages roles and site configuration.",
+        # Always resolves to every permission in code (including ones added later), so it has no
+        # rows in role_permissions.
+        permissions=frozenset(),
+        is_system=True,
+    ),
+    DefaultRole(
+        name="Project manager",
+        description="Runs a project end to end, without bank reconciliation.",
+        permissions=MODULE_PERMISSIONS - {"finance:reconcile", "sales:delete"},
+    ),
+    DefaultRole(
+        name="Sales executive",
+        description="Works leads and bookings. Cannot see extended owner data.",
+        permissions=frozenset(
+            k for k in MODULE_PERMISSIONS if k.startswith("sales:") and k != "sales:delete"
+        )
+        | {"dashboard:view", "inventory:view", "inventory:hold", "inventory:book"},
+    ),
+    DefaultRole(
+        name="Accounts",
+        description="Invoices, payments and reconciliation.",
+        permissions=frozenset(k for k in MODULE_PERMISSIONS if k.startswith("finance:"))
+        | {"dashboard:view", "owners:view"},
+    ),
+    DefaultRole(
+        name="Viewer",
+        description="Read-only access to every module.",
+        permissions=_views(MODULE_PERMISSIONS),
+    ),
+)
