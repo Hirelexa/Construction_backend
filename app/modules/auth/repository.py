@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import lazyload
 
 from app.modules.auth.models import AuditLog, Organization, Role, User
 
@@ -77,10 +78,18 @@ class AuthRepository:
     async def find_user_for_login(self, email: str) -> User | None:
         """Look a user up by email across organizations, before the organization is known.
 
-        Only works after ``bind_login_email``: the database policy lets that one row through.
+        Only works after ``bind_login_email``: the database policy lets that one row through. The
+        role is not loaded here (row level security hides it until the organization is bound); the
+        caller loads it with ``load_role`` once it has bound the organization.
         """
-        result = await self.session.execute(select(User).where(User.email == email))
+        result = await self.session.execute(
+            select(User).where(User.email == email).options(lazyload(User.role))
+        )
         return result.scalar_one_or_none()
+
+    async def load_role(self, user: User) -> None:
+        """(Re)load ``user.role``. Call after the organization is bound."""
+        await self.session.refresh(user, attribute_names=["role"])
 
     # --- audit ---------------------------------------------------------------------------------
 

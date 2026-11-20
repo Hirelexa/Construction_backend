@@ -114,3 +114,34 @@ class AuditLog(UUIDPrimaryKeyMixin, Base):
     ip: Mapped[str | None] = mapped_column(String(45))
     request_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RefreshToken(UUIDPrimaryKeyMixin, Base):
+    """One opaque, rotating refresh token. Only its SHA-256 is stored.
+
+    ``family_id`` is one login session (and the ``sid`` claim of its access tokens). Presenting a
+    token that was already rotated, outside a short grace window, revokes the whole family.
+    """
+
+    __tablename__ = "refresh_tokens"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # Kept here so the anonymous refresh endpoint can bind the organization before reading the user.
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    family_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    replaced_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("refresh_tokens.id", ondelete="SET NULL")
+    )
+    # "Keep me signed in": the cookie outlives the browser session. Carried through every rotation.
+    persistent: Mapped[bool] = mapped_column(server_default=text("false"))
+    user_agent: Mapped[str | None] = mapped_column(String(300))
+    ip: Mapped[str | None] = mapped_column(String(45))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # absolute limit
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # idle limit
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

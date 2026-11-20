@@ -114,9 +114,12 @@ CREATE INDEX ix_password_reset_tokens_user_id ON password_reset_tokens (user_id)
 CREATE TABLE refresh_tokens (
   id            uuid PRIMARY KEY,
   user_id       uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  -- Lets the anonymous refresh endpoint bind the organization before it reads the user (RLS).
+  organization_id uuid      NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
   family_id     uuid        NOT NULL,
   token_hash    char(64)    NOT NULL UNIQUE,
   replaced_by   uuid REFERENCES refresh_tokens (id) ON DELETE SET NULL,
+  persistent    boolean     NOT NULL DEFAULT false,       -- "keep me signed in", carried on rotation
   user_agent    varchar(300),
   ip            varchar(45),
   expires_at    timestamptz NOT NULL,                     -- absolute limit, 30 days
