@@ -35,7 +35,7 @@ Stack: Python 3.13, FastAPI, SQLAlchemy 2 (async/asyncpg), Alembic, Pydantic v2,
 - `tests/test_resources.py` checks connections, sessions and tasks after repeated traffic, and pytest runs
   with `filterwarnings = error`, so unclosed resources and un-awaited coroutines fail the suite.
 
-## Commands (run all three before committing)
+## Commands (the pre-commit hook runs all three and refuses the commit if any fails)
 ```
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
