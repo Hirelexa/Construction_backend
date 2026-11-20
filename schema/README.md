@@ -8,5 +8,6 @@ nothing here is run by the app. Update the file here in the same commit as the m
 | `auth.sql` | Organizations, roles and permissions, users, invitations, password reset, sessions, audit log, rate limits, idempotency keys, row level security. See `docs/AUTH_REQUIREMENTS.md` for the reasoning. |
 | `inventory.sql` | Towers, unit types, units, status history, holds, parking areas and slots. Depends on `auth.sql` and `projects`. See `docs/INVENTORY_REQUIREMENTS.md`. |
 | `leads.sql` | Lead sources and sub-sources, intake keys, leads, duplicates, intake log, activities, imports, favourites. Depends on `auth.sql`. See `docs/LEADS_REQUIREMENTS.md`. |
+| `marketing.sql` | Spend entries and invoice attachments, plus two small changes to `projects` and `leads`. Depends on `auth.sql` and `leads.sql`. See `docs/MARKETING_REQUIREMENTS.md`. |
 
 The existing `projects` table is created by `migrations/versions/20261120_1200_0001_create_projects.py`.
