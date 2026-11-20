@@ -1,4 +1,4 @@
-default_install_hook_types: [pre-commit, pre-push]
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -22,6 +22,12 @@ repos:
 
   - repo: local
     hooks:
+      - id: no-coauthor-trailers
+        name: commits carry the author only (no Co-authored-by / AI attribution)
+        language: pygrep
+        entry: '(?im)^\s*co-authored-by:|generated with \[?claude|^\s*🤖'
+        args: [--multiline]
+        stages: [commit-msg]
       - id: mypy
         name: mypy
         entry: uv run mypy

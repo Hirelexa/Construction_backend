@@ -28,6 +28,14 @@ jobs:
       TEST_DATABASE_URL: postgresql+asyncpg://construction:construction@localhost:5432/construction_test
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Commits must carry the author only
+        if: github.event_name == 'pull_request'
+        run: |
+          if git log --format=%B "origin/${{ github.base_ref }}..HEAD" | grep -iE '^\s*co-authored-by:|generated with \[?claude|^\s*🤖'; then
+            echo "::error::Remove Co-authored-by / AI attribution lines from commit messages."; exit 1
+          fi
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true

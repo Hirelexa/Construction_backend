@@ -67,6 +67,7 @@ asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 pythonpath = ["."]
 testpaths = ["tests"]
+filterwarnings = ["error"]  # unclosed connections, un-awaited coroutines etc. fail the run
 addopts = "-ra --strict-markers --cov=app --cov-report=term-missing --cov-fail-under=90"
 
 [tool.coverage.run]
