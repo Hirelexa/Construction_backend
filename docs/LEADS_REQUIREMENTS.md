@@ -4,23 +4,31 @@ Status: proposal for review. Nothing here is implemented yet. Schema: `schema/le
 
 ## 1. Purpose and dependencies
 
-A lead is a person who has shown interest in buying. This feature stores leads, records where each one came
-from (source, sub-source, campaign), lets a team enter or import them, and gives outside systems (Instagram,
-Google Ads, WhatsApp, the AI chatbot, later others) one public way to send leads in.
+A lead is a person who has shown interest in buying a flat in one project. This feature stores leads, records
+where each one came from (source, sub-source, campaign), lets a team enter or import them, and gives outside
+systems (Instagram, Google Ads, WhatsApp, the AI chatbot, later others) one public way to send leads in.
 
-It needs from auth: `organizations`, `users`, the permission check and the audit log. Other records point at a
+An organization has several projects. Leads belong to a project, and so do the lead counts, imports, intake
+keys and assignment pools. Sources and sub-sources belong to the organization, so "Instagram" means the same
+thing in every project and can be compared across them.
+
+It needs from auth: `organizations`, `users`, the permission check and the audit log. It needs
+`projects.organization_id` (see `schema/inventory.sql`). Other records point at a
 lead by id later (for example a unit hold, or an opportunity), through their own nullable links. Nothing in
 this feature depends on them.
 
 ## 2. Concepts
 
-- **Lead**: one person, identified by phone (and email). Stored once, however many times they arrive.
+- **Project**: an existing table. A lead, an import, an intake key and an assignment rule each belong to one.
+- **Lead**: one person in one project, identified by phone (and email). Stored once per project, however many
+  times they arrive. The same person enquiring about two projects is two leads, each with its own owner,
+  status and follow-ups, because each project has its own sales pipeline and its own cost per lead.
 - **Source**: where a lead came from (Google Ads, Instagram, Walk-in, Broker, ...). A managed list, so reports
   are not split across "Instagram", "instagram" and "IG". It has a kind: digital, offline or built-in.
 - **Sub-source**: a managed list under a source (for example Instagram: Lead form, Story, Bio link).
 - **Campaign**: the campaign name text from the ad platform or the team. Free text, trimmed.
 - **Owner**: the sales executive responsible for the lead.
-- **Intake key**: a secret that lets one outside system send leads for one source.
+- **Intake key**: a secret that lets one outside system send leads for one source into one project.
 - **Duplicate arrival**: the same person arriving again. Recorded against the existing lead, never stored as a
   second lead.
 
@@ -38,6 +46,8 @@ this feature depends on them.
     (`+919876543210`). That normalised value is what duplicate detection uses.
   - Email is trimmed and lower-cased (stored `citext`).
   - Names and campaign are trimmed and limited in length. Control characters are rejected.
+- A lead's project is set when it is created and cannot be changed. Moving someone to another project is a new
+  lead there (a copy with a note), so history and numbers stay truthful.
 - `lead_number` is a readable per-organization number (`LD-000123`), allocated by a counter row, not by
   counting rows, and never reused.
 - **Status**: `Not Contacted`, `Active`, `Interested`, `Requested Callback`, `Junk/Invalid`, `Lost`,
@@ -58,7 +68,9 @@ this feature depends on them.
 
 ## 4. Sources and attribution
 
-- Sources, sub-sources and their order are data. Adding a channel needs no deploy.
+- Sources, sub-sources and their order are data, shared by the whole organization. Adding a channel needs no
+  deploy. Which campaign ran in which project is carried by the lead itself (its project and its campaign
+  text), so no per-project copy of a source is needed.
 - **First touch wins.** A lead's source is the one it first arrived from. Later arrivals are kept in the
   duplicates log with their own source and campaign, and never change the lead's source. This keeps cost per
   lead honest.
@@ -70,11 +82,11 @@ this feature depends on them.
 ## 5. One capture path
 
 Manual entry, file import and the public intake endpoint all call **one function**, `capture_lead(command)`.
-The command carries normalised contact details, source, sub-source, campaign, owner (optional), who or what
+The command carries the project, normalised contact details, source, sub-source, campaign, owner (optional), who or what
 created it (`manual`, `import` or `intake`) and optional ad details. The function:
 
 1. Normalises and validates the contact details.
-2. Looks for an existing lead with the same phone in the same organization.
+2. Looks for an existing lead with the same phone in the same project.
 3. If found: records a duplicate arrival, updates `activity_at`, and returns the existing lead with outcome
    `duplicate`. If that lead was archived it is restored and the activity says so.
 4. If not found: allocates a lead number, creates the lead, applies assignment (section 7), writes the
@@ -83,33 +95,39 @@ created it (`manual`, `import` or `intake`) and optional ad details. The functio
 Because every path goes through it, duplicate rules, assignment, attribution and audit are written and tested
 once. A new channel is a thin adapter that builds the command. It never touches the leads tables.
 
-Race safety: two arrivals of the same phone at the same moment must produce one lead. The database enforces it
-(a partial unique index on organization and phone). The insert is `INSERT ... ON CONFLICT DO NOTHING
+Race safety: two arrivals of the same phone in the same project at the same moment must produce one lead. The
+database enforces it (a partial unique index on project and phone). The insert is `INSERT ... ON CONFLICT DO NOTHING
 RETURNING`, and on no row the function falls through to the duplicate path. There is no check-then-insert.
 
 ## 6. Duplicates
 
-- **Same phone** (after normalisation) in the same organization is a hard duplicate: stored once, as above.
-- **Same email, different phone** is a possible duplicate, not a certain one (a family can share an email). It
+- **Same phone** (after normalisation) in the same project is a hard duplicate: stored once, as above.
+- **Same phone in another project** of the organization is not a duplicate. It creates a lead in this
+  project, and both leads show "also enquired about <project>" (looked up by phone, with an index, only when
+  the detail is opened). This tells a salesperson that the buyer is shopping across projects.
+- **Same email, different phone** in the same project is a possible duplicate, not a certain one (a family can share an email). It
   creates the lead and flags the pair for review, with a "possible duplicate" entry in the duplicates log. It
   never merges automatically.
 - The lead shows a "merged duplicates" count and a small log: when each repeat arrived, from which source and
   campaign, and by which path.
-- **Manual merge** (`sales.edit` plus `sales.assign`, because it can move ownership): the chosen lead survives,
+- **Manual merge** (`sales.edit` plus `sales.assign`, because it can move ownership), only between leads of
+  the same project: the chosen lead survives,
   the other is marked `merged_into_id` and is hidden from lists. Its activities, duplicates log and follow-ups
   move to the survivor. The merged row is kept so anything that points at it still resolves. Merge is audited
   and cannot be undone by a plain edit.
 
 ## 7. Assignment and visibility
 
-- A new lead has an owner when one is given, otherwise it falls to the source's rule, otherwise it is
-  **unassigned** and shows in an "Unassigned" queue.
-- Optional per source: **round robin** across a chosen list of active sales executives. The pointer is advanced
+- A new lead has an owner when one is given, otherwise it falls to the assignment rule for its project and
+  source, otherwise it is **unassigned** and shows in that project's "Unassigned" queue.
+- Optional per project and source: **round robin** across a chosen list of active sales executives, since
+  different projects have different sales teams. The pointer is advanced
   with one atomic update, so two simultaneous leads do not go to the same person. Suspended users are skipped.
 - Assigning or reassigning (single or bulk) needs `sales.assign` and is audited with the old and new owner. It
   records `assigned_at`.
 - **Visibility:** a user with only `sales.view` sees the leads they own and the ones they created. A user with
-  `sales.view_all` sees every lead in the organization. The scoping is applied in the one shared filter, so
+  `sales.view_all` sees every lead of the project. Roles are organization-wide for now, so both rules apply
+  to whichever project the user has selected. The scoping is applied in the one shared filter, so
   every list, count and export obeys it. An id outside a user's scope returns 404.
 
 ## 8. Public intake endpoint
@@ -118,13 +136,13 @@ RETURNING`, and on no row the function falls through to the duplicate path. Ther
 
 - **Authentication:** `X-Intake-Key` header. The key is 32 random bytes, shown once when created, and stored
   only as a SHA-256 hash with a short visible prefix for identification. A key is bound to one source in one
-  organization, so the caller cannot choose either. Keys can be revoked and rotated. Last-used time is
+  project, so the caller cannot choose the source, the project or the organization. Keys can be revoked and rotated. Last-used time is
   recorded. The comparison is constant time. Nothing else on the API accepts an intake key.
 - **Payload** (strict schema, size limit 32 KB): `external_id` (the platform's own id for the lead, strongly
   recommended), `name` or `first_name` and `last_name`, `phone`, `email`, `sub_source` (a name, matched to the
   source's list, unknown values are ignored and noted), `campaign`, `message`, `ad` (the ad details block),
   `received_at` (optional, must not be in the future or older than a limit).
-- **Idempotency:** the same `external_id` from the same source is accepted once. A retried webhook returns the
+- **Idempotency:** the same `external_id` from the same source into the same project is accepted once. A retried webhook returns the
   same result and does nothing twice. This is a database unique index, not a lookup.
 - **Responses:** `201` created, `200` duplicate. The body has an outcome and an opaque reference, never the
   lead's name, phone or email, so a leaked key cannot be used to read people. `401` for a bad or revoked key
@@ -147,7 +165,8 @@ RETURNING`, and on no row the function falls through to the duplicate path. Ther
   not stored after parsing (the result is).
 - Two phases: `dry_run=true` returns row counts and every error with its row number and field, and writes
   nothing. The real run is all or nothing in one transaction.
-- The user maps columns to fields. A default source applies to rows that do not name one. Unknown source or
+- An import loads into one project, chosen by the user. The user maps columns to fields. A default source
+  applies to rows that do not name one. Unknown source or
   sub-source names are errors, not silently created.
 - Duplicates inside the file and against existing leads follow the rules in section 6. They are counted and
   listed, not errors.
@@ -157,8 +176,10 @@ RETURNING`, and on no row the function falls through to the duplicate path. Ther
 
 ## 10. API
 
-Consolidated and built on shared code, the same approach as inventory. Under `/api/v1`. Every call is scoped to
-the caller's organization and the visibility rules in section 7.
+Consolidated and built on shared code, the same approach as inventory. Lead endpoints are under
+`/api/v1/projects/{project_id}/...`, and sources are organization-wide under `/api/v1/lead-sources`. Every
+call is scoped to the caller's organization (another organization's ids return 404) and to the visibility
+rules in section 7. Paths below are relative to the project unless stated.
 
 ### Reads (`sales.view` unless stated)
 
@@ -167,7 +188,9 @@ the caller's organization and the visibility rules in section 7.
 | `GET /leads` | The list, by-channel view, unassigned queue, follow-ups due, and "my leads". Filters: `source_id`, `sub_source_id`, `campaign`, `status`, `qualification`, `rating`, `owner_id` (or `unassigned`), `created_from`, `created_to`, `follow_up_due`, `archived`, `q` (name, phone or email). Keyset pagination (`cursor`), limit capped at 100. |
 | `GET /leads/stats` | Counts, grouped by `source`, `sub_source`, `campaign`, `status`, `owner` or `day`. Takes the same filters as the list. One grouped query. |
 | `GET /leads/{id}` | Detail, with `include=activities,duplicates` (latest entries, bounded). |
-| `GET /lead-sources` | Sources, their sub-sources, round robin members, and intake-key status (never the key) in one response. Returned with an `ETag`. |
+| `GET /leads/stats` across projects: `GET /api/v1/leads/stats` | Counts for the whole organization, grouped by `project` as well, for the owner's multi-project view. Needs `sales.view_all`. |
+| `GET /api/v1/lead-sources` | Sources and their sub-sources, organization-wide, with an `ETag`. |
+| `GET /lead-sources/rules` | This project's round robin rules and members, and its intake-key status (never the key). |
 | `GET /leads/export` (`sales.export`) | CSV of the same filtered set, capped (50,000 rows), streamed, audited. |
 
 ### Writes
@@ -180,10 +203,11 @@ the caller's organization and the visibility rules in section 7.
 | `POST /leads/{id}/activities` | `sales.edit` | Add a note, call log or follow-up date. |
 | `POST /leads/{id}/merge` | `sales.edit` and `sales.assign` | Section 6. |
 | `POST /leads/import`, `GET /leads/imports/{id}` | `sales.import` | Section 9. |
-| `POST`, `PATCH` on `/lead-sources` and `/lead-sources/{id}/sub-sources` | `sales.sources` | Manage sources, sub-sources and round robin members. |
-| `POST /lead-sources/{id}/intake-keys`, `DELETE .../{key_id}` | `sales.sources` | Create (returns the key once) and revoke. |
+| `POST`, `PATCH` on `/api/v1/lead-sources` and `/api/v1/lead-sources/{id}/sub-sources` | `sales.sources` | Manage the organization's sources and sub-sources. |
+| `PUT /lead-sources/rules/{source_id}` | `sales.sources` | Set this project's round robin members for a source. |
+| `POST /lead-sources/{id}/intake-keys`, `DELETE .../{key_id}` | `sales.sources` | Create (returns the key once, for this project) and revoke. |
 
-Public: `POST /api/v1/intake/leads` (section 8).
+Public: `POST /api/v1/intake/leads` (section 8). The project comes from the key, never from the request.
 
 ### Permission keys
 
@@ -211,8 +235,9 @@ Module `app/modules/leads/`, same layout as the other modules, with:
 
 - Phone and email are personal data. They never appear in logs, error messages, audit `detail` text or intake
   responses. Logs and audit entries use the lead number and id.
-- Tenant isolation: repository methods take the organization, and every parent link in the schema is a composite
-  foreign key `(id, organization_id)`. Row level security is applied as described in the auth document.
+- Tenant isolation: repository methods take the organization and the project, and every parent link in the
+  schema is a composite foreign key `(id, organization_id)`, so a lead can never point at another
+  organization's project, source or key. Row level security is applied as described in the auth document.
 - Visibility scoping (section 7) is enforced in the repository, not in routers.
 - Export is its own permission, capped, audited with the filter used, and sanitised against formula injection.
 - Intake keys are hashed, shown once, revocable, bound to one source, and unusable anywhere else.
@@ -224,9 +249,10 @@ Module `app/modules/leads/`, same layout as the other modules, with:
 
 ## 13. Performance and resources
 
-- Indexes: keyset order `(organization_id, created_at DESC, id DESC)`, `(organization_id, owner_id, status)`,
-  `(organization_id, source_id, created_at)`, follow-ups `(owner_id, next_follow_up_at)`, a unique index on
-  `(organization_id, phone_e164)`, an email index, and a trigram index for name search.
+- Indexes: keyset order `(project_id, created_at DESC, id DESC)`, `(project_id, owner_id, status)`,
+  `(project_id, source_id, created_at)`, follow-ups `(owner_id, next_follow_up_at)`, a unique index on
+  `(project_id, phone_e164)`, an index on `(organization_id, phone_e164)` for the cross-project lookup, an
+  email index, and a trigram index for name search.
 - **Keyset pagination**, not offset: a list of 100,000 leads is as fast on page 1,000 as on page 1.
 - Every list is bounded. Detail `include` lists are bounded. Export and import have hard row limits and process
   in batches, streaming the file.
@@ -243,6 +269,9 @@ Module `app/modules/leads/`, same layout as the other modules, with:
 
 ## 14. Tests required
 
+- Projects: the same phone in two projects gives two leads, in one project gives one. Lists, stats, export and
+  actions never return another project's leads. An intake key cannot write to a different project. An import
+  loads only into its project. Round robin pools are per project.
 - Capture: the same phone through manual, import and intake gives one lead and the right outcomes. Two
   simultaneous intakes of one phone give one lead. A repeated `external_id` creates nothing.
 - Duplicates: normalisation (`98765 43210`, `+91 98765 43210` and `09876543210` match), email-only matches are
@@ -276,10 +305,12 @@ Module `app/modules/leads/`, same layout as the other modules, with:
 
 ## 16. Defaults chosen (change here if wrong)
 
-- Duplicates are matched on normalised phone. Email alone only flags a possible duplicate.
+- A lead belongs to one project, fixed at creation. The same person in two projects is two leads.
+- Duplicates are matched on normalised phone within a project. Email alone only flags a possible duplicate.
 - First-touch attribution.
 - Phone default country is a setting (default India, `IN`).
 - Intake payload retention 90 days. Import limit 5,000 rows. Export limit 50,000 rows.
-- A user with only `sales.view` sees only the leads they own or created.
+- A user with only `sales.view` sees only the leads they own or created, in the selected project.
+- Sources and sub-sources are shared by the organization. Round robin and intake keys are per project.
 - Archive replaces delete, and anonymise handles erasure requests.
 - Round robin is optional per source and off by default.

@@ -4,7 +4,12 @@
 -- The source of truth is the Alembic migrations in migrations/versions; when a migration changes
 -- this design, update this file in the same commit.
 --
--- Depends on schema/auth.sql (organizations, users).
+-- Depends on schema/auth.sql (organizations, users) and the `projects` table, which needs the tenant link
+-- described in schema/inventory.sql (projects.organization_id and UNIQUE (id, organization_id)).
+--
+-- Scope: an organization has many projects. Sources and sub-sources belong to the organization.
+-- A lead, an intake key, an import and an assignment rule belong to one project. A person who enquires
+-- about two projects is two leads, each with its own owner, status and follow-ups.
 --
 -- Tenant integrity: every table carries organization_id and every parent link is a composite
 -- foreign key (parent_id, organization_id), so a row can never point at another organization's
@@ -25,8 +30,6 @@ CREATE TABLE lead_sources (
   name                citext       NOT NULL,               -- 'Google Ads', 'Instagram', 'Walk-in'
   kind                varchar(20)  NOT NULL CHECK (kind IN ('digital', 'offline', 'built_in')),
   is_active           boolean      NOT NULL DEFAULT true,  -- a deactivated source stops accepting leads
-  auto_assign         boolean      NOT NULL DEFAULT false, -- round robin across lead_source_assignees
-  round_robin_cursor  integer      NOT NULL DEFAULT 0,     -- advanced with one atomic UPDATE
   sort_order          smallint     NOT NULL DEFAULT 0,
   created_at          timestamptz  NOT NULL DEFAULT now(),
   updated_at          timestamptz  NOT NULL DEFAULT now(),
@@ -46,20 +49,35 @@ CREATE TABLE lead_sub_sources (
   FOREIGN KEY (source_id, organization_id) REFERENCES lead_sources (id, organization_id) ON DELETE CASCADE
 );
 
--- Sales executives a source is shared between when auto_assign is on.
-CREATE TABLE lead_source_assignees (
-  organization_id  uuid     NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
-  source_id        uuid     NOT NULL,
-  user_id          uuid     NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  position         smallint NOT NULL DEFAULT 0,
-  PRIMARY KEY (source_id, user_id),
-  FOREIGN KEY (source_id, organization_id) REFERENCES lead_sources (id, organization_id) ON DELETE CASCADE
+-- Optional round robin for one source in one project: the sales executives who share its leads.
+-- The cursor is advanced with one atomic UPDATE, so two simultaneous leads do not go to the same person.
+CREATE TABLE lead_assignment_rules (
+  id                  uuid PRIMARY KEY,
+  organization_id     uuid     NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id          uuid     NOT NULL,
+  source_id           uuid     NOT NULL,
+  auto_assign         boolean  NOT NULL DEFAULT false,
+  round_robin_cursor  integer  NOT NULL DEFAULT 0,
+  UNIQUE (project_id, source_id),
+  UNIQUE (id, organization_id),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (source_id, organization_id)  REFERENCES lead_sources (id, organization_id) ON DELETE CASCADE
 );
 
--- A secret that lets one outside system send leads for one source. Only the hash is stored.
+CREATE TABLE lead_assignment_members (
+  organization_id  uuid     NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  rule_id          uuid     NOT NULL,
+  user_id          uuid     NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  position         smallint NOT NULL DEFAULT 0,
+  PRIMARY KEY (rule_id, user_id),
+  FOREIGN KEY (rule_id, organization_id) REFERENCES lead_assignment_rules (id, organization_id) ON DELETE CASCADE
+);
+
+-- A secret that lets one outside system send leads for one source into one project. Only the hash is stored.
 CREATE TABLE intake_keys (
   id               uuid PRIMARY KEY,
   organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
   source_id        uuid         NOT NULL,
   name             varchar(80)  NOT NULL,                  -- 'Instagram production'
   key_prefix       varchar(12)  NOT NULL,                  -- visible part, to identify a key
@@ -69,9 +87,10 @@ CREATE TABLE intake_keys (
   revoked_at       timestamptz,
   created_at       timestamptz  NOT NULL DEFAULT now(),
   UNIQUE (id, organization_id),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE,
   FOREIGN KEY (source_id, organization_id) REFERENCES lead_sources (id, organization_id) ON DELETE CASCADE
 );
-CREATE INDEX ix_intake_keys_source ON intake_keys (source_id);
+CREATE INDEX ix_intake_keys_project_source ON intake_keys (project_id, source_id);
 
 -- Allocates readable per-organization lead numbers (LD-000123). Never reused, never derived from a count.
 CREATE TABLE lead_counters (
@@ -86,6 +105,7 @@ CREATE TABLE lead_counters (
 CREATE TABLE lead_imports (
   id               uuid PRIMARY KEY,
   organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
   uploaded_by      uuid REFERENCES users (id) ON DELETE SET NULL,
   file_name        varchar(255) NOT NULL,
   source_id        uuid,                                   -- default source for rows that name none
@@ -98,9 +118,10 @@ CREATE TABLE lead_imports (
   created_at       timestamptz  NOT NULL DEFAULT now(),
   completed_at     timestamptz,
   UNIQUE (id, organization_id),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id),
   FOREIGN KEY (source_id, organization_id) REFERENCES lead_sources (id, organization_id)
 );
-CREATE INDEX ix_lead_imports_organization ON lead_imports (organization_id, created_at DESC);
+CREATE INDEX ix_lead_imports_project ON lead_imports (project_id, created_at DESC);
 
 CREATE TABLE lead_import_errors (
   id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -115,11 +136,12 @@ CREATE INDEX ix_lead_import_errors_import ON lead_import_errors (import_id, row_
 -- Leads
 -- ---------------------------------------------------------------------------
 
--- One row per person. Never hard deleted: other records point at a lead. "Delete" is archived_at,
+-- One row per person per project. Never hard deleted: other records point at a lead. "Delete" is archived_at,
 -- erasure is anonymised_at (personal fields blanked, row and counts kept).
 CREATE TABLE leads (
   id                        uuid PRIMARY KEY,
   organization_id           uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id                uuid         NOT NULL,
   lead_number               bigint       NOT NULL,
   first_name                varchar(100) NOT NULL DEFAULT '',
   last_name                 varchar(100) NOT NULL DEFAULT '',
@@ -171,24 +193,27 @@ CREATE TABLE leads (
   CONSTRAINT ck_leads_lost_reason CHECK (status <> 'Lost' OR lost_reason IS NOT NULL),
   UNIQUE (organization_id, lead_number),
   UNIQUE (id, organization_id),
+  FOREIGN KEY (project_id, organization_id)     REFERENCES projects (id, organization_id),
   FOREIGN KEY (source_id, organization_id)      REFERENCES lead_sources (id, organization_id),
   FOREIGN KEY (sub_source_id, organization_id)  REFERENCES lead_sub_sources (id, organization_id),
   FOREIGN KEY (import_id, organization_id)      REFERENCES lead_imports (id, organization_id),
   FOREIGN KEY (merged_into_id, organization_id) REFERENCES leads (id, organization_id)
 );
 
--- One lead per phone per organization, enforced by the database. Two simultaneous arrivals of the same
+-- One lead per phone per project, enforced by the database. Two simultaneous arrivals of the same
 -- number: one insert wins, the other takes the duplicate path (INSERT ... ON CONFLICT DO NOTHING).
 CREATE UNIQUE INDEX uq_leads_phone
-  ON leads (organization_id, phone_e164)
+  ON leads (project_id, phone_e164)
   WHERE phone_e164 IS NOT NULL AND merged_into_id IS NULL AND anonymized_at IS NULL;
 -- Email is only a soft match (a family can share one), so it is indexed but not unique.
-CREATE INDEX ix_leads_email ON leads (organization_id, email) WHERE email IS NOT NULL;
+CREATE INDEX ix_leads_email ON leads (project_id, email) WHERE email IS NOT NULL;
+-- Lets a lead show "also enquired about another project" without a table scan.
+CREATE INDEX ix_leads_phone_org ON leads (organization_id, phone_e164) WHERE phone_e164 IS NOT NULL;
 CREATE INDEX ix_leads_secondary_phones ON leads USING gin (secondary_phones);
 -- Keyset pagination order for the main list.
-CREATE INDEX ix_leads_keyset ON leads (organization_id, created_at DESC, id DESC);
-CREATE INDEX ix_leads_owner_status ON leads (organization_id, owner_id, status);
-CREATE INDEX ix_leads_source_created ON leads (organization_id, source_id, created_at);
+CREATE INDEX ix_leads_keyset ON leads (project_id, created_at DESC, id DESC);
+CREATE INDEX ix_leads_owner_status ON leads (project_id, owner_id, status);
+CREATE INDEX ix_leads_source_created ON leads (project_id, source_id, created_at);
 CREATE INDEX ix_leads_follow_up ON leads (owner_id, next_follow_up_at)
   WHERE next_follow_up_at IS NOT NULL AND archived_at IS NULL;
 CREATE INDEX ix_leads_import ON leads (import_id) WHERE import_id IS NOT NULL;
@@ -235,6 +260,7 @@ CREATE INDEX ix_lead_duplicates_lead ON lead_duplicates (lead_id, arrived_at DES
 CREATE TABLE lead_intake_events (
   id               uuid PRIMARY KEY,
   organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
   source_id        uuid         NOT NULL,
   intake_key_id    uuid,
   external_id      varchar(200),                           -- the platform's own id for the lead
@@ -243,16 +269,17 @@ CREATE TABLE lead_intake_events (
   error            varchar(300),
   payload          jsonb        CHECK (octet_length(payload::text) <= 32768),
   received_at      timestamptz  NOT NULL DEFAULT now(),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id),
   FOREIGN KEY (source_id, organization_id)  REFERENCES lead_sources (id, organization_id),
   FOREIGN KEY (intake_key_id, organization_id) REFERENCES intake_keys (id, organization_id),
   FOREIGN KEY (lead_id, organization_id)    REFERENCES leads (id, organization_id)
 );
--- The same external id from the same source is accepted once.
+-- The same external id from the same source into the same project is accepted once.
 CREATE UNIQUE INDEX uq_lead_intake_external
-  ON lead_intake_events (source_id, external_id)
+  ON lead_intake_events (project_id, source_id, external_id)
   WHERE external_id IS NOT NULL AND outcome <> 'rejected';
 CREATE INDEX ix_lead_intake_events_received ON lead_intake_events (received_at);
-CREATE INDEX ix_lead_intake_events_source ON lead_intake_events (source_id, received_at DESC);
+CREATE INDEX ix_lead_intake_events_source ON lead_intake_events (project_id, source_id, received_at DESC);
 
 -- Notes, calls, status and owner changes, merges. Append-only.
 CREATE TABLE lead_activities (
