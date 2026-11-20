@@ -22,7 +22,7 @@ def make(**values: object) -> Settings:
 
 
 def smtp_settings(**values: object) -> Settings:
-    return make(email_backend="smtp", smtp_host="smtp.example.test", **values)
+    return make(smtp_host="smtp.example.test", **values)
 
 
 # --- the message ------------------------------------------------------------------------------
@@ -110,9 +110,7 @@ async def test_smtp_sender_uses_tls_and_credentials_then_delivers(
     fake_smtp: type[FakeSMTP],
 ) -> None:
     sender = build_email_sender(
-        smtp_settings(
-            smtp_username="mailer", smtp_password="s3cret-pass", email_from="no-reply@app.test"
-        )
+        smtp_settings(smtp_user="mailer", smtp_pass="s3cret-pass", smtp_from="no-reply@app.test")
     )
     await sender.send(Email(to="user@example.test", subject="Reset", text="Link: http://x"))
     (smtp,) = fake_smtp.instances
@@ -125,12 +123,12 @@ async def test_smtp_sender_uses_tls_and_credentials_then_delivers(
     assert "Link: http://x" in smtp.sent.get_content()
 
 
-async def test_smtp_without_credentials_or_tls_skips_those_steps(fake_smtp: type[FakeSMTP]) -> None:
+async def test_smtp_without_credentials_skips_login(fake_smtp: type[FakeSMTP]) -> None:
     sender = SmtpEmailSender(
-        host="relay.test", port=25, sender="a@b.test", username=None, password=None, starttls=False
+        host="relay.test", port=25, sender="a@b.test", username=None, password=None, secure=False
     )
     await sender.send(Email(to="user@example.test", subject="Hi", text="body"))
-    assert fake_smtp.instances[0].calls == ["send"]
+    assert fake_smtp.instances[0].calls == ["starttls", "send"]  # always encrypted, never plain
 
 
 async def test_smtp_failures_propagate_so_the_caller_can_log_them(
@@ -159,18 +157,37 @@ def test_the_console_backend_is_refused_in_production() -> None:
         environment="production",
         jwt_secret="x" * 48,
         support_key_hashes="ops:" + "a" * 64,
-        email_backend="smtp",
         smtp_host="smtp.example.test",
+        auth_cookie_secure=True,
         argon2_time_cost=3,  # explicit: the test environment sets cheap values for speed
         argon2_memory_kib=65536,
     )
     # Settings validation already blocks this; the factory is the second lock.
-    unsafe = safe.model_copy(update={"email_backend": "console"})
+    unsafe = safe.model_copy(update={"smtp_host": None})
     with pytest.raises(RuntimeError, match="refused in production"):
         build_email_sender(unsafe)
 
 
-def test_smtp_backend_needs_a_host() -> None:
-    broken = make().model_copy(update={"email_backend": "smtp", "smtp_host": None})
-    with pytest.raises(RuntimeError, match="SMTP_HOST"):
-        build_email_sender(broken)
+def test_without_a_host_the_console_backend_is_used_locally() -> None:
+    assert isinstance(build_email_sender(make(smtp_host=None)), ConsoleEmailSender)
+
+
+async def test_secure_smtp_uses_implicit_tls_on_its_own_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, int, Any]] = []
+
+    class FakeSMTPSSL(FakeSMTP):
+        def __init__(self, host: str, port: int, timeout: float, context: Any) -> None:
+            super().__init__(host, port, timeout)
+            seen.append((host, port, context))
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTPSSL)
+    sender = build_email_sender(
+        smtp_settings(smtp_port=465, smtp_secure=True, smtp_user="mailer", smtp_pass="pw")
+    )
+    await sender.send(Email(to="user@example.test", subject="Hi", text="body"))
+    assert [(h, p) for h, p, _ in seen] == [("smtp.example.test", 465)]
+    assert seen[0][2] is not None  # certificate checking context
+    smtp = FakeSMTP.instances[-1]
+    assert smtp.calls == ["login:mailer", "send"]  # no STARTTLS on an already-encrypted socket

@@ -55,14 +55,14 @@ class SmtpEmailSender:
         sender: str,
         username: str | None,
         password: str | None,
-        starttls: bool,
+        secure: bool,
     ) -> None:
         self._host = host
         self._port = port
         self._sender = sender
         self._username = username
         self._password = password
-        self._starttls = starttls
+        self._secure = secure
 
     async def send(self, email: Email) -> None:
         message = EmailMessage()
@@ -73,25 +73,30 @@ class SmtpEmailSender:
         await asyncio.to_thread(self._deliver, message)
 
     def _deliver(self, message: EmailMessage) -> None:
-        with smtplib.SMTP(self._host, self._port, timeout=10) as smtp:
-            if self._starttls:
-                smtp.starttls(context=ssl.create_default_context())
-            if self._username and self._password:
-                smtp.login(self._username, self._password)
-            smtp.send_message(message)
+        context = ssl.create_default_context()
+        if self._secure:  # implicit TLS, normally port 465
+            with smtplib.SMTP_SSL(self._host, self._port, timeout=10, context=context) as smtp:
+                self._login_and_send(smtp, message)
+        else:  # STARTTLS, normally port 587
+            with smtplib.SMTP(self._host, self._port, timeout=10) as smtp:
+                smtp.starttls(context=context)
+                self._login_and_send(smtp, message)
+
+    def _login_and_send(self, smtp: smtplib.SMTP, message: EmailMessage) -> None:
+        if self._username and self._password:
+            smtp.login(self._username, self._password)
+        smtp.send_message(message)
 
 
 def build_email_sender(settings: Settings) -> EmailSender:
-    if settings.email_backend == "smtp":
-        if not settings.smtp_host:
-            raise RuntimeError("SMTP_HOST is required when EMAIL_BACKEND=smtp")
+    if settings.smtp_host:
         return SmtpEmailSender(
             host=settings.smtp_host,
             port=settings.smtp_port,
-            sender=settings.email_from,
-            username=settings.smtp_username,
-            password=settings.smtp_password.get_secret_value() if settings.smtp_password else None,
-            starttls=settings.smtp_starttls,
+            sender=settings.smtp_from,
+            username=settings.smtp_user,
+            password=settings.smtp_pass.get_secret_value() if settings.smtp_pass else None,
+            secure=settings.smtp_secure,
         )
     if settings.is_production:
         raise RuntimeError("The console email backend is refused in production")

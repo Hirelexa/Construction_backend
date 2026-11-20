@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Environment = Literal["local", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-EmailBackend = Literal["console", "smtp"]
+CookieSameSite = Literal["lax", "strict", "none"]
 
 # Only for local development and tests. Staging and production refuse to start with it.
 DEV_JWT_SECRET = "dev-only-jwt-secret-change-me-before-deploying"  # noqa: S105
@@ -60,14 +60,22 @@ class Settings(BaseSettings):
     # --- Support operators. "key-id:sha256-hex-of-the-key" entries; two at a time allow rotation.
     support_key_hashes: Annotated[list[SecretStr], NoDecode] = []
 
-    # --- Email
-    email_backend: EmailBackend = "console"
-    email_from: str = "no-reply@localhost"
+    # --- Email (docs/AUTH_REQUIREMENTS.md section 9). SMTP is used when SMTP_HOST is set; otherwise
+    # messages go to the console log, which production refuses. SMTP_SECURE=true means implicit TLS
+    # (normally port 465); otherwise STARTTLS is used (normally port 587).
     smtp_host: str | None = None
     smtp_port: int = Field(default=587, ge=1, le=65535)
-    smtp_username: str | None = None
-    smtp_password: SecretStr | None = None
-    smtp_starttls: bool = True
+    smtp_secure: bool = False
+    smtp_user: str | None = None
+    smtp_pass: SecretStr | None = None
+    smtp_from: str = "no-reply@localhost"
+
+    # --- Refresh-token cookie (section 4). Hosting is configuration, not code: the defaults work
+    # on localhost; a shared parent domain uses strict + secure; a separate frontend domain uses
+    # none + secure.
+    auth_cookie_secure: bool = False
+    auth_cookie_samesite: CookieSameSite = "lax"
+    auth_cookie_domain: str | None = None
 
     @field_validator("database_url")
     @classmethod
@@ -100,6 +108,12 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
+    def _check_cookie(self) -> Self:
+        if self.auth_cookie_samesite == "none" and not self.auth_cookie_secure:
+            raise ValueError("AUTH_COOKIE_SAMESITE=none requires AUTH_COOKIE_SECURE=true")
+        return self
+
+    @model_validator(mode="after")
     def _check_hardened(self) -> Self:
         """Refuse to start staging or production with a development-grade configuration."""
         if not self.is_hardened:
@@ -112,10 +126,10 @@ class Settings(BaseSettings):
             problems.append("SUPPORT_KEY_HASHES must contain at least one 'key-id:sha256' entry")
         if "*" in self.cors_origins:
             problems.append("CORS_ORIGINS must list explicit origins, not '*'")
-        if self.email_backend == "console":
-            problems.append("EMAIL_BACKEND=console is for development; configure smtp")
-        elif not self.smtp_host:
-            problems.append("SMTP_HOST is required when EMAIL_BACKEND=smtp")
+        if not self.smtp_host:
+            problems.append("SMTP_HOST is required (the console email backend is for development)")
+        if not self.auth_cookie_secure:
+            problems.append("AUTH_COOKIE_SECURE must be true")
         if self.argon2_time_cost < 2 or self.argon2_memory_kib < 19456:
             problems.append("ARGON2_TIME_COST >= 2 and ARGON2_MEMORY_KIB >= 19456 are required")
         if problems:
@@ -123,6 +137,10 @@ class Settings(BaseSettings):
                 f"Unsafe configuration for '{self.environment}': " + "; ".join(problems)
             )
         return self
+
+    @property
+    def email_backend(self) -> Literal["console", "smtp"]:
+        return "smtp" if self.smtp_host else "console"
 
     @property
     def is_production(self) -> bool:
