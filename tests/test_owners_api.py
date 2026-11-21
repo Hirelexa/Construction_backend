@@ -237,6 +237,7 @@ async def test_with_view_extended_every_field_is_there(
     )
     (item,) = listing["items"]
     assert item.keys() >= EXTENDED_KEYS
+    assert item["unit"]["tower_id"] == site.towers["A"]
     assert item["loan_bank"] == "HDFC"
     assert item["co_owners"] == ["Ravi Rao"]
     assert item["buyer_name"] == "Asha Rao"
@@ -504,6 +505,10 @@ async def test_cancelled_booking_keeps_buyers_and_units_owned_ignores_it(
 ) -> None:
     ravi = await ok(await call(api, "GET", f"/customers/{sold['ravi']}"))
     assert ravi["units_owned"] == 2
+    edited = await ok(
+        await call(api, "PATCH", f"/customers/{sold['ravi']}", json={"version": 1, "city": "Pune"})
+    )
+    assert edited["units_owned"] == 2  # write responses carry the count too
     async with tamper(session, app_role):
         await session.execute(
             text(
@@ -682,6 +687,8 @@ async def template(api: AsyncClient, site: inv.Site, body: str, who: str = ADMIN
 async def test_unknown_placeholder_is_rejected_and_template_text_is_not_executed(
     api: AsyncClient, site: inv.Site, sold: dict[str, str]
 ) -> None:
+    listed = await ok(await call(api, "GET", "/contract-templates/placeholders", VIEWER))
+    assert "customer_name" in listed["placeholders"]
     unknown = await template(api, site, "Hello {{customer_name}} {{password_hash}}")
     assert unknown.status_code == 422
     assert unknown.json()["error"]["details"][0]["unknown"] == ["password_hash"]

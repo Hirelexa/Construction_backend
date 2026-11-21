@@ -232,6 +232,7 @@ class PartyOut(BaseModel):
 class UnitRef(BaseModel):
     id: uuid.UUID
     number: str
+    tower_id: uuid.UUID
     tower: str
     floor: int
     unit_type: str

@@ -335,7 +335,7 @@ class CustomerService:
         if not customer.phone_e164 and not customer.email:
             raise UnprocessableError("Keep a phone number or an email address.")
         if not changed:
-            return customer_out(customer)
+            return await self._out(customer)
 
         if customer.kyc_status == "verified" and any(f in changed for f in _IDENTITY_FIELDS):
             customer.kyc_status = "pending"
@@ -364,7 +364,7 @@ class CustomerService:
         )
         await self.session.commit()
         await self.session.refresh(customer)
-        return customer_out(customer)
+        return await self._out(customer)
 
     def _edit_pan(
         self, customer: Customer, pan: str | None, changed: list[str], org: uuid.UUID
@@ -471,7 +471,7 @@ class CustomerService:
         )
         await self.session.commit()
         await self.session.refresh(customer)
-        return CustomerActionResult(customer=customer_out(customer))
+        return CustomerActionResult(customer=await self._out(customer))
 
     async def _reveal_pan(
         self, ctx: AuthContext, client: ClientInfo, customer_id: uuid.UUID
@@ -502,9 +502,13 @@ class CustomerService:
             detail=f"PAN revealed by {ctx.user.name} for customer {customer.full_name}",
         )
         await self.session.commit()
-        return CustomerActionResult(customer=customer_out(customer), pan=pan)
+        return CustomerActionResult(customer=await self._out(customer), pan=pan)
 
     # --- helpers ----------------------------------------------------------------------------
+
+    async def _out(self, customer: Customer) -> CustomerOut:
+        units = await self.repo.units_owned(customer.organization_id, customer.id)
+        return customer_out(customer, units=units)
 
     def _seal(self, pan: str) -> Any:
         try:

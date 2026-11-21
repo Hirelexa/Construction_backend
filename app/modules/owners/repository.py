@@ -455,6 +455,19 @@ class OwnersRepository:
         )
         return list((await self.session.execute(stmt)).all())
 
+    async def units_owned(self, org: uuid.UUID, customer_id: uuid.UUID) -> int:
+        """Bookings that are not cancelled, the same rule as the directory's unit count."""
+        count = await self.session.scalar(
+            select(func.count(distinct(BookingParty.booking_id)))
+            .join(Booking, Booking.id == BookingParty.booking_id)
+            .where(
+                BookingParty.customer_id == customer_id,
+                BookingParty.organization_id == org,
+                Booking.status != "cancelled",
+            )
+        )
+        return int(count or 0)
+
     async def customer_has_live_booking(self, org: uuid.UUID, customer_id: uuid.UUID) -> bool:
         stmt = select(
             select(literal(1))
@@ -502,6 +515,7 @@ class OwnersRepository:
             Unit.number.label("unit_number"),
             Unit.floor.label("floor"),
             Unit.saleable_area.label("saleable_area"),
+            Unit.tower_id.label("tower_id"),
             Tower.name.label("tower"),
             UnitType.name.label("unit_type"),
             func.coalesce(parties.c.primary_name, Booking.buyer_name).label("buyer_name"),

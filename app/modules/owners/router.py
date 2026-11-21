@@ -35,6 +35,7 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.owners.booking_service import BookingOwnersService
 from app.modules.owners.contract_service import ContractService
+from app.modules.owners.contracts import PLACEHOLDERS
 from app.modules.owners.crypto import PanVault
 from app.modules.owners.document_service import DocumentService
 from app.modules.owners.errors import PayloadTooLargeError
@@ -61,6 +62,7 @@ from app.modules.owners.schemas import (
     PartyOut,
     TemplateCreate,
     TemplateDetail,
+    TemplateInfo,
     TemplateOut,
     TemplateUpdate,
 )
@@ -481,6 +483,12 @@ async def list_templates(
     all_versions: Annotated[bool, Query()] = False,
 ) -> list[TemplateOut]:
     return await service.list_templates(auth, project_id, all_versions=all_versions)
+
+
+@router.get("/contract-templates/placeholders", response_model=TemplateInfo, dependencies=[Reader])
+async def template_placeholders() -> TemplateInfo:
+    """The fixed list of placeholders a template may use."""
+    return TemplateInfo(placeholders=list(PLACEHOLDERS))
 
 
 @router.get(

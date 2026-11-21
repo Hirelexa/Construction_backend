@@ -82,6 +82,7 @@ def _basic(row: Row[Any]) -> dict[str, Any]:
         "unit": UnitRef(
             id=row.unit_id,
             number=row.unit_number,
+            tower_id=row.tower_id,
             tower=row.tower,
             floor=row.floor,
             unit_type=row.unit_type,
