@@ -18,6 +18,8 @@ SAFE_PRODUCTION: dict[str, object] = {
     # Explicit, because the test environment sets cheap argon2 values for speed.
     "argon2_time_cost": 3,
     "argon2_memory_kib": 65536,
+    "owners_pan_keys": "1:" + "ab" * 32,
+    "owners_pan_hash_key": "y" * 40,
 }
 
 

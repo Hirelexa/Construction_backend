@@ -7,6 +7,7 @@ nothing was left behind. Exits non-zero with the reason when something leaks.
 import asyncio
 import gc
 import sys
+import tempfile
 import tracemalloc
 from collections.abc import AsyncIterator
 from tracemalloc import Snapshot
@@ -33,7 +34,10 @@ def live(kind: type) -> int:
     return sum(1 for obj in gc.get_objects() if isinstance(obj, kind))
 
 
-async def one_round(http: AsyncClient, inventory: str, unit_id: str) -> None:
+PDF = b"%PDF-1.4 probe %%EOF"
+
+
+async def one_round(http: AsyncClient, inventory: str, unit_id: str, customer: str) -> None:
     assert (await http.get("/health/ready")).status_code == 200
     assert (await http.get("/api/v1/projects")).status_code == 200
     assert (await http.get("/api/v1/projects/not-a-uuid")).status_code == 422
@@ -51,6 +55,17 @@ async def one_round(http: AsyncClient, inventory: str, unit_id: str) -> None:
         await http.get(f"{inventory}/units/{unit_id}", params={"include": "history"})
     ).is_success
     assert (await http.get(f"{inventory}/parking-slots")).status_code == 200
+    # the owners list and upload paths (docs/OWNERS_REQUIREMENTS.md section 11)
+    assert (await http.get("/api/v1/customers", params={"limit": 100})).status_code == 200
+    assert (await http.get("/api/v1/customers/stats")).status_code == 200
+    assert (await http.get(f"{inventory}/owner-bookings", params={"limit": 100})).status_code == 200
+    uploaded = await http.post(
+        "/api/v1/documents",
+        files={"file": ("probe.pdf", PDF, "application/pdf")},
+        data={"doc_type": "kyc_other", "customer_id": customer},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    assert (await http.delete(f"/api/v1/documents/{uploaded.json()['id']}")).status_code == 204
 
 
 async def seed_inventory(http: AsyncClient) -> tuple[str, str]:
@@ -122,13 +137,18 @@ async def drive(app: FastAPI, engine: AsyncEngine) -> tuple[Snapshot, Snapshot]:
         async with AsyncClient(transport=transport, base_url="http://probe") as http:
             await seed_and_sign_in(http, connection)
             inventory, unit_id = await seed_inventory(http)
+            customer = await http.post(
+                "/api/v1/customers", json={"full_name": "Probe Owner", "phone": "9876543210"}
+            )
+            assert customer.status_code == 201, customer.text
+            owner = customer.json()["id"]
             for _ in range(WARMUP_ROUNDS):
-                await one_round(http, inventory, unit_id)
+                await one_round(http, inventory, unit_id, owner)
             gc.collect()
             tracemalloc.start()
             before = tracemalloc.take_snapshot()
             for _ in range(MEASURED_ROUNDS):
-                await one_round(http, inventory, unit_id)
+                await one_round(http, inventory, unit_id, owner)
             gc.collect()
             after = tracemalloc.take_snapshot()
             tracemalloc.stop()
@@ -140,7 +160,10 @@ async def drive(app: FastAPI, engine: AsyncEngine) -> tuple[Snapshot, Snapshot]:
 
 async def main() -> list[str]:
     problems: list[str] = []
-    app = create_app(get_settings())
+    settings = get_settings()
+    storage = tempfile.TemporaryDirectory()  # uploaded probe files never land in the project
+    settings.storage_dir = storage.name
+    app = create_app(settings)
     async with app.router.lifespan_context(app):
         engine: AsyncEngine = app.state.engine
         before, after = await drive(app, engine)
@@ -159,6 +182,7 @@ async def main() -> list[str]:
     stray = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
     if stray:
         problems.append(f"{len(stray)} asyncio tasks still pending: {stray}")
+    storage.cleanup()
     print(f"growth={growth} bytes over {MEASURED_ROUNDS} rounds")  # noqa: T201
     return problems
 

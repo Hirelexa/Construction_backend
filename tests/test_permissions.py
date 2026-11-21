@@ -32,9 +32,12 @@ FRONTEND_KEYS = {
     "finance:reports",
     "finance:reconcile",
     "owners:view",
-    "owners:extended",
+    "owners:view_extended",
     "owners:edit",
-    "owners:contract",
+    "owners:verify_kyc",
+    "owners:reveal_pan",
+    "owners:contracts",
+    "owners:manage_templates",
     "owners:notify",
 }
 
@@ -90,7 +93,9 @@ def test_default_roles_match_the_frontend_seed() -> None:
     assert "sales:edit" in sales
     assert "sales:delete" not in sales
     assert {"dashboard:view", "inventory:view", "inventory:hold", "inventory:book"} <= sales
-    assert not {p for p in sales if p.startswith(("owners:", "finance:"))}
+    assert {"owners:view", "owners:edit"} <= sales
+    assert "owners:view_extended" not in sales
+    assert not {p for p in sales if p.startswith("finance:")}
     finance = {p for p in MODULE_PERMISSIONS if p.startswith("finance:")}
     assert {p for p in role("Accounts") if p.startswith("finance:")} == finance
     assert role("Viewer") == {p for p in MODULE_PERMISSIONS if p.endswith(":view")}

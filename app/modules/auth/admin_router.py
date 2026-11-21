@@ -254,7 +254,7 @@ async def delete_role(
 
 # --- audit log ----------------------------------------------------------------------------------
 
-Category = Literal["Roles", "Users", "Security", "Inventory"]
+Category = Literal["Roles", "Users", "Security", "Inventory", "Owners"]
 
 
 @router.get("/audit-log", response_model=Page[AuditOut])

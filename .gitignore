@@ -22,3 +22,6 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Uploaded owner documents (STORAGE_DIR)
+var/

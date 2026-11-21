@@ -46,9 +46,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             CORSMiddleware,
             allow_origins=settings.cors_origins,
             allow_credentials=True,  # the refresh cookie; origins are explicit, never "*"
-            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Requested-With"],
-            expose_headers=["X-Request-ID", "Retry-After"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-Request-ID",
+                "X-Requested-With",
+                "Idempotency-Key",
+                "If-None-Match",
+            ],
+            expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition", "ETag"],
         )
     app.add_middleware(RequestIdMiddleware)  # added last = outermost, wraps CORS too
 

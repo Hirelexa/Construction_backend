@@ -1,6 +1,20 @@
 # Owners: requirements
 
-Status: proposal for review. Nothing here is implemented yet. Schema: `schema/owners.sql`.
+Status: implemented in `app/modules/owners/` (migration `0009`). Schema: `schema/owners.sql`.
+
+Implementation notes (decisions the text left open):
+- Sales and Leads are not built yet, so migration `0009` also creates `leads` and `bookings` with the columns Owners
+  reads, copied from `schema/leads.sql` and `schema/sales.sql` (`app/modules/sales/models.py`). The links to lead
+  sources, imports, opportunities and cost sheets are left for those modules to add. Owners reads bookings, units and
+  towers only in `app/modules/owners/repository.py`. The "sales booking filter object" does not exist yet, so the
+  owner bookings list has its own `BookingFilters`; Sales should adopt or replace it.
+- Lead source in the extended columns is not returned until leads have sources.
+- "Manager" (changing the primary buyer after an agreement date, regenerating a signed contract) is
+  `owners.manage_templates`.
+- Exports are CSV only. XLSX would need a new dependency.
+- The virus scan is ClamAV (`CLAMAV_HOST`), run by `python -m app.cli scan-documents`; purge by `purge-documents`.
+  Download goes through the API only (no signed links yet).
+- Erasure (anonymising a customer) waits for the retention period from the legal adviser and is not built.
 
 Owners is the record of who bought: the customer, their KYC, who is on each booking, the extended booking
 details (agreement, registration, loan and so on), their documents, and the sale contract.

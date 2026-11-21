@@ -11,6 +11,10 @@
 - ``purge-expired`` removes spent tokens and old rate limit counters; run it daily.
 - ``sweep-holds`` writes the release that expired unit holds have earned (the unit goes back to
   ``open`` with a history row); run it every few minutes. Reads never depend on it being on time.
+- ``scan-documents`` sends uploaded owner documents to ClamAV (``CLAMAV_HOST``); a file cannot be
+  downloaded until it is marked clean. Run it every minute. ``--trust`` (local and test only) marks
+  files clean without scanning, for development without ClamAV.
+- ``purge-documents`` removes files of owner documents deleted more than 30 days ago; run it daily.
 """
 
 import argparse
@@ -38,6 +42,14 @@ from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
 from app.modules.inventory.service import sweep_expired_holds
+from app.modules.owners.maintenance import (
+    ClamdScanner,
+    Scanner,
+    TrustAllScanner,
+    purge_deleted,
+    scan_pending,
+)
+from app.modules.owners.storage import LocalStorage
 
 DEV_ORGANIZATION = "Demo Constructions"
 DEV_EMAIL = "admin@demo.test"
@@ -268,6 +280,33 @@ async def purge_expired(settings: Settings) -> str:
         await engine.dispose()
 
 
+async def scan_documents(settings: Settings, *, trust: bool) -> str:
+    if trust:
+        ensure_local(settings)
+        scanner: Scanner = TrustAllScanner()
+    elif settings.clamav_host:
+        scanner = ClamdScanner(settings.clamav_host, settings.clamav_port)
+    else:
+        raise SystemExit("CLAMAV_HOST is not set (use --trust only for local development).")
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            counts = await scan_pending(session, LocalStorage(settings.storage_dir), scanner)
+        return "Scanned: " + ", ".join(f"{n} {status}" for status, n in counts.items()) + "."
+    finally:
+        await engine.dispose()
+
+
+async def purge_documents(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            removed = await purge_deleted(session, LocalStorage(settings.storage_dir))
+        return f"Removed {removed} deleted document(s)."
+    finally:
+        await engine.dispose()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -296,6 +335,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     reject.add_argument("--operator", default="support")
     commands.add_parser("purge-expired", help="delete spent tokens and old rate limit counters")
     commands.add_parser("sweep-holds", help="release unit holds that have expired")
+    scan = commands.add_parser("scan-documents", help="virus scan uploaded owner documents")
+    scan.add_argument("--trust", action="store_true", help="local only: mark clean, no scan")
+    commands.add_parser("purge-documents", help="remove files of deleted owner documents")
     args = parser.parse_args(argv)
 
     if args.command == "register-organization":

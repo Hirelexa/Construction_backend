@@ -7,6 +7,10 @@
 -- Depends on schema/auth.sql (organizations, users), schema/leads.sql (leads), schema/sales.sql (bookings) and the
 -- `projects` table with the tenant link described in schema/inventory.sql.
 --
+-- Built by migration 0009, which also creates the parts of `leads` and `bookings` that Owners needs (Leads and
+-- Sales are not built yet; see app/modules/sales/models.py). Permission keys owners:extended and owners:contract
+-- were renamed to owners:view_extended and owners:contracts in the same migration.
+--
 -- Personal data: the PAN is stored encrypted by the application (never in plain text, never in logs), with a keyed
 -- hash for duplicate detection and the last four characters for display. The Aadhaar number is never stored, only
 -- its last four digits and the fact that a masked copy was seen. Files are in object storage, only metadata is here.

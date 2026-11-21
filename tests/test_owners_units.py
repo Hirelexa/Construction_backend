@@ -1,0 +1,217 @@
+"""Owners building blocks that need no database: PAN crypto, file checks, contract text, export."""
+
+from collections.abc import AsyncIterator
+from decimal import Decimal
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import Settings
+from app.modules.owners.contracts import (
+    PLACEHOLDERS,
+    inr,
+    make_pdf,
+    render,
+    unknown_placeholders,
+)
+from app.modules.owners.crypto import PanError, PanVault, normalize_pan
+from app.modules.owners.export import csv_stream, safe_cell
+from app.modules.owners.files import detect_content_type, display_name
+from app.modules.owners.schemas import CustomerCreate, normalize_phone
+
+KEY_1 = (1, bytes(range(32)))
+KEY_2 = (2, bytes(range(32, 64)))
+HASH_KEY = b"h" * 32
+PAN = "ABCDE1234F"
+
+
+# --- PAN ------------------------------------------------------------------------------------
+
+
+def test_pan_is_encrypted_hashed_and_masked() -> None:
+    sealed = PanVault([KEY_1], HASH_KEY).seal(" abcde1234f ")
+    assert PAN.encode() not in sealed.encrypted
+    assert sealed.key_id == 1
+    assert sealed.last4 == "234F"
+    assert len(sealed.digest) == 64
+    assert PAN not in sealed.digest
+    assert PanVault([KEY_1], HASH_KEY).open(sealed.encrypted, sealed.key_id) == PAN
+
+
+def test_same_pan_same_hash_but_different_ciphertext() -> None:
+    vault = PanVault([KEY_1], HASH_KEY)
+    a, b = vault.seal(PAN), vault.seal(PAN)
+    assert a.digest == b.digest
+    assert a.encrypted != b.encrypted  # random nonce
+
+
+def test_hash_depends_on_the_secret() -> None:
+    assert PanVault([KEY_1], HASH_KEY).seal(PAN).digest != PanVault([KEY_1], b"x").seal(PAN).digest
+
+
+def test_key_rotation_new_key_encrypts_old_key_still_decrypts() -> None:
+    old = PanVault([KEY_1], HASH_KEY).seal(PAN)
+    rotated = PanVault([KEY_2, KEY_1], HASH_KEY)
+    assert rotated.open(old.encrypted, old.key_id) == PAN
+    assert rotated.seal(PAN).key_id == 2
+
+
+def test_tampered_or_unknown_key_cannot_decrypt() -> None:
+    vault = PanVault([KEY_1], HASH_KEY)
+    sealed = vault.seal(PAN)
+    tampered = sealed.encrypted[:-1] + bytes([sealed.encrypted[-1] ^ 1])
+    with pytest.raises(PanError) as bad:
+        vault.open(tampered, 1)
+    assert PAN not in str(bad.value)
+    with pytest.raises(PanError):
+        vault.open(sealed.encrypted, 9)
+
+
+@pytest.mark.parametrize("value", ["PQRST9876", "1QRST9876Z", "PQRST98765", "", "PQRST-9876Z"])
+def test_malformed_pan_is_refused_without_echoing_it(value: str) -> None:
+    with pytest.raises(PanError) as bad:
+        normalize_pan(value)
+    assert value not in str(bad.value) or not value
+
+
+def test_pan_keys_setting_is_validated() -> None:
+    url = "postgresql+asyncpg://u:p@localhost/db"
+    with pytest.raises(ValidationError, match="OWNERS_PAN_KEYS"):
+        Settings(_env_file=None, database_url=url, owners_pan_keys="nope")
+    with pytest.raises(ValidationError, match="unique"):
+        Settings(_env_file=None, database_url=url, owners_pan_keys=f"1:{'a' * 64},1:{'b' * 64}")
+    settings = Settings(
+        _env_file=None, database_url=url, owners_pan_keys=f"3:{'a' * 64},1:{'b' * 64}"
+    )
+    assert [k for k, _ in settings.pan_keys] == [3, 1]
+
+
+def test_production_requires_pan_keys() -> None:
+    with pytest.raises(ValidationError, match="OWNERS_PAN_KEYS"):
+        Settings(
+            _env_file=None,
+            database_url="postgresql+asyncpg://u:p@localhost/db",
+            environment="production",
+        )
+
+
+# --- phone and input shapes -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "e164"),
+    [
+        ("98765 43210", "+919876543210"),
+        ("+1 (415) 555-0100", "+14155550100"),
+        ("0091 98765-43210", "+919876543210"),
+    ],
+)
+def test_phone_is_normalised(raw: str, e164: str) -> None:
+    assert normalize_phone(raw) == e164
+
+
+def test_customer_input_forbids_unknown_fields() -> None:
+    with pytest.raises(ValidationError):
+        CustomerCreate(full_name="A", phone="9876543210", kyc_status="verified")  # type: ignore[call-arg]
+
+
+# --- files ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        (b"%PDF-1.7\n", "application/pdf"),
+        (b"\x89PNG\r\n\x1a\n....", "image/png"),
+        (b"\xff\xd8\xff\xe0", "image/jpeg"),
+        (b"<html><script>", None),
+        (b"MZ\x90\x00", None),  # an executable named .pdf is still not a PDF
+        (b"", None),
+    ],
+)
+def test_type_comes_from_magic_bytes(head: bytes, expected: str | None) -> None:
+    assert detect_content_type(head) == expected
+
+
+@pytest.mark.parametrize(
+    ("original", "shown"),
+    [
+        ("../../etc/passwd", "passwd"),
+        ("C:\\Users\\x\\scan.pdf", "scan.pdf"),
+        ("<script>.pdf", "_script_.pdf"),
+        (None, "document"),
+        ("...", "document"),
+    ],
+)
+def test_original_name_is_for_display_only(original: str | None, shown: str) -> None:
+    assert display_name(original) == shown
+
+
+# --- contracts ------------------------------------------------------------------------------
+
+
+def test_unknown_placeholders_are_listed() -> None:
+    assert unknown_placeholders("{{unit}} {{ secret_key }} {{secret_key}} {{foo}}") == [
+        "foo",
+        "secret_key",
+    ]
+    assert unknown_placeholders(" ".join(f"{{{{{p}}}}}" for p in PLACEHOLDERS)) == []
+
+
+def test_template_text_is_never_executed() -> None:
+    body = (
+        "{{ 7*7 }} {% for x in y %}{{ x }}{% endfor %} {{ ''.__class__.__mro__ }} ${7*7} {{unit}}"
+    )
+    out = render(body, {"unit": "A-101"})
+    assert "{{ 7*7 }}" in out
+    assert "{% for x in y %}" in out
+    assert "{{ ''.__class__.__mro__ }}" in out
+    assert "${7*7}" in out
+    assert "49" not in out
+    assert out.endswith("A-101")
+
+
+def test_values_are_not_expanded_again() -> None:
+    assert render("{{customer_name}}", {"customer_name": "{{phone}}", "phone": "99"}) == "{{phone}}"
+
+
+def test_indian_money_format() -> None:
+    assert inr(Decimal("12345678.5")) == "Rs. 1,23,45,678.50"
+    assert inr(Decimal("999")) == "Rs. 999.00"
+    assert inr(Decimal("100000")) == "Rs. 1,00,000.00"
+
+
+def test_pdf_has_the_copies_and_escapes_text() -> None:
+    pdf = make_pdf("Line (one) \\ two\n" * 120, copies=2, labels=("Company copy", "Customer copy"))
+    assert pdf.startswith(b"%PDF-1.4")
+    assert pdf.rstrip().endswith(b"%%EOF")
+    assert b"(Company copy)" in pdf
+    assert b"(Customer copy)" in pdf
+    assert b"Line \\(one\\) \\\\ two" in pdf
+    single = make_pdf("short", copies=1)
+    assert single.count(b"/Type /Page ") == 1
+
+
+# --- export ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["=HYPERLINK(1)", "+1+1", "-2+3", "@SUM(A1)", "\t=1"])
+def test_formula_cells_are_neutralised(value: str) -> None:
+    assert safe_cell(value) == "'" + value
+
+
+def test_plain_cells_are_unchanged() -> None:
+    assert safe_cell("Asha") == "Asha"
+    assert safe_cell(Decimal("-5.00")) == "-5.00"  # numbers are not text formulas
+    assert safe_cell(None) == ""
+    assert safe_cell(True) == "yes"
+
+
+async def test_export_stops_at_the_row_cap() -> None:
+    async def rows() -> AsyncIterator[list[object]]:
+        for i in range(10):
+            yield [i, "=x"]
+
+    chunks = [c async for c in csv_stream(["n", "v"], rows(), limit=3)]
+    assert len(chunks) == 4  # header + 3 rows
+    assert chunks[1].decode() == "0,'=x\r\n"
