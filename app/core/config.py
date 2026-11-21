@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     smtp_pass: SecretStr | None = None
     smtp_from: str = "no-reply@localhost"
 
+    # --- Inventory holds: they keep other sales staff off a unit while one person works the deal.
+    inventory_hold_hours: int = Field(default=48, ge=1, le=720)
+    inventory_max_active_holds_per_user: int = Field(default=5, ge=1, le=100)
+
     # --- Where "new access request" notices go (the platform team's inbox). Empty means no notice.
     support_notify_email: str = ""
 

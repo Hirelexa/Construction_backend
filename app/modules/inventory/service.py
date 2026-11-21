@@ -1,0 +1,888 @@
+"""Business rules and transaction boundaries (commit happens here, once per use case).
+
+The rules that matter most:
+- Status changes only through ``transition``. A change is a conditional UPDATE (``WHERE status =
+  :from``), so two people racing for one unit cannot both win; there is no read-then-write.
+- Every status change writes an append-only history row in the same transaction.
+- A hold that has expired is treated as released by every read, whether or not the sweep has run.
+"""
+
+import hashlib
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
+from app.modules.inventory import importer
+from app.modules.inventory.models import ParkingArea, ParkingSlot, Tower, Unit, UnitType
+from app.modules.inventory.repository import InventoryRepository, UnitFilters
+from app.modules.inventory.schemas import (
+    ChangedUnit,
+    HistoryOut,
+    HoldOut,
+    ImportIssue,
+    ImportReport,
+    ParkingAreaCreate,
+    ParkingAreaOut,
+    ParkingAreaUpdate,
+    ParkingSlotCreate,
+    ParkingSlotOut,
+    ParkingSlotUpdate,
+    PriceBreakup,
+    SkippedUnit,
+    StatRow,
+    StatsOut,
+    StructureOut,
+    TowerCreate,
+    TowerOut,
+    TowerUpdate,
+    TransitionFilters,
+    TransitionRequest,
+    TransitionResult,
+    UnitCreate,
+    UnitDetail,
+    UnitFull,
+    UnitTypeCreate,
+    UnitTypeOut,
+    UnitTypeUpdate,
+    UnitUpdate,
+)
+
+MAX_BULK = 1000
+HISTORY_LIMIT = 20
+FROZEN = ("booked", "registered")
+STATUS_ORDER = ("not_released", "open", "hold", "booked", "registered")
+STATUS_LABEL = {
+    "not_released": "Not released",
+    "open": "Open for booking",
+    "hold": "On hold",
+    "booked": "Booked",
+    "registered": "Registered",
+}
+# What an action needs the unit to be, and the permission it takes.
+_EXPECTED = {
+    "open": "not released",
+    "hold_back": "open",
+    "hold": "open",
+    "release": "on hold",
+    "extend": "on hold",
+}
+_AUDIT_ACTION = {
+    "open": "Opened units for booking",
+    "hold_back": "Held units back",
+    "hold": "Placed hold",
+    "release": "Released hold",
+    "extend": "Extended hold",
+}
+
+
+def _wrong_state(current: str, action: str) -> str:
+    return f"The unit is {STATUS_LABEL[current].lower()}; it must be {_EXPECTED[action]}."
+
+
+def to_filters(body: TransitionFilters | None) -> UnitFilters:
+    if body is None:
+        return UnitFilters()
+    return UnitFilters(
+        tower_id=tuple(body.tower_id),
+        unit_type_id=tuple(body.unit_type_id),
+        facing=tuple(body.facing),
+        status=tuple(body.status),
+        floor_min=body.floor_min,
+        floor_max=body.floor_max,
+        price_min=body.price_min,
+        price_max=body.price_max,
+        q=body.q,
+    )
+
+
+def _conflict_from(exc: IntegrityError) -> Exception:
+    """A database constraint that the pre-checks did not catch, in words a person can act on."""
+    text = str(exc.orig)
+    known = {
+        "uq_units_project_id_number": "A unit with this number already exists.",
+        "uq_units_tower_id_floor_position": "Another unit is already at this floor and position.",
+        "uq_towers_project_id_name": "A tower with this name already exists.",
+        "uq_unit_types_project_id_name": "A unit type with this name already exists.",
+        "uq_parking_areas_project_id_name": "A parking area with this name already exists.",
+        "uq_parking_slots_area_id_bay_number": "This bay number already exists in the area.",
+        "uq_unit_holds_one_active": "Someone else just placed a hold on this unit.",
+        "ck_units_saleable_covers_carpet": "The saleable area cannot be below the carpet area.",
+    }
+    for name, message in known.items():
+        if name in text:
+            return ConflictError(message)
+    if "fk_parking_slots_unit_id_units" in text or "fk_unit_status_history" in text:
+        return ConflictError("This unit is still referenced by parking or history.")
+    raise exc
+
+
+class InventoryService:
+    def __init__(self, session: AsyncSession, *, hold_hours: int, max_holds: int) -> None:
+        self.session = session
+        self.repo = InventoryRepository(session)
+        self.hold_hours = hold_hours
+        self.max_holds = max_holds
+
+    async def _project(self, ctx: AuthContext, project_id: uuid.UUID) -> uuid.UUID:
+        if not await self.repo.project_exists(ctx.organization.id, project_id):
+            raise NotFoundError("Project not found.")
+        return ctx.organization.id
+
+    async def _audit(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        action: str,
+        detail: str = "",
+        target: uuid.UUID | None = None,
+    ) -> None:
+        await record_audit(
+            self.session,
+            ctx,
+            client,
+            category="Inventory",
+            action=action,
+            detail=detail,
+            target_type="unit" if target else None,
+            target_id=target,
+        )
+
+    # --- structure ---------------------------------------------------------------------------
+
+    async def structure(self, ctx: AuthContext, project_id: uuid.UUID) -> tuple[StructureOut, str]:
+        org = await self._project(ctx, project_id)
+        out = StructureOut(
+            towers=[TowerOut.model_validate(t) for t in await self.repo.towers(org, project_id)],
+            unit_types=[
+                UnitTypeOut.model_validate(t) for t in await self.repo.unit_types(org, project_id)
+            ],
+            parking_areas=[
+                ParkingAreaOut.model_validate(a)
+                for a in await self.repo.parking_areas(org, project_id)
+            ],
+        )
+        # The ETag comes from the data itself, so nothing is cached in memory between requests.
+        etag = hashlib.sha256(out.model_dump_json().encode()).hexdigest()[:32]
+        return out, f'"{etag}"'
+
+    async def create_tower(
+        self, ctx: AuthContext, project_id: uuid.UUID, data: TowerCreate, client: ClientInfo
+    ) -> TowerOut:
+        org = await self._project(ctx, project_id)
+        tower = Tower(organization_id=org, project_id=project_id, **data.model_dump())
+        return await self._save_structure(ctx, client, tower, TowerOut, f"Added tower {data.name}")
+
+    async def update_tower(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        tower_id: uuid.UUID,
+        data: TowerUpdate,
+        client: ClientInfo,
+    ) -> TowerOut:
+        org = await self._project(ctx, project_id)
+        tower = await self.repo.get_tower(org, project_id, tower_id)
+        if tower is None:
+            raise NotFoundError("Tower not found.")
+        for field, value in data.model_dump(exclude_unset=True).items():
+            setattr(tower, field, value)
+        return await self._save_structure(
+            ctx, client, tower, TowerOut, f"Edited tower {tower.name}"
+        )
+
+    async def create_unit_type(
+        self, ctx: AuthContext, project_id: uuid.UUID, data: UnitTypeCreate, client: ClientInfo
+    ) -> UnitTypeOut:
+        org = await self._project(ctx, project_id)
+        item = UnitType(organization_id=org, project_id=project_id, **data.model_dump())
+        return await self._save_structure(
+            ctx, client, item, UnitTypeOut, f"Added unit type {data.name}"
+        )
+
+    async def update_unit_type(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        type_id: uuid.UUID,
+        data: UnitTypeUpdate,
+        client: ClientInfo,
+    ) -> UnitTypeOut:
+        org = await self._project(ctx, project_id)
+        item = await self.repo.get_unit_type(org, project_id, type_id)
+        if item is None:
+            raise NotFoundError("Unit type not found.")
+        for field, value in data.model_dump(exclude_unset=True).items():
+            setattr(item, field, value)
+        return await self._save_structure(
+            ctx, client, item, UnitTypeOut, f"Edited unit type {item.name}"
+        )
+
+    async def create_parking_area(
+        self, ctx: AuthContext, project_id: uuid.UUID, data: ParkingAreaCreate, client: ClientInfo
+    ) -> ParkingAreaOut:
+        org = await self._project(ctx, project_id)
+        item = ParkingArea(organization_id=org, project_id=project_id, **data.model_dump())
+        return await self._save_structure(
+            ctx, client, item, ParkingAreaOut, f"Added parking area {data.name}"
+        )
+
+    async def update_parking_area(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        area_id: uuid.UUID,
+        data: ParkingAreaUpdate,
+        client: ClientInfo,
+    ) -> ParkingAreaOut:
+        org = await self._project(ctx, project_id)
+        item = await self.repo.get_parking_area(org, project_id, area_id)
+        if item is None:
+            raise NotFoundError("Parking area not found.")
+        for field, value in data.model_dump(exclude_unset=True).items():
+            setattr(item, field, value)
+        return await self._save_structure(
+            ctx, client, item, ParkingAreaOut, f"Edited parking area {item.name}"
+        )
+
+    async def _save_structure[T](
+        self, ctx: AuthContext, client: ClientInfo, entity: Any, out: type[T], action: str
+    ) -> T:
+        try:
+            await self.repo.add(entity)
+            await self._audit(ctx, client, action)
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        return out.model_validate(entity)  # type: ignore[attr-defined, no-any-return]
+
+    # --- units: reads ------------------------------------------------------------------------
+
+    async def list_units(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        f: UnitFilters,
+        *,
+        full: bool,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[Any], int]:
+        org = await self._project(ctx, project_id)
+        rows = await self.repo.list_units(org, project_id, f, full=full, limit=limit, offset=offset)
+        return rows, await self.repo.count_units(org, project_id, f)
+
+    async def stats(
+        self, ctx: AuthContext, project_id: uuid.UUID, f: UnitFilters, group_by: str
+    ) -> StatsOut:
+        org = await self._project(ctx, project_id)
+        found = await self.repo.stats(org, project_id, f, group_by)
+        if group_by == "status":
+            counts = {key: n for key, _, n in found}
+            rows = [
+                StatRow(key=s, label=STATUS_LABEL[s], count=counts.get(s, 0)) for s in STATUS_ORDER
+            ]
+        else:
+            rows = [StatRow(key=k, label=label, count=n) for k, label, n in found]
+        return StatsOut(group_by=group_by, total=sum(r.count for r in rows), rows=rows)
+
+    async def unit_detail(
+        self, ctx: AuthContext, project_id: uuid.UUID, unit_id: uuid.UUID, *, history: bool
+    ) -> UnitDetail:
+        org = await self._project(ctx, project_id)
+        row = await self.repo.get_unit_row(org, project_id, unit_id)
+        if row is None:
+            raise NotFoundError("Unit not found.")
+        full = UnitFull.model_validate(dict(row._mapping))
+        hold = await self.repo.active_hold(unit_id)
+        slots = await self.repo.slots_for_unit(org, unit_id)
+        past = await self.repo.history(unit_id, HISTORY_LIMIT) if history else None
+        return UnitDetail(
+            **full.model_dump(),
+            price_breakup=PriceBreakup(
+                base=(full.saleable_area * full.base_rate).quantize(Decimal("0.01"), ROUND_HALF_UP),
+                floor_rise=full.floor_rise_amount,
+                view_charge=full.view_charge_amount,
+                total=full.price,
+            ),
+            parking_slots=[ParkingSlotOut.model_validate(dict(s._mapping)) for s in slots],
+            hold=(
+                HoldOut(
+                    id=hold.id,
+                    held_by_label=hold.held_by_label,
+                    note=hold.note,
+                    expires_at=hold.expires_at,
+                    extended=hold.extended_at is not None,
+                )
+                if hold
+                else None
+            ),
+            history=[HistoryOut.model_validate(h, from_attributes=True) for h in past]
+            if past is not None
+            else None,
+            server_time=datetime.now(UTC),
+        )
+
+    # --- units: writes -----------------------------------------------------------------------
+
+    async def _check_refs(
+        self,
+        org: uuid.UUID,
+        project_id: uuid.UUID,
+        tower_id: uuid.UUID | None,
+        type_id: uuid.UUID | None,
+        floor: int | None,
+    ) -> None:
+        if tower_id is not None:
+            tower = await self.repo.get_tower(org, project_id, tower_id)
+            if tower is None:
+                raise UnprocessableError("Unknown tower.")
+            if floor is not None and floor > tower.floors:
+                raise UnprocessableError(f"Tower {tower.name} has {tower.floors} floors.")
+        if type_id is not None and await self.repo.get_unit_type(org, project_id, type_id) is None:
+            raise UnprocessableError("Unknown unit type.")
+
+    async def create_unit(
+        self, ctx: AuthContext, project_id: uuid.UUID, data: UnitCreate, client: ClientInfo
+    ) -> UnitDetail:
+        org = await self._project(ctx, project_id)
+        await self._check_refs(org, project_id, data.tower_id, data.unit_type_id, data.floor)
+        unit = Unit(organization_id=org, project_id=project_id, **data.model_dump())
+        try:
+            await self.repo.add(unit)
+            await self._audit(ctx, client, "Added unit", unit.number, unit.id)
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        return await self.unit_detail(ctx, project_id, unit.id, history=False)
+
+    async def update_unit(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        unit_id: uuid.UUID,
+        data: UnitUpdate,
+        client: ClientInfo,
+    ) -> UnitDetail:
+        org = await self._project(ctx, project_id)
+        unit = await self.repo.get_unit(org, project_id, unit_id)
+        if unit is None:
+            raise NotFoundError("Unit not found.")
+        if unit.status in FROZEN:
+            raise ConflictError("Booked and registered units cannot be changed.")
+        values = data.model_dump(exclude_unset=True, exclude={"version"})
+        saleable = values.get("saleable_area", unit.saleable_area)
+        carpet = values.get("carpet_area", unit.carpet_area)
+        if saleable < carpet:
+            raise UnprocessableError("The saleable area cannot be smaller than the carpet area.")
+        await self._check_refs(
+            org, project_id, values.get("tower_id"), values.get("unit_type_id"), values.get("floor")
+        )
+        money = ("base_rate", "floor_rise_amount", "view_charge_amount")
+        priced = [
+            f"{f.replace('_', ' ')} {getattr(unit, f)} to {values[f]}"
+            for f in money
+            if f in values and Decimal(values[f]) != getattr(unit, f)
+        ]
+        number = unit.number
+        try:
+            updated = await self.repo.update_unit(org, project_id, unit_id, data.version, values)
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        if updated is None:
+            await self.session.rollback()
+            raise ConflictError("This unit was changed by someone else. Reload it and try again.")
+        if priced:
+            await self._audit(
+                ctx, client, "Changed unit price", f"{number}: " + "; ".join(priced), unit_id
+            )
+        else:
+            await self._audit(ctx, client, "Edited unit", number, unit_id)
+        await self.session.commit()
+        return await self.unit_detail(ctx, project_id, unit_id, history=False)
+
+    async def delete_unit(
+        self, ctx: AuthContext, project_id: uuid.UUID, unit_id: uuid.UUID, client: ClientInfo
+    ) -> None:
+        org = await self._project(ctx, project_id)
+        unit = await self.repo.get_unit(org, project_id, unit_id)
+        if unit is None:
+            raise NotFoundError("Unit not found.")
+        if unit.status != "not_released" or await self.repo.has_history(unit_id):
+            raise ConflictError("Only a unit that was never released can be deleted.")
+        number = unit.number
+        try:
+            await self.repo.delete_unit(unit)
+            await self._audit(ctx, client, "Deleted unit", number)
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+
+    # --- transitions -------------------------------------------------------------------------
+
+    @staticmethod
+    def _require(ctx: AuthContext, action: str) -> None:
+        held = ctx.permissions
+        ok = {
+            "open": "inventory:open" in held,
+            "hold_back": "inventory:open" in held,
+            "hold": "inventory:hold" in held,
+            "release": "inventory:hold" in held or "inventory:open" in held,
+            "extend": "inventory:manage" in held,
+        }[action]
+        if not ok:
+            raise ForbiddenError
+
+    async def transition(
+        self, ctx: AuthContext, project_id: uuid.UUID, body: TransitionRequest, client: ClientInfo
+    ) -> TransitionResult:
+        """The only way to change a unit's status, for one unit or many (same code, same rules)."""
+        self._require(ctx, body.action)
+        org = await self._project(ctx, project_id)
+        if body.unit_ids is not None:
+            ids = list(dict.fromkeys(body.unit_ids))
+        else:
+            ids = await self.repo.unit_ids(org, project_id, to_filters(body.filters), MAX_BULK + 1)
+        if len(ids) > MAX_BULK:
+            raise UnprocessableError(f"That is more than {MAX_BULK} units. Narrow the filters.")
+
+        changed: list[tuple[uuid.UUID, str]] = []
+        reasons: dict[uuid.UUID, str] = {}
+        if ids:
+            try:
+                changed, reasons = await self._run(ctx, org, project_id, body, ids)
+            except IntegrityError as exc:
+                await self.session.rollback()
+                raise _conflict_from(exc) from exc
+
+        done = {uid for uid, _ in changed}
+        skipped_ids = [uid for uid in ids if uid not in done]
+        known = await self.repo.statuses(org, project_id, skipped_ids) if skipped_ids else {}
+        skipped = [
+            SkippedUnit(
+                id=uid,
+                number=known[uid][0] if uid in known else None,
+                reason=reasons.get(uid)
+                or (
+                    "Not found in this project."
+                    if uid not in known
+                    else _wrong_state(known[uid][1], body.action)
+                ),
+            )
+            for uid in skipped_ids
+        ]
+        if len(ids) == 1 and skipped:
+            await self.session.rollback()
+            if skipped[0].number is None:
+                raise NotFoundError("Unit not found.")
+            raise ConflictError(skipped[0].reason)
+        if changed:
+            note = f" ({body.note})" if body.note else ""
+            await self._audit(
+                ctx,
+                client,
+                _AUDIT_ACTION[body.action],
+                f"{len(changed)} changed, {len(skipped)} skipped{note}",
+            )
+        await self.session.commit()
+        return TransitionResult(
+            action=body.action,
+            changed=len(changed),
+            skipped=len(skipped),
+            changed_units=[ChangedUnit(id=uid, number=n) for uid, n in changed],
+            skipped_units=skipped,
+        )
+
+    async def _run(
+        self,
+        ctx: AuthContext,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        body: TransitionRequest,
+        ids: list[uuid.UUID],
+    ) -> tuple[list[tuple[uuid.UUID, str]], dict[uuid.UUID, str]]:
+        repo = self.repo
+        action = body.action
+        reasons: dict[uuid.UUID, str] = {}
+        if action in ("hold", "hold_back"):
+            await repo.release_expired(
+                org=org, project=project, unit_ids=ids
+            )  # an expired hold is gone
+
+        if action == "open":
+            changed = await repo.move_units(org, project, ids, "not_released", "open")
+            await self._history(ctx, changed, "not_released", "open", body.note)
+        elif action == "hold_back":
+            changed = await repo.move_units(org, project, ids, "open", "not_released")
+            await self._history(ctx, changed, "open", "not_released", body.note)
+        elif action == "hold":
+            quota = max(0, self.max_holds - await repo.count_active_holds(ctx.user.id))
+            current = await repo.statuses(org, project, ids)
+            open_ids = [uid for uid in ids if current.get(uid, ("", ""))[1] == "open"]
+            for uid in open_ids[quota:]:
+                reasons[uid] = f"Hold limit reached ({self.max_holds} active holds)."
+            changed = await repo.move_units(org, project, open_ids[:quota], "open", "hold")
+            expires = datetime.now(UTC).replace(microsecond=0)
+            await repo.add_holds(
+                [
+                    {
+                        "organization_id": org,
+                        "unit_id": uid,
+                        "held_by": ctx.user.id,
+                        "held_by_label": ctx.user.name,
+                        "note": body.note,
+                        "expires_at": expires + timedelta(hours=self.hold_hours),
+                    }
+                    for uid, _ in changed
+                ]
+            )
+            await self._history(ctx, changed, "open", "hold", body.note)
+        elif action == "release":
+            await repo.release_expired(org=org, project=project, unit_ids=ids)
+            holds = await repo.active_holds_of(ids)
+            may_release_any = "inventory:open" in ctx.permissions
+            eligible = []
+            for uid in ids:
+                hold = holds.get(uid)
+                if hold is None:
+                    continue
+                if may_release_any or hold.held_by == ctx.user.id:
+                    eligible.append(uid)
+                else:
+                    reasons[uid] = "Held by someone else."
+            changed = await repo.move_units(org, project, eligible, "hold", "open")
+            await repo.release_holds([uid for uid, _ in changed], "released")
+            await self._history(ctx, changed, "hold", "open", body.note)
+        else:  # extend: the hold moves, the unit's status does not
+            extended = set(await repo.extend_holds(ids, self.hold_hours))
+            numbers = await repo.statuses(org, project, list(extended))
+            changed = [(uid, numbers[uid][0]) for uid in ids if uid in extended and uid in numbers]
+            for uid in ids:
+                if uid not in extended:
+                    reasons[uid] = "There is no live hold, or it was already extended once."
+        return changed, reasons
+
+    async def _history(
+        self,
+        ctx: AuthContext,
+        changed: list[tuple[uuid.UUID, str]],
+        from_status: str,
+        to_status: str,
+        reason: str | None,
+    ) -> None:
+        await self.repo.add_history(
+            [
+                {
+                    "organization_id": ctx.organization.id,
+                    "unit_id": uid,
+                    "from_status": from_status,
+                    "to_status": to_status,
+                    "changed_by": ctx.user.id,
+                    "changed_by_label": ctx.user.name,
+                    "reason": reason,
+                }
+                for uid, _ in changed
+            ]
+        )
+
+    # --- parking -----------------------------------------------------------------------------
+
+    async def list_slots(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        *,
+        area_id: uuid.UUID | None,
+        status: str | None,
+        unit_id: uuid.UUID | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[ParkingSlotOut], int]:
+        org = await self._project(ctx, project_id)
+        rows, total = await self.repo.list_slots(
+            org,
+            project_id,
+            area_id=area_id,
+            status=status,
+            unit_id=unit_id,
+            limit=limit,
+            offset=offset,
+        )
+        return [ParkingSlotOut.model_validate(dict(r._mapping)) for r in rows], total
+
+    async def create_slot(
+        self, ctx: AuthContext, project_id: uuid.UUID, data: ParkingSlotCreate, client: ClientInfo
+    ) -> ParkingSlotOut:
+        org = await self._project(ctx, project_id)
+        area = await self.repo.get_parking_area(org, project_id, data.area_id)
+        if area is None:
+            raise UnprocessableError("Unknown parking area.")
+        slot = ParkingSlot(organization_id=org, **data.model_dump())
+        try:
+            await self.repo.add(slot)
+            await self._audit(
+                ctx, client, "Added parking bay", f"{area.name} bay {slot.bay_number}"
+            )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        return await self._slot_out(org, project_id, slot.id)
+
+    async def _slot_out(
+        self, org: uuid.UUID, project_id: uuid.UUID, slot_id: uuid.UUID
+    ) -> ParkingSlotOut:
+        row = await self.repo.slot_row(org, project_id, slot_id)
+        if row is None:
+            raise NotFoundError("Parking bay not found.")
+        return ParkingSlotOut.model_validate(dict(row._mapping))
+
+    async def update_slot(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        slot_id: uuid.UUID,
+        data: ParkingSlotUpdate,
+        client: ClientInfo,
+    ) -> ParkingSlotOut:
+        """Allot a free bay to a unit, free it, or offer it for separate sale. One endpoint."""
+        org = await self._project(ctx, project_id)
+        slot = await self.repo.get_slot(org, project_id, slot_id)
+        if slot is None:
+            raise NotFoundError("Parking bay not found.")
+        if slot.version != data.version:
+            raise ConflictError("This bay was changed by someone else. Reload it and try again.")
+        before = await self._slot_out(org, project_id, slot_id)
+        label = f"{before.area_name} bay {before.bay_number}"
+        values: dict[str, Any]
+        if data.status == "allotted":
+            if slot.status != "free":
+                raise ConflictError(f"Only a free bay can be allotted; this one is {slot.status}.")
+            unit = await self.repo.get_unit(org, project_id, data.unit_id) if data.unit_id else None
+            if unit is None:
+                raise UnprocessableError("Unknown unit.")
+            values = {"status": "allotted", "unit_id": unit.id, "sale_price": None}
+            action, detail = "Allotted parking", f"{label} to {unit.number}"
+        elif data.status == "free":
+            values = {"status": "free", "unit_id": None, "sale_price": None}
+            action, detail = "Freed parking", label
+        else:
+            if slot.status == "allotted":
+                raise ConflictError("Free the bay before offering it for separate sale.")
+            values = {"status": "separate_sale", "unit_id": None, "sale_price": data.sale_price}
+            action, detail = "Offered parking for sale", f"{label} at {data.sale_price}"
+        try:
+            updated = await self.repo.update_slot(slot_id, data.version, values)
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        if updated is None:
+            await self.session.rollback()
+            raise ConflictError("This bay was changed by someone else. Reload it and try again.")
+        await self._audit(ctx, client, action, detail)
+        await self.session.commit()
+        return await self._slot_out(org, project_id, slot_id)
+
+    # --- import ------------------------------------------------------------------------------
+
+    async def import_csv(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        *,
+        kind: str,
+        raw: bytes,
+        dry_run: bool,
+        client: ClientInfo,
+    ) -> ImportReport:
+        """Two phases: a dry run reports every problem and writes nothing; a real run is atomic."""
+        org = await self._project(ctx, project_id)
+        if kind == "units":
+            report = await self._plan_units(org, project_id, raw, dry_run)
+        else:
+            report = await self._plan_parking(org, project_id, raw, dry_run)
+        if report.errors and not dry_run:
+            await self.session.rollback()
+            raise UnprocessableError(
+                "The file has errors, so nothing was imported.",
+                details=[
+                    {"field": f"row {e.row}", "message": e.message} for e in report.errors[:100]
+                ],
+            )
+        if not dry_run:
+            try:
+                await self.session.flush()
+                await self._audit(
+                    ctx,
+                    client,
+                    f"Imported {kind}",
+                    f"{report.created} created, {report.updated} updated, "
+                    f"{report.unchanged} unchanged, {len(report.skipped)} skipped",
+                )
+                await self.session.commit()
+            except IntegrityError as exc:
+                await self.session.rollback()
+                raise _conflict_from(exc) from exc
+        return report
+
+    async def _plan_units(
+        self, org: uuid.UUID, project_id: uuid.UUID, raw: bytes, dry_run: bool
+    ) -> ImportReport:
+        rows, errors = importer.check_rows(
+            importer.parse_csv(raw, importer.UNIT_REQUIRED), importer.UnitRow
+        )
+        towers = {t.name: t for t in await self.repo.towers(org, project_id)}
+        types = {t.name: t for t in await self.repo.unit_types(org, project_id)}
+        existing = await self.repo.units_by_number(org, project_id, [r.number for _, r in rows])
+        seen_numbers: dict[str, int] = {}
+        seen_places: dict[tuple[str, int, int], int] = {}
+        created = updated = unchanged = 0
+        skipped: list[ImportIssue] = []
+        for line, row in rows:
+            tower, utype = towers.get(row.tower), types.get(row.unit_type)
+            problem = None
+            if tower is None:
+                problem = f"tower: unknown tower '{row.tower}'"
+            elif utype is None:
+                problem = f"unit_type: unknown unit type '{row.unit_type}'"
+            elif row.floor > tower.floors:
+                problem = f"floor: tower {tower.name} has {tower.floors} floors"
+            elif row.number in seen_numbers:
+                problem = (
+                    f"number: '{row.number}' is repeated (first on row {seen_numbers[row.number]})"
+                )
+            elif (row.tower, row.floor, row.position) in seen_places:
+                problem = "position: another row uses the same tower, floor and position"
+            if problem or tower is None or utype is None:
+                errors.append(ImportIssue(row=line, message=problem or "invalid row"))
+                continue
+            seen_numbers[row.number] = line
+            seen_places[(row.tower, row.floor, row.position)] = line
+            values: dict[str, Any] = {
+                "tower_id": tower.id,
+                "unit_type_id": utype.id,
+                "floor": row.floor,
+                "position": row.position,
+                "facing": row.facing,
+                "view_label": row.view or None,
+                "carpet_area": row.carpet_area,
+                "saleable_area": row.saleable_area,
+                "base_rate": row.base_rate,
+                "floor_rise_amount": row.floor_rise_amount,
+                "view_charge_amount": row.view_charge_amount,
+            }
+            unit = existing.get(row.number)
+            if unit is None:
+                created += 1
+                if not dry_run:
+                    self.session.add(
+                        Unit(
+                            organization_id=org, project_id=project_id, number=row.number, **values
+                        )
+                    )
+            elif unit.status in FROZEN:
+                skipped.append(
+                    ImportIssue(
+                        row=line, message=f"{row.number} is {unit.status}; imports never change it"
+                    )
+                )
+            elif all(getattr(unit, k) == v for k, v in values.items()):
+                unchanged += 1
+            else:
+                updated += 1
+                if not dry_run:
+                    for k, v in values.items():
+                        setattr(unit, k, v)
+                    unit.version += 1
+        errors.sort(key=lambda e: e.row)
+        return ImportReport(
+            kind="units", dry_run=dry_run, ok=not errors, created=created, updated=updated,
+            unchanged=unchanged, skipped=skipped, errors=errors,
+        )  # fmt: skip
+
+    async def _plan_parking(
+        self, org: uuid.UUID, project_id: uuid.UUID, raw: bytes, dry_run: bool
+    ) -> ImportReport:
+        rows, errors = importer.check_rows(
+            importer.parse_csv(raw, importer.PARKING_REQUIRED), importer.ParkingRow
+        )
+        areas = {a.name: a for a in await self.repo.parking_areas(org, project_id)}
+        existing = await self.repo.slots_by_key(org, [a.id for a in areas.values()])
+        seen: dict[tuple[str, int], int] = {}
+        created = updated = unchanged = 0
+        skipped: list[ImportIssue] = []
+        for line, row in rows:
+            area = areas.get(row.area)
+            if area is None:
+                errors.append(
+                    ImportIssue(row=line, message=f"area: unknown parking area '{row.area}'")
+                )
+                continue
+            if (row.area, row.bay_number) in seen:
+                first_row = seen[(row.area, row.bay_number)]
+                errors.append(
+                    ImportIssue(
+                        row=line,
+                        message=f"bay_number: repeated (first on row {first_row})",
+                    )
+                )
+                continue
+            seen[(row.area, row.bay_number)] = line
+            slot = existing.get((area.id, row.bay_number))
+            if slot is None:
+                created += 1
+                if not dry_run:
+                    self.session.add(
+                        ParkingSlot(
+                            organization_id=org,
+                            area_id=area.id,
+                            bay_number=row.bay_number,
+                            status=row.status,
+                            sale_price=row.sale_price,
+                        )
+                    )
+            elif slot.status == "allotted":
+                skipped.append(
+                    ImportIssue(row=line, message="the bay is allotted to a unit; free it first")
+                )
+            elif slot.status == row.status and slot.sale_price == row.sale_price:
+                unchanged += 1
+            else:
+                updated += 1
+                if not dry_run:
+                    slot.status, slot.sale_price = row.status, row.sale_price
+                    slot.version += 1
+        errors.sort(key=lambda e: e.row)
+        return ImportReport(
+            kind="parking", dry_run=dry_run, ok=not errors, created=created, updated=updated,
+            unchanged=unchanged, skipped=skipped, errors=errors,
+        )  # fmt: skip
+
+
+async def sweep_expired_holds(
+    session: AsyncSession, *, batch: int = 500, max_batches: int = 200
+) -> int:
+    """Write the release that expired holds have already earned. For a scheduler, every few minutes.
+
+    Runs outside any organization, so it needs a database role that sees every one (the owner role
+    or a superuser), like the other operator commands. Bounded: ``batch * max_batches`` holds.
+    """
+    repo = InventoryRepository(session)
+    total = 0
+    for _ in range(max_batches):
+        done = await repo.release_expired(limit=batch)
+        await session.commit()
+        total += done
+        if done < batch:
+            break
+    return total

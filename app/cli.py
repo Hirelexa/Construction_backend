@@ -9,6 +9,8 @@
   "request access" form collected: approving registers the organization and invites its first
   Administrator, exactly like ``register-organization``.
 - ``purge-expired`` removes spent tokens and old rate limit counters; run it daily.
+- ``sweep-holds`` writes the release that expired unit holds have earned (the unit goes back to
+  ``open`` with a history row); run it every few minutes. Reads never depend on it being on time.
 """
 
 import argparse
@@ -35,6 +37,7 @@ from app.modules.auth.models import Organization
 from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
+from app.modules.inventory.service import sweep_expired_holds
 
 DEV_ORGANIZATION = "Demo Constructions"
 DEV_EMAIL = "admin@demo.test"
@@ -245,6 +248,16 @@ async def review_requests(
         await engine.dispose()
 
 
+async def sweep_holds(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            released = await sweep_expired_holds(session)
+        return f"Released {released} expired hold(s)."
+    finally:
+        await engine.dispose()
+
+
 async def purge_expired(settings: Settings) -> str:
     engine = create_engine(settings)
     try:
@@ -282,6 +295,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     reject.add_argument("--reason")
     reject.add_argument("--operator", default="support")
     commands.add_parser("purge-expired", help="delete spent tokens and old rate limit counters")
+    commands.add_parser("sweep-holds", help="release unit holds that have expired")
     args = parser.parse_args(argv)
 
     if args.command == "register-organization":
@@ -315,6 +329,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             + "\n"
         )
+        return 0
+    if args.command == "sweep-holds":
+        sys.stdout.write(asyncio.run(sweep_holds(get_settings())) + "\n")
         return 0
     if args.command == "purge-expired":
         sys.stdout.write(asyncio.run(purge_expired(get_settings())) + "\n")

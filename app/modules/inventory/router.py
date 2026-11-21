@@ -1,0 +1,464 @@
+"""HTTP only: parameters in, schemas out. The rules live in the service.
+
+Everything is under ``/api/v1/projects/{project_id}`` and scoped to the caller's
+organization; another organization's ids return 404. Each endpoint keeps its own schema,
+permission and limit.
+"""
+
+import uuid
+from decimal import Decimal
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi.responses import JSONResponse
+
+from app.api.deps import SessionDep
+from app.core.errors import AppError, ErrorResponse
+from app.core.pagination import MAX_LIMIT, Page, PageQuery
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    SettingsDep,
+    require_any_permission,
+    require_permission,
+)
+from app.modules.inventory.importer import MAX_BYTES
+from app.modules.inventory.repository import UnitFilters
+from app.modules.inventory.schemas import (
+    Facing,
+    ImportReport,
+    ParkingAreaCreate,
+    ParkingAreaOut,
+    ParkingAreaUpdate,
+    ParkingSlotCreate,
+    ParkingSlotOut,
+    ParkingSlotUpdate,
+    StatsOut,
+    StructureOut,
+    TowerCreate,
+    TowerOut,
+    TowerUpdate,
+    TransitionRequest,
+    TransitionResult,
+    UnitCreate,
+    UnitDetail,
+    UnitFull,
+    UnitGrid,
+    UnitStatus,
+    UnitTypeCreate,
+    UnitTypeOut,
+    UnitTypeUpdate,
+    UnitUpdate,
+)
+from app.modules.inventory.service import InventoryService
+
+GRID_MAX_LIMIT = 1000
+
+
+class UnsupportedMediaTypeError(AppError):
+    status_code = 415
+    code = "unsupported_media_type"
+    message = "Send the file as text/csv."
+
+
+class PayloadTooLargeError(AppError):
+    status_code = 413
+    code = "payload_too_large"
+    message = "The file is too large."
+
+
+router = APIRouter(
+    prefix="/projects/{project_id}",
+    tags=["inventory"],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+    },
+)
+CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
+Reader = require_permission("inventory:view")
+Manager = require_permission("inventory:manage")
+Mover = require_any_permission("inventory:open", "inventory:hold", "inventory:manage")
+
+
+def get_service(session: SessionDep, settings: SettingsDep) -> InventoryService:
+    return InventoryService(
+        session,
+        hold_hours=settings.inventory_hold_hours,
+        max_holds=settings.inventory_max_active_holds_per_user,
+    )
+
+
+ServiceDep = Annotated[InventoryService, Depends(get_service)]
+
+
+def unit_filters(
+    tower_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    unit_type_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    facing: Annotated[list[Facing] | None, Query()] = None,
+    status: Annotated[list[UnitStatus] | None, Query()] = None,
+    floor_min: Annotated[int | None, Query(ge=0, le=200)] = None,
+    floor_max: Annotated[int | None, Query(ge=0, le=200)] = None,
+    price_min: Annotated[Decimal | None, Query(ge=0)] = None,
+    price_max: Annotated[Decimal | None, Query(ge=0)] = None,
+    q: Annotated[str | None, Query(max_length=30)] = None,
+) -> UnitFilters:
+    return UnitFilters(
+        tower_id=tuple(tower_id or ()),
+        unit_type_id=tuple(unit_type_id or ()),
+        facing=tuple(facing or ()),
+        status=tuple(status or ()),
+        floor_min=floor_min,
+        floor_max=floor_max,
+        price_min=price_min,
+        price_max=price_max,
+        q=(q or "").strip() or None,
+    )
+
+
+FiltersDep = Annotated[UnitFilters, Depends(unit_filters)]
+
+
+# --- reads (inventory:view) -------------------------------------------------------------------
+
+
+@router.get("/structure", response_model=StructureOut, dependencies=[Reader])
+async def get_structure(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    response: Response,
+    if_none_match: Annotated[str | None, Header()] = None,
+) -> Any:
+    """Towers, unit types and parking areas in one small response, with an ETag (304 if same)."""
+    structure, etag = await service.structure(auth, project_id)
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if if_none_match is not None and etag in {t.strip() for t in if_none_match.split(",")}:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    response.headers.update(headers)
+    return structure
+
+
+@router.get("/units", response_model=Page[UnitFull], dependencies=[Reader])
+async def list_units(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    filters: FiltersDep,
+    view: Literal["full", "grid"] = "full",
+    limit: Annotated[int, Query(ge=1, le=GRID_MAX_LIMIT)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Any:
+    """The list, the elevation grid and the price list. ``view=grid`` returns only the compact
+    fields the grid needs, and allows up to 1000 units, so one tower is one request."""
+    full = view == "full"
+    if full and limit > MAX_LIMIT:
+        return _too_many(limit)
+    rows, total = await service.list_units(
+        auth, project_id, filters, full=full, limit=limit, offset=offset
+    )
+    model = UnitFull if full else UnitGrid
+    page = Page[Any](
+        items=[model.model_validate(dict(r._mapping)).model_dump(mode="json") for r in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+    return JSONResponse(page.model_dump(mode="json"))
+
+
+def _too_many(limit: int) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "error": {
+                "code": "validation_error",
+                "message": f"limit {limit} needs view=grid (the list allows {MAX_LIMIT}).",
+                "details": [{"field": "query.limit", "message": f"Use at most {MAX_LIMIT}."}],
+                "request_id": None,
+            }
+        },
+    )
+
+
+@router.get("/units/stats", response_model=StatsOut, dependencies=[Reader])
+async def unit_stats(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    filters: FiltersDep,
+    group_by: Literal["status", "tower", "unit_type"] = "status",
+) -> StatsOut:
+    """Counts, from one grouped query. Takes the same filters as the list."""
+    return await service.stats(auth, project_id, filters, group_by)
+
+
+@router.get("/units/{unit_id}", response_model=UnitDetail, dependencies=[Reader])
+async def get_unit(
+    project_id: uuid.UUID,
+    unit_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    include: Annotated[Literal["history"] | None, Query()] = None,
+) -> UnitDetail:
+    """Price breakup, parking bays, the live hold and (with ``include=history``) status changes."""
+    return await service.unit_detail(auth, project_id, unit_id, history=include == "history")
+
+
+@router.get("/parking-slots", response_model=Page[ParkingSlotOut], dependencies=[Reader])
+async def list_parking_slots(
+    project_id: uuid.UUID,
+    page: PageQuery,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    area_id: uuid.UUID | None = None,
+    slot_status: Annotated[
+        Literal["free", "allotted", "separate_sale"] | None, Query(alias="status")
+    ] = None,
+    unit_id: uuid.UUID | None = None,
+) -> Page[ParkingSlotOut]:
+    items, total = await service.list_slots(
+        auth,
+        project_id,
+        area_id=area_id,
+        status=slot_status,
+        unit_id=unit_id,
+        limit=page.limit,
+        offset=page.offset,
+    )
+    return Page[ParkingSlotOut](items=items, total=total, limit=page.limit, offset=page.offset)
+
+
+# --- the only way to change a status (open, hold back, hold, release, extend) -------------------
+
+
+@router.post(
+    "/units/transitions", response_model=TransitionResult, dependencies=[Mover], responses=CONFLICT
+)
+async def transition_units(
+    project_id: uuid.UUID,
+    data: TransitionRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> TransitionResult:
+    """One unit or many, by ids or by the list's filters, through the same code. A single unit that
+    cannot move is a 409; a bulk call reports what changed and what was skipped, and why."""
+    return await service.transition(auth, project_id, data, client)
+
+
+# --- unit data (inventory:manage). Never touches status. ---------------------------------------
+
+
+@router.post(
+    "/units",
+    response_model=UnitDetail,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def create_unit(
+    project_id: uuid.UUID,
+    data: UnitCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> UnitDetail:
+    return await service.create_unit(auth, project_id, data, client)
+
+
+@router.patch(
+    "/units/{unit_id}", response_model=UnitDetail, dependencies=[Manager], responses=CONFLICT
+)
+async def update_unit(
+    project_id: uuid.UUID,
+    unit_id: uuid.UUID,
+    data: UnitUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> UnitDetail:
+    """Send the ``version`` you read; a stale one is a 409. Booked units are frozen."""
+    return await service.update_unit(auth, project_id, unit_id, data, client)
+
+
+@router.delete(
+    "/units/{unit_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def delete_unit(
+    project_id: uuid.UUID,
+    unit_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.delete_unit(auth, project_id, unit_id, client)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- structure ---------------------------------------------------------------------------------
+
+
+@router.post(
+    "/towers", response_model=TowerOut, status_code=201, dependencies=[Manager], responses=CONFLICT
+)
+async def create_tower(
+    project_id: uuid.UUID,
+    data: TowerCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> TowerOut:
+    return await service.create_tower(auth, project_id, data, client)
+
+
+@router.patch(
+    "/towers/{tower_id}", response_model=TowerOut, dependencies=[Manager], responses=CONFLICT
+)
+async def update_tower(
+    project_id: uuid.UUID,
+    tower_id: uuid.UUID,
+    data: TowerUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> TowerOut:
+    return await service.update_tower(auth, project_id, tower_id, data, client)
+
+
+@router.post(
+    "/unit-types",
+    response_model=UnitTypeOut,
+    status_code=201,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def create_unit_type(
+    project_id: uuid.UUID,
+    data: UnitTypeCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> UnitTypeOut:
+    return await service.create_unit_type(auth, project_id, data, client)
+
+
+@router.patch(
+    "/unit-types/{type_id}", response_model=UnitTypeOut, dependencies=[Manager], responses=CONFLICT
+)
+async def update_unit_type(
+    project_id: uuid.UUID,
+    type_id: uuid.UUID,
+    data: UnitTypeUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> UnitTypeOut:
+    return await service.update_unit_type(auth, project_id, type_id, data, client)
+
+
+@router.post(
+    "/parking-areas",
+    response_model=ParkingAreaOut,
+    status_code=201,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def create_parking_area(
+    project_id: uuid.UUID,
+    data: ParkingAreaCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingAreaOut:
+    return await service.create_parking_area(auth, project_id, data, client)
+
+
+@router.patch(
+    "/parking-areas/{area_id}",
+    response_model=ParkingAreaOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def update_parking_area(
+    project_id: uuid.UUID,
+    area_id: uuid.UUID,
+    data: ParkingAreaUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingAreaOut:
+    return await service.update_parking_area(auth, project_id, area_id, data, client)
+
+
+@router.post(
+    "/parking-slots",
+    response_model=ParkingSlotOut,
+    status_code=201,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def create_parking_slot(
+    project_id: uuid.UUID,
+    data: ParkingSlotCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingSlotOut:
+    return await service.create_slot(auth, project_id, data, client)
+
+
+@router.patch(
+    "/parking-slots/{slot_id}",
+    response_model=ParkingSlotOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def update_parking_slot(
+    project_id: uuid.UUID,
+    slot_id: uuid.UUID,
+    data: ParkingSlotUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingSlotOut:
+    """Allot (``status: allotted`` and a ``unit_id``), free, or offer a bay for sale."""
+    return await service.update_slot(auth, project_id, slot_id, data, client)
+
+
+# --- import ------------------------------------------------------------------------------------
+
+
+@router.post("/inventory/import", response_model=ImportReport, dependencies=[Manager])
+async def import_inventory(
+    project_id: uuid.UUID,
+    request: Request,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    kind: Literal["units", "parking"] = "units",
+    dry_run: bool = True,
+) -> ImportReport:
+    """Send a CSV as the request body (``Content-Type: text/csv``). ``dry_run=true`` (the default)
+    checks every row and writes nothing; ``dry_run=false`` imports all of it or none of it."""
+    if (request.headers.get("content-type") or "").split(";")[0].strip().lower() not in {
+        "text/csv",
+        "application/csv",
+    }:
+        raise UnsupportedMediaTypeError
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_BYTES:
+        raise PayloadTooLargeError
+    body = bytearray()
+    async for chunk in request.stream():  # streamed, and stopped as soon as it is too big
+        body.extend(chunk)
+        if len(body) > MAX_BYTES:
+            raise PayloadTooLargeError
+    return await service.import_csv(
+        auth, project_id, kind=kind, raw=bytes(body), dry_run=dry_run, client=client
+    )

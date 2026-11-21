@@ -33,7 +33,7 @@ def live(kind: type) -> int:
     return sum(1 for obj in gc.get_objects() if isinstance(obj, kind))
 
 
-async def one_round(http: AsyncClient) -> None:
+async def one_round(http: AsyncClient, inventory: str, unit_id: str) -> None:
     assert (await http.get("/health/ready")).status_code == 200
     assert (await http.get("/api/v1/projects")).status_code == 200
     assert (await http.get("/api/v1/projects/not-a-uuid")).status_code == 422
@@ -41,6 +41,40 @@ async def one_round(http: AsyncClient) -> None:
     created = await http.post("/api/v1/projects", json={"code": "leak-probe", "name": "Leak probe"})
     assert created.status_code == 201
     assert (await http.delete(f"/api/v1/projects/{created.json()['id']}")).status_code == 204
+    # the inventory read endpoints (docs/INVENTORY_REQUIREMENTS.md section 11)
+    assert (await http.get(f"{inventory}/structure")).status_code == 200
+    assert (await http.get(f"{inventory}/units", params={"limit": 20})).status_code == 200
+    grid = await http.get(f"{inventory}/units", params={"view": "grid", "limit": 1000})
+    assert grid.status_code == 200
+    assert (await http.get(f"{inventory}/units/stats")).status_code == 200
+    assert (
+        await http.get(f"{inventory}/units/{unit_id}", params={"include": "history"})
+    ).is_success
+    assert (await http.get(f"{inventory}/parking-slots")).status_code == 200
+
+
+async def seed_inventory(http: AsyncClient) -> tuple[str, str]:
+    """A project with one tower, one type, one flat and one bay. Returns its URL prefix and the flat."""
+    project = await http.post("/api/v1/projects", json={"code": "inv-probe", "name": "Inventory"})
+    assert project.status_code == 201, project.text
+    base = f"/api/v1/projects/{project.json()['id']}"
+    tower = await http.post(f"{base}/towers", json={"name": "A", "floors": 5})
+    kind = await http.post(f"{base}/unit-types", json={"name": "2 BHK", "bedrooms": 2})
+    area = await http.post(f"{base}/parking-areas", json={"name": "Basement 1"})
+    unit = await http.post(
+        f"{base}/units",
+        json={
+            "tower_id": tower.json()["id"], "unit_type_id": kind.json()["id"], "number": "A-0101",
+            "floor": 1, "position": 1, "facing": "East", "carpet_area": "900.00",
+            "saleable_area": "1100.00", "base_rate": "6000.00",
+        },
+    )  # fmt: skip
+    assert unit.status_code == 201, unit.text
+    slot = await http.post(
+        f"{base}/parking-slots", json={"area_id": area.json()["id"], "bay_number": 1}
+    )
+    assert slot.status_code == 201, slot.text
+    return base, unit.json()["id"]
 
 
 async def seed_and_sign_in(http: AsyncClient, connection: AsyncConnection) -> None:
@@ -87,13 +121,14 @@ async def drive(app: FastAPI, engine: AsyncEngine) -> tuple[Snapshot, Snapshot]:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://probe") as http:
             await seed_and_sign_in(http, connection)
+            inventory, unit_id = await seed_inventory(http)
             for _ in range(WARMUP_ROUNDS):
-                await one_round(http)
+                await one_round(http, inventory, unit_id)
             gc.collect()
             tracemalloc.start()
             before = tracemalloc.take_snapshot()
             for _ in range(MEASURED_ROUNDS):
-                await one_round(http)
+                await one_round(http, inventory, unit_id)
             gc.collect()
             after = tracemalloc.take_snapshot()
             tracemalloc.stop()
