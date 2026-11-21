@@ -20,6 +20,19 @@ uv run uvicorn app.main:create_app --factory --reload
 needs a database user that can see every organization (the owner or a superuser), because it runs outside any tenant.
 Sign in with it on the frontend (`Construction_frontend`, `VITE_API_URL=http://localhost:8000`).
 
+Operator commands (they need the same database access as `seed-dev`):
+
+```bash
+# Support registration from a shell: creates the organization and emails its first Administrator an invitation.
+uv run python -m app.cli register-organization --name "Acme Builders" --admin-name "Asha Rao" --admin-email asha@acme.example
+# Delete spent tokens and old rate limit counters. Run it daily from a scheduler (cron, Task Scheduler, ...).
+uv run python -m app.cli purge-expired
+```
+
+Projects belong to an organization: every signed-in member can read their organization's projects, and changing them
+needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
+are invisible (404), enforced in the queries and again by row level security.
+
 API docs: http://localhost:8000/docs (disabled when `ENVIRONMENT=production`).
 Probes: `/health/live`, `/health/ready` (checks the database).
 
