@@ -122,10 +122,12 @@ async def lead(
             last = str(
                 await session.scalar(
                     text(
-                        "insert into leads (organization_id, project_id, lead_number, source_id, campaign, "
-                        "created_at, status, qualification_status, rating, site_visit_count, merged_into_id) "
-                        "values (:o, :p, (select coalesce(max(lead_number), 0) + 1 from leads "
-                        "where organization_id = :o), :s, :c, :w, :st, :q, :r, :v, :m) returning id::text"
+                        "insert into leads (organization_id, project_id, lead_number, phone_e164, source_id, "
+                        "campaign, created_at, status, qualification_status, rating, "
+                        "site_visit_count, merged_into_id) "
+                        "select :o, :p, n, '+919' || lpad(n::text, 9, '0'), :s, :c, :w, :st, :q, "
+                        ":r, :v, :m from (select coalesce(max(lead_number), 0) + 1 as n from leads "
+                        "where organization_id = :o) next returning id::text"
                     ),
                     {
                         "o": mk.org,
@@ -993,8 +995,9 @@ async def test_the_summary_runs_a_fixed_number_of_queries(
         )
         await session.execute(
             text(
-                "insert into leads (organization_id, project_id, lead_number, source_id) "
-                "select :o, :p, 1000 + g, (select id from lead_sources where organization_id = :o "
+                "insert into leads (organization_id, project_id, lead_number, phone_e164, source_id) "
+                "select :o, :p, 1000 + g, '+919' || lpad((1000 + g)::text, 9, '0'), "
+                "(select id from lead_sources where organization_id = :o "
                 "order by name limit 1 offset g % 40) from generate_series(1, 300) g"
             ),
             {"o": mk.org, "p": mk.project},

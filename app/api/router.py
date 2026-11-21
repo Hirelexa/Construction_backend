@@ -7,6 +7,10 @@ from app.modules.auth.admin_router import router as admin_router
 from app.modules.auth.flows_router import router as auth_flows_router
 from app.modules.auth.router import router as auth_router
 from app.modules.inventory.router import router as inventory_router
+from app.modules.leads.intake_router import router as intake_router
+from app.modules.leads.router import org_leads_router
+from app.modules.leads.router import org_router as lead_sources_router
+from app.modules.leads.router import router as leads_router
 from app.modules.marketing.router import router as marketing_router
 from app.modules.owners.router import router as owners_router
 from app.modules.partners.router import router as partners_router
@@ -19,6 +23,10 @@ api_router.include_router(admin_router)
 api_router.include_router(access_router)
 api_router.include_router(projects_router)
 api_router.include_router(inventory_router)
+api_router.include_router(lead_sources_router)
+api_router.include_router(org_leads_router)
+api_router.include_router(leads_router)
+api_router.include_router(intake_router)
 api_router.include_router(marketing_router)
 api_router.include_router(owners_router)
 api_router.include_router(partners_router)

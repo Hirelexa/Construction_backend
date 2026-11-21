@@ -4,7 +4,7 @@ The database policies (migration 0003) compare each tenant row with ``app.org_id
 transaction-local, and a service commits in the middle of a request, so the value is remembered on
 the session and re-applied whenever the session begins a new transaction.
 
-Two bindings exist:
+Bindings:
 - ``bind_tenant``: the organization of an authenticated request.
 - ``bind_login_email``: lets an anonymous login read exactly the one user row it is signing in.
 """
@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, SessionTransaction
 _ORG = "app.org_id"
 _LOGIN_EMAIL = "app.login_email"
 _INVITE_HASH = "app.invite_hash"
+_INTAKE_HASH = "app.intake_hash"
 _SET = text("SELECT set_config(:name, :value, true)")  # true: local to the transaction
 
 
@@ -28,6 +29,7 @@ def _reapply(session: Session, _transaction: SessionTransaction, connection: Con
         (_ORG, "tenant_org"),
         (_LOGIN_EMAIL, "login_email"),
         (_INVITE_HASH, "invite_hash"),
+        (_INTAKE_HASH, "intake_hash"),
     ):
         value = session.info.get(key)
         if value:
@@ -49,8 +51,14 @@ async def bind_invite_hash(session: AsyncSession, token_hash: str) -> None:
     await session.execute(_SET, {"name": _INVITE_HASH, "value": token_hash})
 
 
+async def bind_intake_hash(session: AsyncSession, key_hash: str) -> None:
+    """Lets the public intake endpoint read exactly the one intake key whose hash it was sent."""
+    session.sync_session.info["intake_hash"] = key_hash
+    await session.execute(_SET, {"name": _INTAKE_HASH, "value": key_hash})
+
+
 async def clear_bindings(session: AsyncSession) -> None:
-    for key in ("tenant_org", "login_email", "invite_hash"):
+    for key in ("tenant_org", "login_email", "invite_hash", "intake_hash"):
         session.sync_session.info.pop(key, None)
-    for name in (_ORG, _LOGIN_EMAIL, _INVITE_HASH):
+    for name in (_ORG, _LOGIN_EMAIL, _INVITE_HASH, _INTAKE_HASH):
         await session.execute(_SET, {"name": name, "value": ""})

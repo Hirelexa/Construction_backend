@@ -1,0 +1,463 @@
+"""HTTP only: parameters in, schemas out. The rules live in the services.
+
+Lead endpoints are under ``/api/v1/projects/{project_id}``; sources are organization-wide under
+``/api/v1/lead-sources``. Every call is scoped to the caller's organization (another organization's
+ids return 404) and to who may see which lead. Each endpoint keeps its own schema, permission and
+limit: the sharing happens inside the repository and service, never by widening an API.
+"""
+
+import uuid
+from collections.abc import AsyncIterator
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from app.api.deps import SessionDep
+from app.core.errors import AppError, ErrorResponse
+from app.core.pagination import MAX_LIMIT
+from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
+from app.modules.leads.importer import MAX_BYTES
+from app.modules.leads.repository import STAT_GROUPS, LeadFilters
+from app.modules.leads.schemas import (
+    ActionRequest,
+    ActionResult,
+    ActivityCreate,
+    ActivityOut,
+    CreateResult,
+    ImportReport,
+    IntakeKeyCreate,
+    IntakeKeyCreated,
+    LeadCreate,
+    LeadDetail,
+    LeadPage,
+    LeadStatus,
+    LeadUpdate,
+    MergeRequest,
+    Qualification,
+    Rating,
+    RuleOut,
+    RulePut,
+    RulesOut,
+    SourceCreate,
+    SourceList,
+    SourceOut,
+    SourceUpdate,
+    StatsOut,
+    SubSourceCreate,
+    SubSourceOut,
+    SubSourceUpdate,
+)
+from app.modules.leads.service import LeadService
+from app.modules.leads.sources import SourceService, etag_of
+
+ERRORS: dict[int | str, dict[str, Any]] = {
+    401: {"model": ErrorResponse},
+    403: {"model": ErrorResponse},
+    404: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+}
+CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
+
+Viewer = require_permission("sales:view")
+Editor = require_permission("sales:edit")
+ViewAll = require_permission("sales:view_all")
+Exporter = require_permission("sales:export")
+Importer = require_permission("sales:import")
+SourceManager = require_permission("sales:sources")
+# Merge moves ownership, so it needs both.
+Merger = require_permission("sales:edit", "sales:assign")
+
+
+class UnsupportedMediaTypeError(AppError):
+    status_code = 415
+    code = "unsupported_media_type"
+    message = "Send the file as text/csv."
+
+
+class PayloadTooLargeError(AppError):
+    status_code = 413
+    code = "payload_too_large"
+    message = "The file is too large."
+
+
+def get_service(session: SessionDep, settings: SettingsDep) -> LeadService:
+    return LeadService(session, default_region=settings.default_phone_region)
+
+
+def get_source_service(session: SessionDep) -> SourceService:
+    return SourceService(session)
+
+
+ServiceDep = Annotated[LeadService, Depends(get_service)]
+SourceServiceDep = Annotated[SourceService, Depends(get_source_service)]
+
+
+def lead_filters(
+    source_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    sub_source_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    campaign: Annotated[str | None, Query(max_length=200)] = None,
+    status: Annotated[list[LeadStatus] | None, Query()] = None,
+    qualification: Annotated[list[Qualification] | None, Query()] = None,
+    rating: Annotated[list[Rating] | None, Query()] = None,
+    owner_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    unassigned: bool = False,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    follow_up_due: bool = False,
+    archived: bool = False,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+) -> LeadFilters:
+    return LeadFilters(
+        source_id=tuple(source_id or ()),
+        sub_source_id=tuple(sub_source_id or ()),
+        campaign=(campaign or "").strip() or None,
+        status=tuple(status or ()),
+        qualification=tuple(qualification or ()),
+        rating=tuple(rating or ()),
+        owner_id=tuple(owner_id or ()),
+        unassigned=unassigned,
+        created_from=created_from,
+        created_to=created_to,
+        follow_up_due=follow_up_due,
+        archived=archived,
+        q=(q or "").strip() or None,
+    )
+
+
+FiltersDep = Annotated[LeadFilters, Depends(lead_filters)]
+GroupBy = Annotated[str, Query(pattern="^(" + "|".join(STAT_GROUPS) + ")$")]
+
+# --- organization-wide: sources, and the cross-project lead counts --------------------------------
+
+org_router = APIRouter(prefix="/lead-sources", tags=["leads"], responses=ERRORS)
+
+
+@org_router.get("", response_model=SourceList, dependencies=[Viewer])
+async def list_sources(
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    response: Response,
+    if_none_match: Annotated[str | None, Header()] = None,
+) -> Any:
+    """Sources and their sub-sources, with an ETag (304 when unchanged)."""
+    listed = await service.list_sources(auth)
+    tag = etag_of(listed)
+    headers = {"ETag": tag, "Cache-Control": "private, no-cache"}
+    if if_none_match is not None and tag in {t.strip() for t in if_none_match.split(",")}:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    response.headers.update(headers)
+    return listed
+
+
+@org_router.post(
+    "",
+    response_model=SourceOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[SourceManager],
+    responses=CONFLICT,
+)
+async def create_source(
+    data: SourceCreate, service: SourceServiceDep, auth: CurrentAuth, client: ClientDep
+) -> SourceOut:
+    return await service.create_source(auth, client, data)
+
+
+@org_router.patch(
+    "/{source_id}", response_model=SourceOut, dependencies=[SourceManager], responses=CONFLICT
+)
+async def update_source(
+    source_id: uuid.UUID,
+    data: SourceUpdate,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> SourceOut:
+    return await service.update_source(auth, client, source_id, data)
+
+
+@org_router.post(
+    "/{source_id}/sub-sources",
+    response_model=SubSourceOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[SourceManager],
+    responses=CONFLICT,
+)
+async def create_sub_source(
+    source_id: uuid.UUID,
+    data: SubSourceCreate,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> SubSourceOut:
+    return await service.create_sub_source(auth, client, source_id, data)
+
+
+@org_router.patch(
+    "/{source_id}/sub-sources/{sub_id}",
+    response_model=SubSourceOut,
+    dependencies=[SourceManager],
+    responses=CONFLICT,
+)
+async def update_sub_source(
+    source_id: uuid.UUID,
+    sub_id: uuid.UUID,
+    data: SubSourceUpdate,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> SubSourceOut:
+    return await service.update_sub_source(auth, client, source_id, sub_id, data)
+
+
+org_leads_router = APIRouter(prefix="/leads", tags=["leads"], responses=ERRORS)
+
+
+@org_leads_router.get("/stats", response_model=StatsOut, dependencies=[ViewAll])
+async def organization_lead_stats(
+    service: ServiceDep, auth: CurrentAuth, filters: FiltersDep, group_by: GroupBy = "project"
+) -> StatsOut:
+    """Counts across every project of the organization, for the owner's multi-project view."""
+    return await service.stats(auth, None, filters, group_by)
+
+
+# --- one project's leads --------------------------------------------------------------------------
+
+router = APIRouter(prefix="/projects/{project_id}", tags=["leads"], responses=ERRORS)
+
+
+@router.get("/leads", response_model=LeadPage, dependencies=[Viewer])
+async def list_leads(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    filters: FiltersDep,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 20,
+    cursor: Annotated[str | None, Query(max_length=200)] = None,
+) -> LeadPage:
+    """The list, the by-channel view, the unassigned queue, follow-ups due and 'my leads', all
+    from one filter. Keyset pagination: pass ``next_cursor`` back as ``cursor``."""
+    return await service.list_leads(auth, project_id, filters, limit=limit, cursor=cursor)
+
+
+@router.get("/leads/stats", response_model=StatsOut, dependencies=[Viewer])
+async def lead_stats(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    filters: FiltersDep,
+    group_by: GroupBy = "status",
+) -> StatsOut:
+    return await service.stats(auth, project_id, filters, group_by)
+
+
+@router.get("/leads/export", dependencies=[Exporter])
+async def export_leads(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    filters: FiltersDep,
+) -> StreamingResponse:
+    """CSV of the same filtered set, capped at 50,000 rows, streamed, and audited."""
+    stream: AsyncIterator[str] = await service.export(auth, client, project_id, filters)
+    return StreamingResponse(
+        stream,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="leads.csv"'},
+    )
+
+
+@router.post(
+    "/leads/actions", response_model=ActionResult, dependencies=[Viewer], responses=CONFLICT
+)
+async def lead_actions(
+    project_id: uuid.UUID,
+    body: ActionRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ActionResult:
+    """The only way to change status, owner, archive state or favourites. One lead and a bulk
+    selection are the same call. The permission depends on the action."""
+    return await service.act(auth, client, project_id, body)
+
+
+@router.post("/leads/import", response_model=ImportReport, dependencies=[Importer])
+async def import_leads(
+    project_id: uuid.UUID,
+    request: Request,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    dry_run: bool = True,
+    source_id: uuid.UUID | None = None,
+    file_name: Annotated[str, Query(max_length=255)] = "leads.csv",
+) -> ImportReport:
+    """Send a CSV as the request body (``Content-Type: text/csv``). ``dry_run=true`` (the default)
+    checks every row and writes nothing; ``dry_run=false`` imports all of it or none of it."""
+    if (request.headers.get("content-type") or "").split(";")[0].strip().lower() not in {
+        "text/csv",
+        "application/csv",
+    }:
+        raise UnsupportedMediaTypeError
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_BYTES:
+        raise PayloadTooLargeError
+    body = bytearray()
+    async for chunk in request.stream():  # streamed, and stopped as soon as it is too big
+        body.extend(chunk)
+        if len(body) > MAX_BYTES:
+            raise PayloadTooLargeError
+    return await service.import_csv(
+        auth,
+        client,
+        project_id,
+        raw=bytes(body),
+        file_name=file_name,
+        default_source_id=source_id,
+        dry_run=dry_run,
+    )
+
+
+@router.get("/leads/imports/{import_id}", response_model=ImportReport, dependencies=[Importer])
+async def get_import(
+    project_id: uuid.UUID, import_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> ImportReport:
+    return await service.get_import(auth, project_id, import_id)
+
+
+@router.post("/leads", response_model=CreateResult, dependencies=[Editor])
+async def create_lead(
+    project_id: uuid.UUID,
+    data: LeadCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> JSONResponse:
+    """Manual entry, through the same capture function as import and intake. 201 when a lead was
+    created, 200 when the person was already a lead in this project (a repeat arrival)."""
+    result = await service.create(auth, client, project_id, data)
+    return JSONResponse(
+        status_code=201 if result.outcome == "created" else 200,
+        content=result.model_dump(mode="json"),
+    )
+
+
+@router.get("/leads/{lead_id}", response_model=LeadDetail, dependencies=[Viewer])
+async def get_lead(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    include: Annotated[str, Query(max_length=40)] = "",
+) -> LeadDetail:
+    """Detail. ``include=activities,duplicates`` adds the latest entries (bounded)."""
+    wanted = {p.strip() for p in include.split(",") if p.strip()} & {"activities", "duplicates"}
+    return await service.detail(auth, project_id, lead_id, include=wanted)
+
+
+@router.patch(
+    "/leads/{lead_id}", response_model=LeadDetail, dependencies=[Editor], responses=CONFLICT
+)
+async def update_lead(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    data: LeadUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> LeadDetail:
+    """Edit fields. Needs the ``version`` the edit was based on (409 if someone else changed it)."""
+    return await service.update(auth, client, project_id, lead_id, data)
+
+
+@router.post(
+    "/leads/{lead_id}/activities",
+    response_model=ActivityOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Editor],
+    responses=CONFLICT,
+)
+async def add_activity(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    data: ActivityCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> ActivityOut:
+    return await service.add_activity(auth, project_id, lead_id, data)
+
+
+@router.post(
+    "/leads/{lead_id}/merge", response_model=LeadDetail, dependencies=[Merger], responses=CONFLICT
+)
+async def merge_leads(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    data: MergeRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> LeadDetail:
+    """The lead in the path survives; the one in the body is marked merged and hidden."""
+    return await service.merge(auth, client, project_id, lead_id, data)
+
+
+# --- round robin rules and intake keys ------------------------------------------------------------
+
+
+@router.get("/lead-sources/rules", response_model=RulesOut, dependencies=[Viewer])
+async def get_rules(
+    project_id: uuid.UUID, service: SourceServiceDep, auth: CurrentAuth
+) -> RulesOut:
+    """This project's round robin rules and its intake-key status (never the key itself)."""
+    return await service.rules(auth, project_id)
+
+
+@router.put("/lead-sources/rules/{source_id}", response_model=RuleOut, dependencies=[SourceManager])
+async def put_rule(
+    project_id: uuid.UUID,
+    source_id: uuid.UUID,
+    data: RulePut,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> RuleOut:
+    return await service.put_rule(auth, client, project_id, source_id, data)
+
+
+@router.post(
+    "/lead-sources/{source_id}/intake-keys",
+    response_model=IntakeKeyCreated,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[SourceManager],
+)
+async def create_intake_key(
+    project_id: uuid.UUID,
+    source_id: uuid.UUID,
+    data: IntakeKeyCreate,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> IntakeKeyCreated:
+    """The key is returned once. Only its hash is stored."""
+    return await service.create_key(auth, client, project_id, source_id, data)
+
+
+@router.delete(
+    "/lead-sources/{source_id}/intake-keys/{key_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[SourceManager],
+)
+async def revoke_intake_key(
+    project_id: uuid.UUID,
+    source_id: uuid.UUID,
+    key_id: uuid.UUID,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.revoke_key(auth, client, project_id, source_id, key_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

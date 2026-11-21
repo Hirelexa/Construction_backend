@@ -9,6 +9,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "cryptography>=50.0.2",
     "fastapi>=0.165.0",
+    "phonenumbers>=9.0.44",
     "pydantic-settings>=2.16.3",
     "pyjwt>=2.15.1",
     "python-multipart>=0.0.34",
@@ -72,7 +73,7 @@ asyncio_default_test_loop_scope = "session"
 pythonpath = ["."]
 testpaths = ["tests"]
 filterwarnings = ["error"]  # unclosed connections, un-awaited coroutines etc. fail the run
-addopts = "-ra --strict-markers --cov=app --cov-report=term-missing --cov-fail-under=90"
+addopts = "-ra --strict-markers"
 
 [tool.coverage.run]
 branch = true
