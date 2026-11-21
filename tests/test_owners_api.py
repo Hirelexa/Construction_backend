@@ -487,6 +487,10 @@ async def test_share_total_is_also_a_database_rule(
 ) -> None:
     async with superuser(session, app_role):
         nested = await session.begin_nested()
+        # Saving buyers (the sold fixture) set this check to IMMEDIATE for the rest of the
+        # transaction, and here a whole test is one transaction. Start from what a new
+        # transaction has: checked at commit, so the update below is accepted for now.
+        await session.execute(text("set constraints booking_parties_share_total deferred"))
         await session.execute(
             text("update booking_parties set share_percent = 90 where booking_id = :b"),
             {"b": sold["first"]},

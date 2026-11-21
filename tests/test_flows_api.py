@@ -7,13 +7,14 @@ security really applies, which is how the app runs in production.
 import hashlib
 import re
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient, Response
 from pydantic import SecretStr
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.mailer import Email
@@ -79,8 +80,13 @@ async def superuser(session: AsyncSession, app_role: AppRole) -> AsyncIterator[N
     await clear_bindings(session)
     try:
         yield
-    finally:
-        await app_role.on()
+    except BaseException:
+        # If the block left the transaction aborted, switching back fails too ("current
+        # transaction is aborted"); report the block's own error instead of that one.
+        with suppress(DBAPIError):
+            await app_role.on()
+        raise
+    await app_role.on()
 
 
 def body_without_id(response: Response) -> dict[str, object]:
