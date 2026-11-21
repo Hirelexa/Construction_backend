@@ -25,6 +25,7 @@ FRONTEND_KEYS = {
     "inventory:open",
     "inventory:hold",
     "inventory:book",
+    "inventory:manage",
     "finance:view",
     "finance:record",
     "finance:invoice",
@@ -44,7 +45,7 @@ def role(name: str) -> frozenset[str]:
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
     assert MODULE_PERMISSIONS == FRONTEND_KEYS
-    assert len(MODULE_PERMISSIONS) == 24
+    assert len(MODULE_PERMISSIONS) == 25
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:

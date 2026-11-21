@@ -17,6 +17,8 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "projects"
     __table_args__ = (
         UniqueConstraint("organization_id", "code", name="uq_projects_organization_id_code"),
+        # Lets other tables hold a composite foreign key (project_id, organization_id).
+        UniqueConstraint("id", "organization_id", name="uq_projects_id_organization_id"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(

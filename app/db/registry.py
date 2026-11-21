@@ -6,6 +6,7 @@ Add one import per new module that defines tables.
 from app.core import rate_limit as rate_limit_models
 from app.db.base import Base
 from app.modules.auth import models as auth_models
+from app.modules.inventory import models as inventory_models
 from app.modules.projects import models as projects_models
 
-__all__ = ["Base", "auth_models", "projects_models", "rate_limit_models"]
+__all__ = ["Base", "auth_models", "inventory_models", "projects_models", "rate_limit_models"]

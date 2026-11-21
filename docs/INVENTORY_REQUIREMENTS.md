@@ -1,6 +1,7 @@
 # Unit inventory: requirements
 
-Status: proposal for review. Nothing here is implemented yet. Schema: `schema/inventory.sql`.
+Status: backend built (build order steps 1 to 4, section 13). The frontend Inventory page is connected in
+`Construction_frontend` (step 5). Schema: `schema/inventory.sql`.
 
 "Inventory" here means sellable units: flats and car parking. It does not mean construction materials.
 

@@ -6,6 +6,7 @@ from app.modules.auth.access_router import router as access_router
 from app.modules.auth.admin_router import router as admin_router
 from app.modules.auth.flows_router import router as auth_flows_router
 from app.modules.auth.router import router as auth_router
+from app.modules.inventory.router import router as inventory_router
 from app.modules.projects.router import router as projects_router
 
 api_router = APIRouter(prefix="/api/v1")
@@ -14,3 +15,4 @@ api_router.include_router(auth_flows_router)
 api_router.include_router(admin_router)
 api_router.include_router(access_router)
 api_router.include_router(projects_router)
+api_router.include_router(inventory_router)

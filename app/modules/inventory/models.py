@@ -1,0 +1,287 @@
+"""Unit inventory tables. Design reference: schema/inventory.sql (migrations are the truth).
+
+Every table carries ``organization_id`` and every parent link is a composite foreign key
+``(parent_id, organization_id)``, so a row can never point at another organization's parent even if
+code passes the wrong id. Row level security backs the repository filters.
+"""
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    SmallInteger,
+    String,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+UNIT_STATUSES = ("not_released", "open", "hold", "booked", "registered")
+FACINGS = ("North", "South", "East", "West", "North-East", "North-West", "South-East", "South-West")
+PARKING_STATUSES = ("free", "allotted", "separate_sale")
+RELEASE_REASONS = ("released", "expired", "converted", "replaced")
+_FACING_SQL = ", ".join(f"'{f}'" for f in FACINGS)
+_STATUS_SQL = ", ".join(f"'{s}'" for s in UNIT_STATUSES)
+
+
+def _org() -> Mapped[uuid.UUID]:
+    return mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+
+
+class Tower(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "towers"
+    __table_args__ = (
+        CheckConstraint("floors > 0", name="floors"),
+        UniqueConstraint("project_id", "name", name="uq_towers_project_id_name"),
+        UniqueConstraint("id", "organization_id", name="uq_towers_id_organization_id"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_towers_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(String(40))
+    floors: Mapped[int] = mapped_column(SmallInteger)
+    sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+
+
+class UnitType(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Data, not code: adding 4 BHK or Duplex needs no deploy."""
+
+    __tablename__ = "unit_types"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", name="uq_unit_types_project_id_name"),
+        UniqueConstraint("id", "organization_id", name="uq_unit_types_id_organization_id"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_unit_types_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(String(60))
+    bedrooms: Mapped[int | None] = mapped_column(SmallInteger)
+    sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+
+
+class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One flat. Price = saleable_area * base_rate + floor_rise_amount + view_charge_amount (the
+    server computes it). ``status`` changes only through the transition code, never by an edit."""
+
+    __tablename__ = "units"
+    __table_args__ = (
+        CheckConstraint("position > 0", name="position"),
+        CheckConstraint(f"facing IN ({_FACING_SQL})", name="facing"),
+        CheckConstraint("carpet_area > 0", name="carpet_area"),
+        CheckConstraint("base_rate >= 0", name="base_rate"),
+        CheckConstraint("floor_rise_amount >= 0", name="floor_rise_amount"),
+        CheckConstraint("view_charge_amount >= 0", name="view_charge_amount"),
+        CheckConstraint(f"status IN ({_STATUS_SQL})", name="status"),
+        CheckConstraint("saleable_area >= carpet_area", name="saleable_covers_carpet"),
+        UniqueConstraint("project_id", "number", name="uq_units_project_id_number"),
+        UniqueConstraint("tower_id", "floor", "position", name="uq_units_tower_id_floor_position"),
+        UniqueConstraint("id", "organization_id", name="uq_units_id_organization_id"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            name="fk_units_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            name="fk_units_tower_id_towers",
+        ),
+        ForeignKeyConstraint(
+            ["unit_type_id", "organization_id"],
+            ["unit_types.id", "unit_types.organization_id"],
+            name="fk_units_unit_type_id_unit_types",
+        ),
+        Index("ix_units_project_status", "project_id", "status"),
+        Index("ix_units_project_type", "project_id", "unit_type_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    tower_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    unit_type_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    number: Mapped[str] = mapped_column(String(30))
+    floor: Mapped[int] = mapped_column(SmallInteger)
+    position: Mapped[int] = mapped_column(SmallInteger)
+    facing: Mapped[str] = mapped_column(String(20))
+    view_label: Mapped[str | None] = mapped_column(String(40))
+    carpet_area: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    saleable_area: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    base_rate: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    floor_rise_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    view_charge_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), server_default="not_released", default="not_released"
+    )
+    status_changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    version: Mapped[int] = mapped_column(server_default="1", default=1)
+
+
+class UnitStatusHistory(UUIDPrimaryKeyMixin, Base):
+    """Append-only (a trigger refuses UPDATE and DELETE): who changed a unit's status, when, why."""
+
+    __tablename__ = "unit_status_history"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["unit_id", "organization_id"],
+            ["units.id", "units.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_unit_status_history_unit_id_units",
+        ),
+        Index("ix_unit_status_history_unit", "unit_id", text("created_at DESC")),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    unit_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    from_status: Mapped[str] = mapped_column(String(20))
+    to_status: Mapped[str] = mapped_column(String(20))
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    changed_by_label: Mapped[str] = mapped_column(String(150))  # 'system' for the expiry sweep
+    reason: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+
+
+class UnitHold(UUIDPrimaryKeyMixin, Base):
+    """Keeps other sales staff off a unit while one person works the deal.
+
+    One active hold per unit, enforced by a partial unique index. A hold counts as expired once
+    ``expires_at`` has passed, even before the sweep writes ``released_at``.
+    """
+
+    __tablename__ = "unit_holds"
+    __table_args__ = (
+        CheckConstraint(
+            "release_reason IN ('released', 'expired', 'converted', 'replaced')",
+            name="release_reason",
+        ),
+        CheckConstraint("(released_at IS NULL) = (release_reason IS NULL)", name="release_pair"),
+        ForeignKeyConstraint(
+            ["unit_id", "organization_id"],
+            ["units.id", "units.organization_id"],
+            ondelete="CASCADE",
+            name="fk_unit_holds_unit_id_units",
+        ),
+        Index(
+            "uq_unit_holds_one_active",
+            "unit_id",
+            unique=True,
+            postgresql_where=text("released_at IS NULL"),
+        ),
+        Index(
+            "ix_unit_holds_active_expiry",
+            "expires_at",
+            postgresql_where=text("released_at IS NULL"),
+        ),
+        Index(
+            "ix_unit_holds_held_by_active", "held_by", postgresql_where=text("released_at IS NULL")
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    unit_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    held_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    held_by_label: Mapped[str] = mapped_column(String(150))
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)  # FK added when leads exist
+    note: Mapped[str | None] = mapped_column(String(300))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    extended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    release_reason: Mapped[str | None] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+
+
+class ParkingArea(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "parking_areas"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", name="uq_parking_areas_project_id_name"),
+        UniqueConstraint("id", "organization_id", name="uq_parking_areas_id_organization_id"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_parking_areas_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(String(60))
+    sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+
+
+class ParkingSlot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """``allotted`` links to exactly one unit; ``free`` and ``separate_sale`` have no unit."""
+
+    __tablename__ = "parking_slots"
+    __table_args__ = (
+        CheckConstraint("bay_number > 0", name="bay_number"),
+        CheckConstraint("status IN ('free', 'allotted', 'separate_sale')", name="status"),
+        CheckConstraint("sale_price >= 0", name="sale_price"),
+        CheckConstraint(
+            "(status = 'allotted' AND unit_id IS NOT NULL)"
+            " OR (status IN ('free', 'separate_sale') AND unit_id IS NULL)",
+            name="status_link",
+        ),
+        CheckConstraint("status = 'separate_sale' OR sale_price IS NULL", name="price"),
+        UniqueConstraint("area_id", "bay_number", name="uq_parking_slots_area_id_bay_number"),
+        UniqueConstraint("id", "organization_id", name="uq_parking_slots_id_organization_id"),
+        ForeignKeyConstraint(
+            ["area_id", "organization_id"],
+            ["parking_areas.id", "parking_areas.organization_id"],
+            ondelete="CASCADE",
+            name="fk_parking_slots_area_id_parking_areas",
+        ),
+        ForeignKeyConstraint(
+            ["unit_id", "organization_id"],
+            ["units.id", "units.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_parking_slots_unit_id_units",
+        ),
+        Index("ix_parking_slots_unit_id", "unit_id", postgresql_where=text("unit_id IS NOT NULL")),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    area_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    bay_number: Mapped[int]
+    status: Mapped[str] = mapped_column(String(20), server_default="free", default="free")
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    sale_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    version: Mapped[int] = mapped_column(server_default="1", default=1)

@@ -5,16 +5,19 @@ module's models or repository. Deny by default (docs/AUTH_REQUIREMENTS.md sectio
 no dependency is public, so every new route declares who may call it.
 """
 
+import uuid
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import PasswordServiceDep, SessionDep, TokenServiceDep
 from app.core.config import Settings
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.modules.auth.auth_service import AuthContext, AuthService, ClientInfo
 from app.modules.auth.permissions import unknown_permissions
+from app.modules.auth.repository import AuthRepository
 
 # auto_error=False so a missing header gets our error envelope, not FastAPI's plain 403.
 _bearer = HTTPBearer(auto_error=False, description="Access token from POST /api/v1/auth/login")
@@ -70,6 +73,35 @@ async def get_auth_context(
 CurrentAuth = Annotated[AuthContext, Depends(get_auth_context)]
 
 
+async def record_audit(
+    session: AsyncSession,
+    context: AuthContext,
+    client: ClientInfo,
+    *,
+    category: str,
+    action: str,
+    detail: str = "",
+    target_type: str | None = None,
+    target_id: uuid.UUID | None = None,
+) -> None:
+    """Append an audit entry for the caller's organization, in the caller's transaction.
+
+    This is how other modules write to the audit log without reaching into this module's internals.
+    """
+    await AuthRepository(session).add_audit(
+        organization_id=context.organization.id,
+        actor_id=context.user.id,
+        actor_label=context.user.name,
+        category=category,
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        detail=detail[:500],
+        ip=client.ip,
+        request_id=client.request_id,
+    )
+
+
 def require_permission(*needed: str) -> Any:
     """Dependency factory: the caller must hold every listed permission.
 
@@ -101,3 +133,16 @@ def require_any_permission(*options: str) -> Any:
         return context
 
     return Depends(check)
+
+
+__all__ = [
+    "AuthContext",
+    "AuthServiceDep",
+    "ClientDep",
+    "ClientInfo",
+    "CurrentAuth",
+    "SettingsDep",
+    "record_audit",
+    "require_any_permission",
+    "require_permission",
+]

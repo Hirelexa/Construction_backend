@@ -13,7 +13,7 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "dashboard": ("view",),
     "marketing": ("view", "spend", "campaign", "connect"),
     "sales": ("view", "edit", "convert", "book", "delete"),
-    "inventory": ("view", "open", "hold", "book"),
+    "inventory": ("view", "open", "hold", "book", "manage"),
     "finance": ("view", "record", "invoice", "reports", "reconcile"),
     "owners": ("view", "extended", "edit", "contract", "notify"),
 }
