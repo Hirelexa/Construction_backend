@@ -28,3 +28,4 @@ var/
 
 # Server secrets for the AWS deployment
 deploy/.env.prod
+!deploy/.env.prod.example
