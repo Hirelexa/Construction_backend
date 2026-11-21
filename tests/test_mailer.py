@@ -162,6 +162,8 @@ def test_the_console_backend_is_refused_in_production() -> None:
         app_base_url="https://app.example.test",
         argon2_time_cost=3,  # explicit: the test environment sets cheap values for speed
         argon2_memory_kib=65536,
+        owners_pan_keys="1:" + "ab" * 32,
+        owners_pan_hash_key="y" * 40,
     )
     # Settings validation already blocks this; the factory is the second lock.
     unsafe = safe.model_copy(update={"smtp_host": None})

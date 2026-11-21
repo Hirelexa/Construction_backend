@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -320,3 +321,52 @@ async def test_oversized_upload_is_refused_before_the_body_is_read() -> None:
     assert await _send_through([multipart, (b"content-length", b"900")]) == (200, True)
     big_json = [(b"content-type", b"application/json"), (b"content-length", b"5000")]
     assert await _send_through(big_json) == (200, True)  # only uploads are limited here
+
+
+# --- ClamAV client --------------------------------------------------------------------------------
+
+
+async def _clamd(reply_for: Any) -> tuple[Any, int]:
+    import asyncio
+    import struct
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        assert await reader.readexactly(10) == b"zINSTREAM\0"
+        data = b""
+        while size := struct.unpack("!L", await reader.readexactly(4))[0]:
+            data += await reader.readexactly(size)
+        writer.write(reply_for(data))
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+async def _chunks(*parts: bytes) -> AsyncIterator[bytes]:
+    for part in parts:
+        yield part
+
+
+async def test_clamd_scanner_reads_the_verdict() -> None:
+    from app.core.files import ClamdScanner, TrustAllScanner
+
+    def verdict(data: bytes) -> bytes:
+        if b"virus" in data:
+            return b"stream: Eicar-Test-Signature FOUND\0"
+        if b"odd" in data:
+            return b"stream: something else\0"
+        return b"stream: OK\0"
+
+    server, port = await _clamd(verdict)
+    try:
+        scanner = ClamdScanner("127.0.0.1", port, timeout=5)
+        assert await scanner.is_clean(_chunks(b"%PDF-", b"x" * 70_000)) is True  # > one chunk
+        assert await scanner.is_clean(_chunks(b"a virus")) is False
+        with pytest.raises(RuntimeError, match="clamd"):
+            await scanner.is_clean(_chunks(b"odd"))
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert await TrustAllScanner().is_clean(_chunks(b"anything")) is True

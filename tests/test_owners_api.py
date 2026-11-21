@@ -6,6 +6,7 @@ tests insert them directly.
 """
 
 import uuid
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -107,13 +108,16 @@ async def add_booking(
             text(
                 "insert into bookings (id, organization_id, project_id, booking_number, unit_id, lead_id, "
                 "status, booked_on, buyer_name, base_price, registered_on, cancelled_at, cancel_reason) "
-                "values (:id, :org, :p, :n, :u, :l, :s, current_date, :b, 5000000, "
-                "case when :s = 'registered' then current_date end, "
-                "case when :s = 'cancelled' then now() end, case when :s = 'cancelled' then 'x' end)"
+                "values (:id, :org, :p, :n, :u, :l, :s, current_date, :b, 5000000, :reg, :cat, :why)"
             ),
             {
                 "id": booking_id, "org": org, "p": site.project, "n": Seq.n, "u": site.units[unit],
                 "l": lead_id, "s": status, "b": buyer,
+                # Each value is computed here: one bound value used both as varchar and in a CASE
+                # makes asyncpg infer two types for it.
+                "reg": date.today() if status == "registered" else None,  # noqa: DTZ011
+                "cat": datetime.now(UTC) if status == "cancelled" else None,
+                "why": "x" if status == "cancelled" else None,
             },
         )  # fmt: skip
     return str(booking_id)
@@ -157,7 +161,10 @@ async def mark_clean(session: AsyncSession, app_role: AppRole, document_id: str)
 async def audit_details(session: AsyncSession, app_role: AppRole) -> list[str]:
     async with tamper(session, app_role):
         rows = await session.execute(
-            text("select action || ' ' || detail from audit_log where category = 'Owners'")
+            text(
+                "select action || ' ' || detail || ' [by ' || actor_label || ']' "
+                "from audit_log where category = 'Owners'"
+            )
         )
         return [r[0] for r in rows]
 
@@ -310,7 +317,7 @@ async def test_reveal_pan_is_permissioned_audited_and_rate_limited(
     revealed = await ok(await call(api, "POST", path, PM, json={"action": "reveal_pan"}))
     assert revealed["pan"] == PAN
     assert any(
-        d.startswith("PAN revealed") and "Pm Person" in d
+        d.startswith("PAN revealed") and d.endswith("[by Pm Person]")
         for d in await audit_details(session, app_role)
     )
     limit = get_settings().owners_pan_reveals_per_hour
@@ -1058,3 +1065,52 @@ async def test_customer_writes_report_units_owned(api: AsyncClient, sold: dict[s
 async def test_template_placeholders_endpoint(api: AsyncClient) -> None:
     listed = await ok(await call(api, "GET", "/contract-templates/placeholders", VIEWER))
     assert "agreement_value" in listed["placeholders"]
+
+
+# --- the scan and purge jobs ----------------------------------------------------------------
+
+
+class _ContentScanner:
+    """Infected when the file contains the marker; reads every chunk like the real scanner."""
+
+    async def is_clean(self, chunks: Any) -> bool:
+        data = b"".join([c async for c in chunks])
+        return b"EICAR-MARKER" not in data
+
+
+async def test_scan_job_clears_or_quarantines_and_purge_removes_old_deletions(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole, tmp_path: Path
+) -> None:
+    from app.core.files import LocalStorage
+    from app.modules.owners.maintenance import purge_deleted, scan_pending
+
+    c = (await new_customer(api, "Asha Rao", "9876500001"))["id"]
+    clean = await ok(await upload(api, doc_type="kyc_pan", customer_id=c), 201)
+    bad = await ok(
+        await upload(api, content=PDF + b"EICAR-MARKER", doc_type="kyc_other", customer_id=c), 201
+    )
+    storage = LocalStorage(tmp_path)  # the api fixture points STORAGE_DIR here
+    async with superuser(session, app_role):  # the job runs outside any tenant, like the CLI
+        counts = await scan_pending(session, storage, _ContentScanner())
+    assert counts == {"clean": 1, "infected": 1, "missing": 0}
+    assert (await call(api, "GET", f"/documents/{clean['id']}/download")).status_code == 200
+    quarantined = await call(api, "GET", f"/documents/{bad['id']}/download")
+    assert quarantined.status_code == 409
+    assert "quarantined" in quarantined.json()["error"]["message"]
+
+    assert (await call(api, "DELETE", f"/documents/{clean['id']}")).status_code == 204
+    async with superuser(session, app_role):
+        key = await session.scalar(
+            text("select storage_key from documents where id = :d"), {"d": clean["id"]}
+        )
+        assert await purge_deleted(session, storage) == 0  # deleted today: kept for 30 days
+        await session.execute(
+            text("update documents set deleted_at = now() - interval '31 days' where id = :d"),
+            {"d": clean["id"]},
+        )
+        assert await purge_deleted(session, storage) == 1
+        gone = await session.scalar(
+            text("select count(*) from documents where id = :d"), {"d": clean["id"]}
+        )
+    assert gone == 0
+    assert not await storage.exists(key)

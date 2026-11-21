@@ -336,7 +336,10 @@ class CustomerService:
         if "pan" in provided:
             self._edit_pan(customer, data.pan, changed, org)
             if "pan" in changed and customer.pan_hash:
-                clash = await self.repo.customer_by_pan(org, customer.pan_hash)
+                # No autoflush: flushing the edit first would hit the unique index (a 500)
+                # before this friendly check (a 409 naming the existing customer) could run.
+                with self.session.no_autoflush:
+                    clash = await self.repo.customer_by_pan(org, customer.pan_hash)
                 if clash is not None and clash.id != customer.id:
                     raise self._duplicate_pan(clash)
         if not customer.phone_e164 and not customer.email:
