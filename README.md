@@ -11,11 +11,48 @@ uv sync                                  # install dependencies
 cp .env.example .env                     # then edit if your Postgres differs
 docker compose up -d db                  # Postgres on :5432 (or use any local Postgres, see .env)
 uv run alembic upgrade head              # create the schema
+uv run python -m app.cli seed-dev        # local only: a demo organization and Administrator to sign in as
 uv run uvicorn app.main:create_app --factory --reload
 ```
 
+`seed-dev` prints the login it created (`admin@demo.test` / `Construction-Dev-2026` by default; override with
+`--email`, `--password`, `--organization`, `--name`). It refuses to run outside the local and test environments, and
+needs a database user that can see every organization (the owner or a superuser), because it runs outside any tenant.
+Sign in with it on the frontend (`Construction_frontend`, `VITE_API_URL=http://localhost:8000`).
+
+Operator commands (they need the same database access as `seed-dev`):
+
+```bash
+# Support registration from a shell: creates the organization and emails its first Administrator an invitation.
+uv run python -m app.cli register-organization --name "Acme Builders" --admin-name "Asha Rao" --admin-email asha@acme.example
+# Delete spent tokens and old rate limit counters. Run it daily from a scheduler (cron, Task Scheduler, ...).
+uv run python -m app.cli purge-expired
+```
+
+New customers ask for access on the public form (`/request-access` in the frontend). The platform team reviews
+the requests, and approving one registers the organization and emails its first Administrator:
+
+```bash
+uv run python -m app.cli access-requests               # pending requests (--status approved|rejected)
+uv run python -m app.cli approve-request <id>          # creates the organization, sends the invitation
+uv run python -m app.cli reject-request <id> --reason "Could not verify the company"
+```
+
+Set `SUPPORT_NOTIFY_EMAIL` to have new requests announced to the platform team's inbox.
+
+Projects belong to an organization: every signed-in member can read their organization's projects, and changing them
+needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
+are invisible (404), enforced in the queries and again by row level security.
+
 API docs: http://localhost:8000/docs (disabled when `ENVIRONMENT=production`).
 Probes: `/health/live`, `/health/ready` (checks the database).
+
+## Security configuration
+
+Local and test run with development defaults. **Staging and production refuse to start** unless
+`JWT_SECRET` (32+ random characters), `SUPPORT_KEY_HASHES`, an explicit `CORS_ORIGINS` (no `*`), an
+`SMTP_HOST` (the console email backend is refused), `AUTH_COOKIE_SECURE=true`, and production-grade
+argon2 settings are configured. See `.env.example` and `docs/AUTH_REQUIREMENTS.md` (the auth work is built in the order of its section 12).
 
 ## Checks (run before every commit)
 

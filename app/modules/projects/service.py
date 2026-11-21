@@ -17,35 +17,40 @@ class ProjectService:
         self.session = session
         self.repo = ProjectRepository(session)
 
-    async def create(self, data: ProjectCreate) -> Project:
-        if await self.repo.get_by_code(data.code):
+    async def create(self, data: ProjectCreate, organization_id: uuid.UUID) -> Project:
+        if await self.repo.get_by_code(organization_id, data.code):
             raise _code_taken(data.code)
         try:
-            project = await self.repo.add(Project(**data.model_dump()))
+            project = Project(organization_id=organization_id, **data.model_dump())
+            await self.repo.add(project)
             await self.session.commit()
         except IntegrityError as exc:  # lost a race with a concurrent create
             await self.session.rollback()
             raise _code_taken(data.code) from exc
         return project
 
-    async def get(self, project_id: uuid.UUID) -> Project:
-        project = await self.repo.get(project_id)
+    async def get(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> Project:
+        project = await self.repo.get(organization_id, project_id)
         if project is None:
             raise NotFoundError("Project not found.")
         return project
 
-    async def list(self, *, limit: int, offset: int) -> tuple[Sequence[Project], int]:
-        return await self.repo.list(limit=limit, offset=offset)
+    async def list(
+        self, organization_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[Sequence[Project], int]:
+        return await self.repo.list(organization_id, limit=limit, offset=offset)
 
-    async def update(self, project_id: uuid.UUID, data: ProjectUpdate) -> Project:
-        project = await self.get(project_id)
+    async def update(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, data: ProjectUpdate
+    ) -> Project:
+        project = await self.get(organization_id, project_id)
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(project, field, value)
         await self.session.commit()
         return project
 
-    async def delete(self, project_id: uuid.UUID) -> None:
-        project = await self.get(project_id)
+    async def delete(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> None:
+        project = await self.get(organization_id, project_id)
         await self.repo.delete(project)
         await self.session.commit()
 

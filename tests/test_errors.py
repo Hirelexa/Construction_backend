@@ -1,7 +1,10 @@
+from typing import Any
+
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import get_settings
+from app.core.errors import ForbiddenError, NotFoundError, RateLimitedError, UnauthorizedError
 from app.main import create_app
 
 
@@ -34,3 +37,42 @@ async def test_unhandled_exception_is_hidden_from_client() -> None:
     assert "secret internal detail" not in response.text
     assert response.json()["error"]["code"] == "internal_error"
     assert response.json()["error"]["request_id"]
+
+
+async def _call(error: Exception) -> Any:
+    app: FastAPI = create_app(get_settings())
+
+    @app.get("/fail")
+    async def fail() -> None:
+        raise error
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as http:
+        return await http.get("/fail")
+
+
+async def test_401_carries_the_bearer_challenge_header() -> None:
+    response = await _call(UnauthorizedError())
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert response.json()["error"]["code"] == "unauthorized"
+
+
+async def test_403_uses_the_error_envelope() -> None:
+    response = await _call(ForbiddenError())
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden"
+
+
+async def test_429_carries_retry_after_and_never_less_than_one_second() -> None:
+    response = await _call(RateLimitedError(retry_after=42))
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "42"
+    assert response.json()["error"]["code"] == "rate_limited"
+    assert (await _call(RateLimitedError(retry_after=0))).headers["retry-after"] == "1"
+
+
+async def test_custom_headers_are_merged_with_the_request_id() -> None:
+    response = await _call(NotFoundError(headers={"X-Hint": "gone"}))
+    assert response.headers["x-hint"] == "gone"
+    assert response.headers["x-request-id"]

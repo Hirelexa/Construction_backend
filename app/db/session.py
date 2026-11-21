@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import Settings
+from app.db import tenancy  # noqa: F401  (registers the row level security session hook)
 
 
 def create_engine(settings: Settings) -> AsyncEngine:

@@ -1,0 +1,103 @@
+"""Authentication and authorisation dependencies. This is the module's public interface.
+
+Other modules protect their routes with ``require_permission(...)`` and never reach into this
+module's models or repository. Deny by default (docs/AUTH_REQUIREMENTS.md section 1): a route with
+no dependency is public, so every new route declares who may call it.
+"""
+
+from typing import Annotated, Any
+
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from app.api.deps import PasswordServiceDep, SessionDep, TokenServiceDep
+from app.core.config import Settings
+from app.core.errors import ForbiddenError, UnauthorizedError
+from app.modules.auth.auth_service import AuthContext, AuthService, ClientInfo
+from app.modules.auth.permissions import unknown_permissions
+
+# auto_error=False so a missing header gets our error envelope, not FastAPI's plain 403.
+_bearer = HTTPBearer(auto_error=False, description="Access token from POST /api/v1/auth/login")
+
+
+def get_settings_from_app(request: Request) -> Settings:
+    settings: Settings = request.app.state.settings
+    return settings
+
+
+SettingsDep = Annotated[Settings, Depends(get_settings_from_app)]
+
+
+def client_info(request: Request) -> ClientInfo:
+    """Who is calling. The IP comes from the connection (uvicorn applies trusted proxy headers
+    only for the hosts in ``--forwarded-allow-ips``), never from a header this code reads itself."""
+    return ClientInfo(
+        ip=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+        request_id=getattr(request.state, "request_id", None),
+    )
+
+
+ClientDep = Annotated[ClientInfo, Depends(client_info)]
+
+
+def get_auth_service(
+    session: SessionDep,
+    passwords: PasswordServiceDep,
+    tokens: TokenServiceDep,
+    settings: SettingsDep,
+) -> AuthService:
+    return AuthService(
+        session,
+        passwords,
+        tokens,
+        access_ttl_seconds=settings.access_token_ttl_minutes * 60,
+    )
+
+
+AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+
+
+async def get_auth_context(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    service: AuthServiceDep,
+) -> AuthContext:
+    if credentials is None:
+        raise UnauthorizedError
+    return await service.authenticate(credentials.credentials)
+
+
+CurrentAuth = Annotated[AuthContext, Depends(get_auth_context)]
+
+
+def require_permission(*needed: str) -> Any:
+    """Dependency factory: the caller must hold every listed permission.
+
+    Unknown keys fail at import time, so a typo can never silently allow or deny everything.
+    """
+    if not needed:
+        raise ValueError("require_permission needs at least one permission")
+    if bad := unknown_permissions(set(needed)):
+        raise ValueError(f"unknown permission(s): {sorted(bad)}")
+
+    async def check(context: CurrentAuth) -> AuthContext:
+        if not set(needed) <= context.permissions:
+            raise ForbiddenError
+        return context
+
+    return Depends(check)
+
+
+def require_any_permission(*options: str) -> Any:
+    """Dependency factory: the caller must hold at least one of the listed permissions."""
+    if not options:
+        raise ValueError("require_any_permission needs at least one permission")
+    if bad := unknown_permissions(set(options)):
+        raise ValueError(f"unknown permission(s): {sorted(bad)}")
+
+    async def check(context: CurrentAuth) -> AuthContext:
+        if not set(options) & context.permissions:
+            raise ForbiddenError
+        return context
+
+    return Depends(check)

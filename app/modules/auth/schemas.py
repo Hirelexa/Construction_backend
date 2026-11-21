@@ -1,0 +1,53 @@
+import uuid
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, StringConstraints
+
+Email = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=254)]
+# Longer than any valid password so a too-long one is a normal "wrong password", not a 422 that
+# would reveal the limit to someone probing; hashing is bounded separately (see passwords.py).
+LoginPassword = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+
+
+class LoginRequest(BaseModel):
+    """Unknown fields (``role``, ``organization_id``, ...) are errors, never mass-assigned."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: Email
+    password: LoginPassword
+    # Keep the sign-in across browser restarts (persistent cookie) instead of for this session only.
+    remember_me: bool = False
+
+
+class RoleOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    is_system: bool
+
+
+class OrganizationOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    slug: str
+
+
+class UserOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    email: str
+    status: str
+    role: RoleOut
+    organization: OrganizationOut
+    permissions: list[str]
+    last_login_at: datetime | None
+
+
+class SessionOut(BaseModel):
+    """What login and refresh return. The refresh token is NOT here: it only travels in a cookie."""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"  # noqa: S105  (an OAuth token type, not a secret)
+    expires_in: int
+    user: UserOut

@@ -1,0 +1,56 @@
+"""Tells Postgres which organization a session acts for, so row level security can enforce it.
+
+The database policies (migration 0003) compare each tenant row with ``app.org_id``. That setting is
+transaction-local, and a service commits in the middle of a request, so the value is remembered on
+the session and re-applied whenever the session begins a new transaction.
+
+Two bindings exist:
+- ``bind_tenant``: the organization of an authenticated request.
+- ``bind_login_email``: lets an anonymous login read exactly the one user row it is signing in.
+"""
+
+import uuid
+
+from sqlalchemy import event, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, SessionTransaction
+
+_ORG = "app.org_id"
+_LOGIN_EMAIL = "app.login_email"
+_INVITE_HASH = "app.invite_hash"
+_SET = text("SELECT set_config(:name, :value, true)")  # true: local to the transaction
+
+
+@event.listens_for(Session, "after_begin")
+def _reapply(session: Session, _transaction: SessionTransaction, connection: Connection) -> None:
+    for name, key in (
+        (_ORG, "tenant_org"),
+        (_LOGIN_EMAIL, "login_email"),
+        (_INVITE_HASH, "invite_hash"),
+    ):
+        value = session.info.get(key)
+        if value:
+            connection.execute(_SET, {"name": name, "value": value})
+
+
+async def bind_tenant(session: AsyncSession, organization_id: uuid.UUID) -> None:
+    session.sync_session.info["tenant_org"] = str(organization_id)
+    await session.execute(_SET, {"name": _ORG, "value": str(organization_id)})
+
+
+async def bind_login_email(session: AsyncSession, email: str) -> None:
+    session.sync_session.info["login_email"] = email
+    await session.execute(_SET, {"name": _LOGIN_EMAIL, "value": email})
+
+
+async def bind_invite_hash(session: AsyncSession, token_hash: str) -> None:
+    session.sync_session.info["invite_hash"] = token_hash
+    await session.execute(_SET, {"name": _INVITE_HASH, "value": token_hash})
+
+
+async def clear_bindings(session: AsyncSession) -> None:
+    for key in ("tenant_org", "login_email", "invite_hash"):
+        session.sync_session.info.pop(key, None)
+    for name in (_ORG, _LOGIN_EMAIL, _INVITE_HASH):
+        await session.execute(_SET, {"name": name, "value": ""})

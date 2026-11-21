@@ -10,8 +10,12 @@ from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.mailer import build_email_sender
 from app.core.middleware import RequestIdMiddleware
+from app.core.security.passwords import PasswordService
+from app.core.security.tokens import TokenService
 from app.db.session import create_engine, create_session_factory
+from app.modules.auth.internal_router import router as internal_router
 from app.modules.health.router import router as health_router
 
 
@@ -41,13 +45,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.cors_origins,
+            allow_credentials=True,  # the refresh cookie; origins are explicit, never "*"
             allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
-            expose_headers=["X-Request-ID"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Requested-With"],
+            expose_headers=["X-Request-ID", "Retry-After"],
         )
     app.add_middleware(RequestIdMiddleware)  # added last = outermost, wraps CORS too
 
+    # Stateless services, built once per process. Building them here (not in the lifespan) means
+    # production fails at startup if the email backend is unsafe, and test clients get them too.
+    app.state.settings = settings
+    app.state.email_sender = build_email_sender(settings)
+    app.state.password_service = PasswordService.from_settings(settings)
+    app.state.token_service = TokenService.from_settings(settings)
+
     register_exception_handlers(app)
     app.include_router(health_router)
+    app.include_router(internal_router)
     app.include_router(api_router)
     return app
