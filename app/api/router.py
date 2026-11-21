@@ -11,6 +11,8 @@ from app.modules.leads.intake_router import router as intake_router
 from app.modules.leads.router import org_leads_router
 from app.modules.leads.router import org_router as lead_sources_router
 from app.modules.leads.router import router as leads_router
+from app.modules.marketing.router import router as marketing_router
+from app.modules.partners.router import router as partners_router
 from app.modules.projects.router import router as projects_router
 from app.modules.sales.router import router as sales_router
 
@@ -26,3 +28,5 @@ api_router.include_router(org_leads_router)
 api_router.include_router(leads_router)
 api_router.include_router(intake_router)
 api_router.include_router(sales_router)
+api_router.include_router(marketing_router)
+api_router.include_router(partners_router)

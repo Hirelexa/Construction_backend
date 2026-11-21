@@ -1,7 +1,7 @@
 """create sales: opportunities, site visits, cost sheets, bookings, charge lines, events, numbering
 
-Revision ID: 0010
-Revises: 0009
+Revision ID: 0012
+Revises: 0011
 Create Date: 2026-11-23 09:00:00
 
 Design reference: schema/sales.sql and docs/SALES_REQUIREMENTS.md. Every parent link is a composite
@@ -18,8 +18,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0010"
-down_revision: str | None = "0009"
+revision: str = "0012"
+down_revision: str | None = "0011"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -47,7 +47,8 @@ def upgrade() -> None:
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Leads', 'Sales'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
+        "'Leads', 'Sales'))"
     )
 
     # --- Changes to existing tables ---------------------------------------------------------
@@ -558,5 +559,6 @@ def downgrade() -> None:
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Leads'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
+        "'Leads'))"
     )
