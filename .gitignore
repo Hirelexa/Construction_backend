@@ -22,3 +22,4 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+var/

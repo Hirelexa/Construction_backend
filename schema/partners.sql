@@ -11,7 +11,7 @@
 -- Personal and bank data: the PAN and the bank account number are stored encrypted by the application, with the
 -- last characters kept for display. Money is numeric(14,2) and percentages numeric(5,2), never floating point.
 --
--- Implemented so far (migration 0009): partner_counters, partners, commission_rules, commission_rule_tranches,
+-- Implemented so far (migration 0010): partner_counters, partners, commission_rules, commission_rule_tranches,
 -- partner_projects. The rest of this file waits for leads, sales, owners and finance.
 
 -- ---------------------------------------------------------------------------

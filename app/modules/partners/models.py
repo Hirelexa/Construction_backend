@@ -2,7 +2,7 @@
 
 Every table carries ``organization_id`` and every parent link is a composite foreign key
 ``(parent_id, organization_id)``. Row level security backs the repository filters. Two rules live
-in database triggers (migration 0009): a rule's tranches add up to 100 at commit, and a project
+in database triggers (migration 0010): a rule's tranches add up to 100 at commit, and a project
 never has two default rules on the same day.
 """
 

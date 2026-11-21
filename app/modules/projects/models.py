@@ -27,6 +27,10 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     code: Mapped[str] = mapped_column(String(40))
     name: Mapped[str] = mapped_column(String(120))
     city: Mapped[str | None] = mapped_column(String(80))
+    # Reporting (marketing) uses the project's calendar days, so every day boundary agrees.
+    timezone: Mapped[str] = mapped_column(
+        String(50), server_default="Asia/Kolkata", default="Asia/Kolkata"
+    )
     status: Mapped[ProjectStatus] = mapped_column(
         Enum(
             ProjectStatus,

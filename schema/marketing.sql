@@ -11,6 +11,10 @@
 -- Marketing stores only spend. Channels are the organization's lead_sources, and every lead count and cost
 -- number is computed from leads and spend at read time. No totals are stored.
 -- Money is numeric(14,2), never floating point.
+--
+-- Built in migration 0009 (see app/modules/marketing/models.py). It also creates the foundation of the
+-- lead tables this feature reads (lead_sources, intake_keys and a subset of leads: see schema/leads.sql).
+-- Where the migration differs from the first design, the differences are marked "built:" below.
 
 -- ---------------------------------------------------------------------------
 -- Changes to existing tables
@@ -40,8 +44,14 @@ CREATE TABLE spend_entries (
   campaign_key     varchar(200)
                    GENERATED ALWAYS AS (lower(regexp_replace(btrim(campaign), '\s+', ' ', 'g'))) STORED,
   amount           numeric(14,2) NOT NULL CHECK (amount > 0 AND amount <= 1000000000),
+  -- built: an API entry starts as 'manual' and becomes 'invoice' when its first file is attached, so
+  -- the rule "an invoice entry has a file" holds from the first moment. Only a connector writes 'synced'.
   origin           varchar(10)   NOT NULL CHECK (origin IN ('manual', 'invoice', 'synced')),
   external_ref     varchar(200),                           -- a connector's own id, makes a re-sync a no-op
+  -- built: idempotency lives here, not in the shared idempotency_keys table (which is not tenant scoped).
+  -- A repeated Idempotency-Key returns this entry; the same key with a different body is a 409.
+  idempotency_key  varchar(100),
+  request_hash     varchar(64),
   note             varchar(500),
   created_by       uuid REFERENCES users (id) ON DELETE SET NULL,   -- NULL for a connector
   created_by_label varchar(150)  NOT NULL,                 -- user name or 'connector:<name>'; survives deletion
@@ -71,8 +81,13 @@ CREATE INDEX ix_spend_project_source_date
 CREATE INDEX ix_spend_project_campaign
   ON spend_entries (project_id, campaign_key, spend_date)
   WHERE voided_at IS NULL AND campaign_key IS NOT NULL;
--- Keyset order for the spend log (voided entries included).
-CREATE INDEX ix_spend_keyset ON spend_entries (project_id, spend_date DESC, id DESC);
+-- built: one idempotency key per organization.
+CREATE UNIQUE INDEX uq_spend_idempotency
+  ON spend_entries (organization_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+-- Keyset order for the spend log (voided entries included). Ascending: Postgres reads it backwards for
+-- ORDER BY spend_date DESC, id DESC.
+CREATE INDEX ix_spend_keyset ON spend_entries (project_id, spend_date, id);
 
 -- Invoice and receipt files. Only metadata is stored; the file itself is in object storage.
 CREATE TABLE spend_attachments (
@@ -99,5 +114,6 @@ CREATE INDEX ix_spend_attachments_purge ON spend_attachments (deleted_at) WHERE 
 -- Enabled with a policy on organization_id = current_setting('app.org_id', true)::uuid for
 -- spend_entries and spend_attachments.
 --
--- Also needed in the auth schema: add 'Marketing' to audit_log.category's CHECK list.
--- Idempotency for creating spend reuses the idempotency_keys table from schema/auth.sql.
+-- Also done in migration 0009: 'Marketing' added to audit_log.category's CHECK list, and RLS on
+-- lead_sources, intake_keys, leads, spend_entries and spend_attachments.
+-- Idempotency for creating spend is the idempotency_key column above (not the auth idempotency_keys table).

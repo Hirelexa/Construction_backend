@@ -5,9 +5,11 @@
 -- this design, update this file in the same commit.
 --
 -- Depends on schema/auth.sql (organizations, users) and the existing `projects` table.
--- Prerequisite migration on projects (tenant link, needed for the composite foreign keys below):
---   ALTER TABLE projects ADD COLUMN organization_id uuid NOT NULL REFERENCES organizations (id);
---   ALTER TABLE projects ADD CONSTRAINT uq_projects_id_org UNIQUE (id, organization_id);
+-- Prerequisite on projects (tenant link, needed for the composite foreign keys below). Migration 0006 added
+-- projects.organization_id; migration 0008 adds the unique constraint:
+--   ALTER TABLE projects ADD CONSTRAINT uq_projects_id_organization_id UNIQUE (id, organization_id);
+--
+-- Built in migration 0008. In the migration every id also has DEFAULT gen_random_uuid().
 --
 -- Tenant integrity: every table carries organization_id and every parent link is a composite
 -- foreign key (parent_id, organization_id), so a row can never point at another organization's
@@ -102,10 +104,11 @@ CREATE TABLE unit_status_history (
   changed_by       uuid REFERENCES users (id) ON DELETE SET NULL,
   changed_by_label varchar(150) NOT NULL,                  -- survives user deletion; 'system' for the expiry sweep
   reason           varchar(200),
-  created_at       timestamptz  NOT NULL DEFAULT now(),
+  created_at       timestamptz  NOT NULL DEFAULT clock_timestamp(),  -- real time, so rows of one transaction keep their order
   FOREIGN KEY (unit_id, organization_id) REFERENCES units (id, organization_id) ON DELETE RESTRICT
 );
 CREATE INDEX ix_unit_status_history_unit ON unit_status_history (unit_id, created_at DESC);
+CREATE INDEX ix_unit_status_history_organization_id ON unit_status_history (organization_id);
 
 CREATE FUNCTION unit_status_history_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -135,7 +138,7 @@ CREATE TABLE unit_holds (
   released_at      timestamptz,
   release_reason   varchar(20)
                    CHECK (release_reason IN ('released', 'expired', 'converted', 'replaced')),
-  created_at       timestamptz  NOT NULL DEFAULT now(),
+  created_at       timestamptz  NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT ck_unit_holds_release_pair CHECK ((released_at IS NULL) = (release_reason IS NULL)),
   FOREIGN KEY (unit_id, organization_id) REFERENCES units (id, organization_id) ON DELETE CASCADE
 );
@@ -143,6 +146,7 @@ CREATE TABLE unit_holds (
 CREATE UNIQUE INDEX uq_unit_holds_one_active ON unit_holds (unit_id) WHERE released_at IS NULL;
 CREATE INDEX ix_unit_holds_active_expiry ON unit_holds (expires_at) WHERE released_at IS NULL;
 CREATE INDEX ix_unit_holds_held_by_active ON unit_holds (held_by) WHERE released_at IS NULL;
+CREATE INDEX ix_unit_holds_organization_id ON unit_holds (organization_id);
 
 -- ---------------------------------------------------------------------------
 -- Parking
@@ -195,4 +199,5 @@ CREATE INDEX ix_parking_slots_organization_id ON parking_slots (organization_id)
 -- Enabled with a policy on organization_id = current_setting('app.org_id', true)::uuid for:
 -- towers, unit_types, units, unit_status_history, unit_holds, parking_areas, parking_slots.
 --
--- Also needed in the auth schema: add 'Inventory' to audit_log.category's CHECK list.
+-- Also done in migration 0008: 'Inventory' added to audit_log.category's CHECK list (see schema/auth.sql),
+-- and the inventory:manage permission added to the code catalogue (Administrator holds every permission).

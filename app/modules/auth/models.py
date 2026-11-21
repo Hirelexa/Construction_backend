@@ -25,7 +25,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 STATUSES = ("active", "suspended")
-AUDIT_CATEGORIES = ("Roles", "Users", "Security", "Inventory", "Partners")
+AUDIT_CATEGORIES = ("Roles", "Users", "Security", "Inventory", "Marketing", "Partners")
 
 
 class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -96,7 +96,8 @@ class AuditLog(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "audit_log"
     __table_args__ = (
         CheckConstraint(
-            "category in ('Roles', 'Users', 'Security', 'Inventory', 'Partners')", name="category"
+            "category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners')",
+            name="category",
         ),
         Index("ix_audit_log_org_created", "organization_id", text("created_at DESC")),
     )

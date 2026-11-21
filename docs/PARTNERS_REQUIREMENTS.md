@@ -1,6 +1,6 @@
 # Partners: requirements
 
-Status: **partly implemented** (migration 0009, `app/modules/partners`). Schema: `schema/partners.sql`.
+Status: **partly implemented** (migration 0010, `app/modules/partners`). Schema: `schema/partners.sql`.
 
 | Part | Status |
 |---|---|

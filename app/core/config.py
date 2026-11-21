@@ -90,6 +90,12 @@ class Settings(BaseSettings):
     # apply to every organization until they do.
     partner_code_prefix: str = Field(default="BON", pattern=r"^[A-Z]{1,8}$")
     partner_require_rera: bool = True
+    # --- Marketing spend: the small-sample flag, how far back a spend date may be, and where
+    # invoice and receipt files go (local disk in development; production swaps the FileStorage
+    # for a bucket).
+    marketing_low_volume_leads: int = Field(default=5, ge=1, le=1000)
+    marketing_max_spend_age_days: int = Field(default=730, ge=30, le=3650)
+    marketing_storage_dir: str = "var/marketing-files"
 
     # --- Where "new access request" notices go (the platform team's inbox). Empty means no notice.
     support_notify_email: str = ""

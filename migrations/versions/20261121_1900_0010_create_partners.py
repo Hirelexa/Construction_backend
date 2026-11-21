@@ -1,8 +1,8 @@
 """create partners: partners, code counters, commission rules and tranches, empanelment
 
-Revision ID: 0009
-Revises: 0008
-Create Date: 2026-11-21 16:00:00
+Revision ID: 0010
+Revises: 0009
+Create Date: 2026-11-21 19:00:00
 
 Design reference: schema/partners.sql and docs/PARTNERS_REQUIREMENTS.md. This is the first part of
 that design: the tables that do not need leads, bookings, documents or finance. Commissions,
@@ -18,8 +18,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0009"
-down_revision: str | None = "0008"
+revision: str = "0010"
+down_revision: str | None = "0009"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -47,7 +47,7 @@ def _categories(*names: str) -> None:
 
 
 def upgrade() -> None:
-    _categories("Roles", "Users", "Security", "Inventory", "Partners")
+    _categories("Roles", "Users", "Security", "Inventory", "Marketing", "Partners")
 
     # --- partner codes: one atomic counter per organization
     op.execute("""
@@ -337,4 +337,4 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION commission_rules_one_default()")
     op.execute("DROP TABLE partners")
     op.execute("DROP TABLE partner_counters")
-    _categories("Roles", "Users", "Security", "Inventory")
+    _categories("Roles", "Users", "Security", "Inventory", "Marketing")

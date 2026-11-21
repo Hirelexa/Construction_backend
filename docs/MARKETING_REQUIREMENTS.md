@@ -1,6 +1,17 @@
 # Marketing (manual version): requirements
 
-Status: proposal for review. Nothing here is implemented yet. Schema: `schema/marketing.sql`.
+Status: backend built (build order steps 1 to 5, section 12). The frontend Marketing page is connected in
+`Construction_frontend` (step 6). Schema: `schema/marketing.sql`. Where the build differs from this text:
+
+- The leads tables did not exist, so migration 0009 creates the foundation marketing reads
+  (`lead_sources`, `intake_keys`, a subset of `leads`: see `schema/leads.sql`). The leads feature adds to them.
+- Idempotency is stored on `spend_entries` (`idempotency_key`, `request_hash`, one key per organization)
+  and not in the shared `idempotency_keys` table, which is not tenant scoped.
+- An entry is created as `manual` and becomes `invoice` when its first file is attached, so the rule "an
+  invoice entry has a file" cannot be broken by creating one without a file first.
+- Files are sent as the raw request body (`Content-Type` and `X-File-Name` headers), not multipart, which
+  avoids a new dependency. The purge of removed files is the `purge-attachments` command (no job runner exists).
+- Dates are checked and grouped in Postgres, which has the timezone database.
 
 ## 1. Purpose and dependencies
 
