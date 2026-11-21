@@ -349,8 +349,17 @@ async def test_purge_command_opens_and_disposes_its_own_engine(
 
     monkeypatch.setattr(cli, "create_engine", lambda _settings: Engine())
     monkeypatch.setattr(cli, "create_session_factory", lambda _engine: fake_session)
+
+    async def fake_purge_payloads(_session: AsyncSession, *, days: int) -> int:
+        assert days == get_settings().intake_payload_retention_days
+        return 2
+
     monkeypatch.setattr(cli, "purge_expired_auth_data", fake_purge)
-    assert await cli.purge_expired(get_settings()) == "Removed 3 refresh_tokens, 0 rate_limits."
+    monkeypatch.setattr(cli, "purge_intake_payloads", fake_purge_payloads)
+    assert (
+        await cli.purge_expired(get_settings())
+        == "Removed 3 refresh_tokens, 0 rate_limits, 2 intake_payloads."
+    )
     assert disposed == [True]
 
 

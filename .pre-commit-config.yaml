@@ -35,9 +35,12 @@ repos:
         language: system
         types: [python]
         pass_filenames: false
+      # The full suite takes ~15 minutes (about 1,000 tests on a real Postgres), so it runs in CI and
+      # on demand, not on every commit: `uv run pre-commit run --hook-stage manual pytest`.
       - id: pytest
         name: pytest (needs Postgres, see README)
         entry: uv run pytest
         language: system
         pass_filenames: false
         always_run: true
+        stages: [manual]
