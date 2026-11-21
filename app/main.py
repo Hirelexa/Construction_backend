@@ -14,6 +14,7 @@ from app.core.mailer import build_email_sender
 from app.core.middleware import RequestIdMiddleware
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
+from app.db import registry as _registry  # noqa: F401  (all tables known, so foreign keys resolve)
 from app.db.session import create_engine, create_session_factory
 from app.modules.auth.internal_router import router as internal_router
 from app.modules.health.router import router as health_router
