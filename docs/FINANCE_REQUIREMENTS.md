@@ -1,6 +1,26 @@
 # Finance: requirements
 
-Status: proposal for review. Nothing here is implemented yet. Schema: `schema/finance.sql`.
+Status: backend built (the migration, the read side, the writes, the reports and the reconciliation). The frontend
+Finance pages are connected in `Construction_frontend`. Schema: `schema/finance.sql`. Where the build differs from
+this text:
+
+- **Commission payout is not built yet** (section 7). The partner commission installments do not exist, so
+  `commission_installments.expense_id`, the payout service and "a bounced payment stops a commission approval" wait
+  for the migration that builds them. The "Partner commission" head exists and the profit and loss already counts it.
+- **A booking's schedule is locked at its first invoice, even a void one** (section 3): an invoice is a record and
+  keeps pointing at its milestone, so the schedule cannot be deleted and rewritten after that. It can be rewritten
+  as often as needed before any invoice. Repricing a booking that already has invoices is for the Sales feature to
+  handle (it has to keep the invoiced milestones and re-spread the rest).
+- **Idempotency** for invoices, payments, expenses and investments is stored on the row (`idempotency_key`,
+  `request_hash`, one key per organization), not in the shared `idempotency_keys` table, which is not tenant scoped.
+- **Statements are CSV only** (section 9): a spreadsheet is saved as CSV first. It avoids a new dependency and any
+  formulas in the file. Limits, a dry run, per-account line hashes and "the same file twice is a 409" are as written.
+- **Permission keys** are the seven in section 10. `finance.record` became `finance.payments` and `finance.reports`
+  is gone (cash flow and profit and loss need `finance.view`); existing roles are moved by the migration.
+- **Receipt and expense scans** (`proof_document_id`) exist in the tables but the API does not take a file yet.
+- The audit category list keeps `Partners` and `Owners`, which other features added.
+- `finance.close_period` is held by Administrator and Accounts. Project manager does not hold it or
+  `finance.reconcile`.
 
 Finance is the money side of a project: what buyers owe and have paid (payment plans, invoices, payments), what the
 project spends and has been funded with (expenses, investments), the cash flow and profit and loss worked out from
@@ -176,7 +196,8 @@ organization's ids return 404. Lists use keyset pagination, limit capped at 100.
 | `GET /invoices/stats` | The four tiles: invoiced, received, pending, overdue. One grouped query, same filters. |
 | `GET /invoices/{id}` | Detail: billed to, agreement value, milestone, share, amounts, the payment timeline (allocations, with the reconciled or match-suggested state of each payment), the reminders sent. |
 | `GET /payments` | Filters: `booking_id`, `mode`, `status`, `unallocated`, `from`, `to`. |
-| `GET /bookings/{id}/finance` | One booking's schedule, invoices, payments and balance in one response. The buyer search in the raise and record drawers uses the sales booking list (`q` matches name, phone and email). |
+| `GET /finance/bookings` | **Built.** A small picker for the raise and record drawers: `q` matches the buyer's name, phone or email, the flat or the booking number; `include_cancelled`, `limit` (max 20). It stands in for the sales booking list until Sales has its own. Needs `finance.view`. |
+| `GET /bookings/{id}/finance` | One booking's schedule, invoices, payments and balance in one response. |
 | `GET /payment-plans`, `GET /expense-heads`, `GET /bank-accounts` | Small lists, returned with an `ETag`. |
 | `GET /expenses`, `GET /investments` | Filters: `head_id`, `kind`, `from`, `to`, `voided`. |
 | `GET /cash-flow` | `from`, `to`, `granularity` (`month` or `quarter`): the invested, inflow, outflow and cash-in-hand strip, the series, the outflow by head, and the expected inflow. One response. |

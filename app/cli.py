@@ -11,6 +11,8 @@
 - ``purge-expired`` removes spent tokens and old rate limit counters; run it daily.
 - ``purge-attachments`` deletes the files of spend attachments that were removed a while ago; run it
   daily.
+- ``complete-milestones`` completes the payment milestones that have reached their date (and raises
+  their invoices); run it daily. Bounded and safe to run twice.
 - ``sweep-holds`` writes the release that expired unit holds have earned (the unit goes back to
   ``open`` with a history row); run it every few minutes. Reads never depend on it being on time.
 - ``scan-documents`` sends uploaded owner documents to ClamAV (``CLAMAV_HOST``); a file cannot be
@@ -45,6 +47,7 @@ from app.modules.auth.models import Organization
 from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
+from app.modules.finance.billing import BillingService
 from app.modules.inventory.service import sweep_expired_holds
 from app.modules.leads.intake import purge_intake_payloads
 from app.modules.leads.seed import ensure_default_sources
@@ -272,6 +275,23 @@ async def sweep_holds(settings: Settings) -> str:
         await engine.dispose()
 
 
+async def complete_milestones(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            service = BillingService(session, default_tax=settings.finance_default_tax_percent)
+            total = 0
+            for _ in range(50):  # bounded: 50 batches
+                done = await service.complete_due(batch=200)
+                await session.commit()
+                total += done
+                if done < 200:
+                    break
+        return f"Completed {total} milestone(s)."
+    finally:
+        await engine.dispose()
+
+
 async def purge_attachments(settings: Settings) -> str:
     engine = create_engine(settings)
     try:
@@ -352,6 +372,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     reject.add_argument("--operator", default="support")
     commands.add_parser("purge-expired", help="delete spent tokens and old rate limit counters")
     commands.add_parser("sweep-holds", help="release unit holds that have expired")
+    commands.add_parser(
+        "complete-milestones", help="complete the payment milestones that reached their date"
+    )
     commands.add_parser("purge-attachments", help="delete the files of removed spend attachments")
     scan = commands.add_parser("scan-documents", help="virus scan uploaded owner documents")
     scan.add_argument("--trust", action="store_true", help="local only: mark clean, no scan")
@@ -392,6 +415,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "sweep-holds":
         sys.stdout.write(asyncio.run(sweep_holds(get_settings())) + "\n")
+        return 0
+    if args.command == "complete-milestones":
+        sys.stdout.write(asyncio.run(complete_milestones(get_settings())) + "\n")
         return 0
     if args.command == "purge-attachments":
         sys.stdout.write(asyncio.run(purge_attachments(get_settings())) + "\n")

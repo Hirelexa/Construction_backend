@@ -1,6 +1,7 @@
 """Application settings, loaded once from the environment (and an optional `.env`)."""
 
 import re
+from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Literal, Self
 
@@ -81,6 +82,16 @@ class Settings(BaseSettings):
 
     # --- Inventory holds: they keep other sales staff off a unit while one person works the deal.
     inventory_hold_hours: int = Field(default=48, ge=1, le=720)
+
+    # --- Finance (docs/FINANCE_REQUIREMENTS.md). Indian tax law does not allow receiving 2,00,000
+    # or more in cash from one person in a day; the company's accountant confirms the rule that
+    # applies. It is checked per booking per day, on by default; 0 turns the check off.
+    finance_cash_receipt_limit: Decimal = Field(default=Decimal(200000), ge=0)
+    # The tax percentage on invoices raised by a milestone that completes by itself (the company's
+    # accountant sets it); an invoice raised by a person carries the percentage they enter.
+    finance_default_tax_percent: Decimal = Field(default=Decimal(0), ge=0, le=100)
+    # The person who closes a month must differ from the person who recorded its payments.
+    finance_close_two_person: bool = True
     inventory_max_active_holds_per_user: int = Field(default=5, ge=1, le=100)
 
     # --- Leads: the country a phone number without a country code is read in (ISO 3166 alpha-2),
