@@ -12,6 +12,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.mailer import build_email_sender
 from app.core.middleware import RequestIdMiddleware
+from app.core.security.encryption import FieldCipher
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
 from app.db import registry as _registry  # noqa: F401  (all tables known, so foreign keys resolve)
@@ -47,7 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             CORSMiddleware,
             allow_origins=settings.cors_origins,
             allow_credentials=True,  # the refresh cookie; origins are explicit, never "*"
-            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Requested-With"],
             expose_headers=["X-Request-ID", "Retry-After"],
         )
@@ -59,6 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.email_sender = build_email_sender(settings)
     app.state.password_service = PasswordService.from_settings(settings)
     app.state.token_service = TokenService.from_settings(settings)
+    app.state.field_cipher = FieldCipher.from_settings(settings)
 
     register_exception_handlers(app)
     app.include_router(health_router)
