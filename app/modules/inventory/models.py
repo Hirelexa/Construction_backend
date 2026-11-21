@@ -197,6 +197,12 @@ class UnitHold(UUIDPrimaryKeyMixin, Base):
             ondelete="CASCADE",
             name="fk_unit_holds_unit_id_units",
         ),
+        # Left unlinked until leads existed (migration 0010).
+        ForeignKeyConstraint(
+            ["lead_id", "organization_id"],
+            ["leads.id", "leads.organization_id"],
+            name="fk_unit_holds_lead_id_leads",
+        ),
         Index(
             "uq_unit_holds_one_active",
             "unit_id",

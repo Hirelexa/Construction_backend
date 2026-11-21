@@ -358,3 +358,11 @@ CREATE TRIGGER opportunity_stage_history_append_only BEFORE UPDATE OR DELETE ON 
 --
 -- Also needed in the auth schema: add 'Sales' to audit_log.category's CHECK list.
 -- Idempotency for creating a booking and a cost sheet reuses the idempotency_keys table from schema/auth.sql.
+--
+-- Also in migration 0010, beyond the tables above:
+--   * every tenant table has an ix_<table>_organization_id index;
+--   * opportunities.stage_id carries outcome in its foreign key, so uq_opportunity_stages_id_organization_id_kind
+--     (id, organization_id, kind) exists on opportunity_stages;
+--   * bookings and cost_sheets total columns are STORED generated columns, which Postgres reports as nullable;
+--   * the foreign key from unit_holds.lead_id is named fk_unit_holds_lead_id_leads;
+--   * existing "Project manager" roles get sales:manage_bookings.

@@ -26,6 +26,7 @@ FRONTEND_KEYS = {
     "sales:import",
     "sales:export",
     "sales:sources",
+    "sales:manage_bookings",
     "inventory:view",
     "inventory:open",
     "inventory:hold",
@@ -62,7 +63,7 @@ def role(name: str) -> frozenset[str]:
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
     assert MODULE_PERMISSIONS == FRONTEND_KEYS | PARTNER_KEYS
-    assert len(MODULE_PERMISSIONS) == 39
+    assert len(MODULE_PERMISSIONS) == 40
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:
