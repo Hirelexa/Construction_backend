@@ -39,7 +39,12 @@ def live(kind: type) -> int:
     return sum(1 for obj in gc.get_objects() if isinstance(obj, kind))
 
 
-async def one_round(http: AsyncClient, inventory: str, unit_id: str, source_id: str) -> None:
+PDF = b"%PDF-1.4 probe %%EOF"
+
+
+async def one_round(
+    http: AsyncClient, inventory: str, unit_id: str, customer: str, source_id: str
+) -> None:
     assert (await http.get("/health/ready")).status_code == 200
     assert (await http.get("/api/v1/projects")).status_code == 200
     assert (await http.get("/api/v1/projects/not-a-uuid")).status_code == 422
@@ -57,6 +62,17 @@ async def one_round(http: AsyncClient, inventory: str, unit_id: str, source_id: 
         await http.get(f"{inventory}/units/{unit_id}", params={"include": "history"})
     ).is_success
     assert (await http.get(f"{inventory}/parking-slots")).status_code == 200
+    # the owners list and upload paths (docs/OWNERS_REQUIREMENTS.md section 11)
+    assert (await http.get("/api/v1/customers", params={"limit": 100})).status_code == 200
+    assert (await http.get("/api/v1/customers/stats")).status_code == 200
+    assert (await http.get(f"{inventory}/owner-bookings", params={"limit": 100})).status_code == 200
+    uploaded = await http.post(
+        "/api/v1/documents",
+        files={"file": ("probe.pdf", PDF, "application/pdf")},
+        data={"doc_type": "kyc_other", "customer_id": customer},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    assert (await http.delete(f"/api/v1/documents/{uploaded.json()['id']}")).status_code == 204
     # the partner list, its filters and the download (docs/PARTNERS_REQUIREMENTS.md section 10)
     listed = await http.get("/api/v1/partners", params={"rows": 100, "q": "probe"})
     assert listed.status_code == 200
@@ -177,14 +193,19 @@ async def drive(app: FastAPI, engine: AsyncEngine) -> tuple[Snapshot, Snapshot]:
         async with AsyncClient(transport=transport, base_url="http://probe") as http:
             await seed_and_sign_in(http, connection)
             inventory, unit_id = await seed_inventory(http)
+            customer = await http.post(
+                "/api/v1/customers", json={"full_name": "Probe Owner", "phone": "9876543210"}
+            )
+            assert customer.status_code == 201, customer.text
+            owner = customer.json()["id"]
             source_id = await seed_source(connection)
             for _ in range(WARMUP_ROUNDS):
-                await one_round(http, inventory, unit_id, source_id)
+                await one_round(http, inventory, unit_id, owner, source_id)
             gc.collect()
             tracemalloc.start()
             before = tracemalloc.take_snapshot()
             for _ in range(MEASURED_ROUNDS):
-                await one_round(http, inventory, unit_id, source_id)
+                await one_round(http, inventory, unit_id, owner, source_id)
             gc.collect()
             after = tracemalloc.take_snapshot()
             tracemalloc.stop()
@@ -196,8 +217,10 @@ async def drive(app: FastAPI, engine: AsyncEngine) -> tuple[Snapshot, Snapshot]:
 
 async def main() -> list[str]:
     problems: list[str] = []
-    # Uploaded files go to a folder that is removed afterwards, never the real storage.
-    with tempfile.TemporaryDirectory() as files:
+    # Uploaded files (owner documents, spend attachments) go to folders that are removed
+    # afterwards, never the real storage.
+    with tempfile.TemporaryDirectory() as documents, tempfile.TemporaryDirectory() as files:
+        os.environ["STORAGE_DIR"] = documents
         os.environ["MARKETING_STORAGE_DIR"] = files
         get_settings.cache_clear()
         problems += await probe()

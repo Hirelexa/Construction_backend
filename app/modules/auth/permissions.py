@@ -16,7 +16,16 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "sales": ("view", "edit", "convert", "book", "delete"),
     "inventory": ("view", "open", "hold", "book", "manage"),
     "finance": ("view", "record", "invoice", "reports", "reconcile"),
-    "owners": ("view", "extended", "edit", "contract", "notify"),
+    "owners": (
+        "view",
+        "view_extended",
+        "edit",
+        "verify_kyc",
+        "reveal_pan",
+        "contracts",
+        "manage_templates",
+        "notify",
+    ),
     "partners": (
         "view",
         "manage",
@@ -81,7 +90,14 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
         permissions=frozenset(
             k for k in MODULE_PERMISSIONS if k.startswith("sales:") and k != "sales:delete"
         )
-        | {"dashboard:view", "inventory:view", "inventory:hold", "inventory:book"},
+        | {
+            "dashboard:view",
+            "inventory:view",
+            "inventory:hold",
+            "inventory:book",
+            "owners:view",
+            "owners:edit",
+        },
     ),
     DefaultRole(
         name="Accounts",

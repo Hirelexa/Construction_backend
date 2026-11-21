@@ -9,6 +9,7 @@
 -- qualification_status, rating, site_visit_count, merged_into_id, archived_at, anonymized_at, version;
 -- lead_number is a plain bigint for now). Everything else below is still to build, by migrations that
 -- ALTER those tables (email, sub-sources, imports, activity, assignment, the remaining lead columns).
+-- Migration 0011 (owners) adds the UNIQUE (id, project_id, organization_id) that bookings link to (schema/sales.sql).
 --
 -- Depends on schema/auth.sql (organizations, users) and the `projects` table, which needs the tenant link
 -- described in schema/inventory.sql (projects.organization_id and UNIQUE (id, organization_id)).

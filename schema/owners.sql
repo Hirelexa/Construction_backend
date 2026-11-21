@@ -7,6 +7,12 @@
 -- Depends on schema/auth.sql (organizations, users), schema/leads.sql (leads), schema/sales.sql (bookings) and the
 -- `projects` table with the tenant link described in schema/inventory.sql.
 --
+-- Built by migrations 0011 and 0012. Migration 0011 also creates the part of `bookings` that Owners needs (Sales is
+-- not built yet; see app/modules/sales/models.py) and adds UNIQUE (id, project_id, organization_id) to `leads`
+-- (`leads` and `lead_sources` come from migration 0009). It renames the permission keys owners:extended and
+-- owners:contract to owners:view_extended and owners:contracts. Migration 0012 adds customers.anonymized_at
+-- (erasure) and lets an anonymised customer have neither phone nor email.
+--
 -- Personal data: the PAN is stored encrypted by the application (never in plain text, never in logs), with a keyed
 -- hash for duplicate detection and the last four characters for display. The Aadhaar number is never stored, only
 -- its last four digits and the fact that a masked copy was seen. Files are in object storage, only metadata is here.
@@ -44,6 +50,7 @@ CREATE TABLE customers (
   kyc_note          varchar(300),
   source_lead_id    uuid,                                   -- the lead this customer first came from
   archived_at       timestamptz,
+  anonymized_at     timestamptz,                            -- erased: personal fields blanked
   version           integer      NOT NULL DEFAULT 1,
   created_by        uuid REFERENCES users (id) ON DELETE SET NULL,
   created_at        timestamptz  NOT NULL DEFAULT now(),
@@ -52,7 +59,7 @@ CREATE TABLE customers (
   CONSTRAINT ck_customers_kyc_review CHECK (
     (kyc_status IN ('verified', 'rejected')) = (kyc_reviewed_at IS NOT NULL)
   ),
-  CONSTRAINT ck_customers_has_contact CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL),
+  CONSTRAINT ck_customers_has_contact CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL OR anonymized_at IS NOT NULL),
   UNIQUE (id, organization_id),
   FOREIGN KEY (source_lead_id, organization_id) REFERENCES leads (id, organization_id)
 );

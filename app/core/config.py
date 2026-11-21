@@ -15,6 +15,8 @@ CookieSameSite = Literal["lax", "strict", "none"]
 
 # Only for local development and tests. Staging and production refuse to start with it.
 DEV_JWT_SECRET = "dev-only-jwt-secret-change-me-before-deploying"  # noqa: S105
+DEV_PAN_KEY = "1:" + "0123456789abcdef" * 4
+DEV_PAN_HASH_KEY = "dev-only-pan-hash-key-change-me-before-deploying"
 MIN_JWT_SECRET_LENGTH = 32
 # Field encryption (PAN, bank account numbers). Development values only; hardened refuses them.
 DEV_FIELD_KEY = "1:ZGV2LW9ubHktZmllbGQta2V5LWNoYW5nZS1tZSEhISE="
@@ -22,6 +24,8 @@ DEV_FINGERPRINT_KEY = "dev-only-fingerprint-key-change-me-before-deploying"
 
 _SUPPORT_KEY_ENTRY = re.compile(r"^[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}$")
 _PREVIOUS_KEY_ENTRY = re.compile(r"^[A-Za-z0-9_-]{1,32}:.{32,}$")
+# "key id (a number 1-32767) : 32 random bytes as 64 hex characters". The first entry encrypts.
+_PAN_KEY_ENTRY = re.compile(r"^[0-9]{1,5}:[0-9a-fA-F]{64}$")
 
 
 def _split_csv(value: object) -> object:
@@ -97,6 +101,25 @@ class Settings(BaseSettings):
     marketing_max_spend_age_days: int = Field(default=730, ge=30, le=3650)
     marketing_storage_dir: str = "var/marketing-files"
 
+    # --- Owners (docs/OWNERS_REQUIREMENTS.md). PAN numbers are encrypted by the application with
+    # AES-256-GCM. "id:64-hex-chars" entries, the first one encrypts and the others only decrypt, so
+    # keys can be rotated. The hash key (separate from the encryption keys) makes the duplicate
+    # check possible without keeping the PAN readable. Outside local/test both must be set.
+    owners_pan_keys: Annotated[list[SecretStr], NoDecode] = []
+    owners_pan_hash_key: SecretStr = SecretStr(DEV_PAN_HASH_KEY)
+    owners_pan_reveals_per_hour: int = Field(default=20, ge=1, le=1000)
+    # Uploaded owner documents. The directory is created on first upload. Use a mounted volume.
+    storage_dir: str = "var/storage"
+    kyc_two_person: bool = True  # the verifier of KYC cannot be the uploader
+    # Erasure requests: days after a customer is archived before it can be anonymised. Set by the
+    # company's legal adviser; the default is 8 years, the usual Indian record-keeping period.
+    owners_erasure_retention_days: int = Field(default=2920, ge=0, le=36500)
+    # Signed document download links stop working after this many seconds.
+    document_link_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    # ClamAV daemon for the document virus scan (python -m app.cli scan-documents).
+    clamav_host: str = ""
+    clamav_port: int = Field(default=3310, ge=1, le=65535)
+
     # --- Where "new access request" notices go (the platform team's inbox). Empty means no notice.
     support_notify_email: str = ""
 
@@ -123,6 +146,7 @@ class Settings(BaseSettings):
         "jwt_previous_keys",
         "support_key_hashes",
         "field_encryption_keys",
+        "owners_pan_keys",
         mode="before",
     )
     @classmethod
@@ -157,6 +181,17 @@ class Settings(BaseSettings):
             raise ValueError("FIELD_ENCRYPTION_KEYS ids must be unique")
         return value
 
+    @field_validator("owners_pan_keys")
+    @classmethod
+    def _check_pan_keys(cls, value: list[SecretStr]) -> list[SecretStr]:
+        ids = [entry.get_secret_value().split(":", 1)[0] for entry in value]
+        for entry in value:
+            if not _PAN_KEY_ENTRY.match(entry.get_secret_value()):
+                raise ValueError("OWNERS_PAN_KEYS entries must look like '1:<64 hex characters>'")
+        if len({int(i) for i in ids}) != len(ids):
+            raise ValueError("OWNERS_PAN_KEYS ids must be unique")
+        return value
+
     @model_validator(mode="after")
     def _check_cookie(self) -> Self:
         if self.auth_cookie_samesite == "none" and not self.auth_cookie_secure:
@@ -180,6 +215,10 @@ class Settings(BaseSettings):
             problems.append("SMTP_HOST is required (the console email backend is for development)")
         if not self.auth_cookie_secure:
             problems.append("AUTH_COOKIE_SECURE must be true")
+        if not self.owners_pan_keys:
+            problems.append("OWNERS_PAN_KEYS must contain at least one '1:<64 hex>' entry")
+        if self.owners_pan_hash_key.get_secret_value() == DEV_PAN_HASH_KEY:
+            problems.append("OWNERS_PAN_HASH_KEY must be set (it is the duplicate-PAN hash key)")
         if not self.app_base_url.startswith("https://"):
             problems.append("APP_BASE_URL must be an https:// URL (it is put in emailed links)")
         if any(k.get_secret_value() == DEV_FIELD_KEY for k in self.field_encryption_keys):
@@ -196,6 +235,12 @@ class Settings(BaseSettings):
                 f"Unsafe configuration for '{self.environment}': " + "; ".join(problems)
             )
         return self
+
+    @property
+    def pan_keys(self) -> list[tuple[int, bytes]]:
+        """(key id, key bytes), current key first. Local and test fall back to a development key."""
+        entries = [e.get_secret_value() for e in self.owners_pan_keys] or [DEV_PAN_KEY]
+        return [(int(e.split(":", 1)[0]), bytes.fromhex(e.split(":", 1)[1])) for e in entries]
 
     @property
     def email_backend(self) -> Literal["console", "smtp"]:

@@ -9,9 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
+from app.core.files import MAX_MULTIPART_BYTES
 from app.core.logging import configure_logging
 from app.core.mailer import build_email_sender
-from app.core.middleware import RequestIdMiddleware
+from app.core.middleware import RequestIdMiddleware, UploadLimitMiddleware
 from app.core.security.encryption import FieldCipher
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
@@ -43,14 +44,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if settings.docs_enabled else None,
     )
 
+    # Innermost: refuses an oversized upload before its body is read (inside CORS, so the browser
+    # can read the 413, and inside the request id middleware, so the error carries the id).
+    app.add_middleware(UploadLimitMiddleware, max_bytes=MAX_MULTIPART_BYTES)
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.cors_origins,
             allow_credentials=True,  # the refresh cookie; origins are explicit, never "*"
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Requested-With"],
-            expose_headers=["X-Request-ID", "Retry-After"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "X-Request-ID",
+                "X-Requested-With",
+                "Idempotency-Key",
+                "If-None-Match",
+            ],
+            expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition", "ETag"],
         )
     app.add_middleware(RequestIdMiddleware)  # added last = outermost, wraps CORS too
 

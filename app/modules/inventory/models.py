@@ -101,6 +101,8 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("project_id", "number", name="uq_units_project_id_number"),
         UniqueConstraint("tower_id", "floor", "position", name="uq_units_tower_id_floor_position"),
         UniqueConstraint("id", "organization_id", name="uq_units_id_organization_id"),
+        # Lets a booking prove that its unit is in the same project as the booking.
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_units_id_project"),
         ForeignKeyConstraint(
             ["project_id", "organization_id"],
             ["projects.id", "projects.organization_id"],
