@@ -1,0 +1,68 @@
+# Production stack for ONE EC2 host: Caddy (HTTPS), the API and Postgres. See docs/DEPLOYMENT.md.
+# `deploy.sh` runs this with the image tag chosen by CI. Secrets live in .env.prod on the server only.
+name: construction
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: ${API_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+
+  api:
+    image: ${API_IMAGE}:${TAG:-latest}
+    restart: unless-stopped
+    env_file: .env.prod
+    environment:
+      # The app connects as a normal role (not a superuser), so row level security applies to it.
+      DATABASE_URL: postgresql+asyncpg://construction_app:${DB_APP_PASSWORD}@db:5432/construction
+    volumes:
+      - appdata:/srv/var # uploaded documents and invoice files
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "8000"
+
+  # One-off: `docker compose run --rm migrate`. Run by deploy.sh before the API is restarted.
+  migrate:
+    image: ${API_IMAGE}:${TAG:-latest}
+    profiles: ["tools"]
+    env_file: .env.prod
+    environment:
+      DATABASE_URL: postgresql+asyncpg://construction_app:${DB_APP_PASSWORD}@db:5432/construction
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # the superuser: used by the init script and backups only
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # No ports are published: only the API container can reach the database.
+
+volumes:
+  pgdata:
+  appdata:
+  caddy_data:
+  caddy_config:

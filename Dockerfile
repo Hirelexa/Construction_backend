@@ -13,6 +13,8 @@ COPY --from=build /srv/.venv .venv
 COPY alembic.ini ./
 COPY migrations migrations
 COPY app app
+# Uploaded files go here; a mounted volume starts with this owner.
+RUN mkdir -p /srv/var && chown app /srv/var
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
