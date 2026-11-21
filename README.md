@@ -46,6 +46,11 @@ Leads (`docs/LEADS_REQUIREMENTS.md`): the team enters or imports leads, and outs
 personal data and are cleared after `INTAKE_PAYLOAD_RETENTION_DAYS` (default 90) by `purge-expired`, so keep that
 daily job running. `DEFAULT_PHONE_REGION` (default `IN`) is the country phone numbers are read in.
 
+Sales (`docs/SALES_REQUIREMENTS.md`): a lead is converted to an opportunity (`POST .../leads/{id}/convert`), moves
+through per-project stages, can be quoted with a cost sheet and is finally booked (`POST .../bookings`, which needs an
+`Idempotency-Key` header). A booking moves the unit, its hold, parking bays, the opportunity and the lead together in
+one transaction; registering, cancelling, reassigning and repricing are manager actions (`sales:manage_bookings`).
+
 Projects belong to an organization: every signed-in member can read their organization's projects, and changing them
 needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
 are invisible (404), enforced in the queries and again by row level security.

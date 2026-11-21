@@ -101,6 +101,8 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("project_id", "number", name="uq_units_project_id_number"),
         UniqueConstraint("tower_id", "floor", "position", name="uq_units_tower_id_floor_position"),
         UniqueConstraint("id", "organization_id", name="uq_units_id_organization_id"),
+        # Lets a child row (opportunity, visit, quote, booking) prove its unit is in its project.
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_units_id_project"),
         ForeignKeyConstraint(
             ["project_id", "organization_id"],
             ["projects.id", "projects.organization_id"],
@@ -194,6 +196,12 @@ class UnitHold(UUIDPrimaryKeyMixin, Base):
             ["units.id", "units.organization_id"],
             ondelete="CASCADE",
             name="fk_unit_holds_unit_id_units",
+        ),
+        # Left unlinked until leads existed (migration 0010).
+        ForeignKeyConstraint(
+            ["lead_id", "organization_id"],
+            ["leads.id", "leads.organization_id"],
+            name="fk_unit_holds_lead_id_leads",
         ),
         Index(
             "uq_unit_holds_one_active",

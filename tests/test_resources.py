@@ -15,7 +15,7 @@ def test_traffic_leaves_no_connections_sessions_tasks_or_memory_growth() -> None
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=300,  # the probe drives every module's read endpoints
         check=False,
     )
     assert result.returncode == 0, f"{result.stderr}\n{result.stdout}"

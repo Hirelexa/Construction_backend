@@ -286,6 +286,8 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "organization_id", "lead_number", name="uq_leads_organization_id_lead_number"
         ),
         UniqueConstraint("id", "organization_id", name="uq_leads_id_organization_id"),
+        # Lets a child row (opportunity, visit, quote, booking) prove its lead is in its project.
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_leads_id_project"),
         ForeignKeyConstraint(
             ["project_id", "organization_id"],
             ["projects.id", "projects.organization_id"],

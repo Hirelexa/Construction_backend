@@ -1,0 +1,404 @@
+"""HTTP only: parameters in, schemas out. The rules live in the services.
+
+Everything is under ``/api/v1/projects/{project_id}`` and scoped to the caller's organization:
+another organization's ids return 404. Each endpoint keeps its own schema, permission and limit.
+Lists use keyset pagination (``cursor``), limit capped at 100.
+"""
+
+import uuid
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi.responses import JSONResponse
+
+from app.api.deps import SessionDep
+from app.core.errors import ErrorResponse, UnprocessableError
+from app.core.pagination import MAX_LIMIT
+from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
+from app.modules.sales.bookings import BookingService
+from app.modules.sales.repository import BookingFilters, OpportunityFilters
+from app.modules.sales.schemas import (
+    ActionResult,
+    BoardOut,
+    BookingActionRequest,
+    BookingCreate,
+    BookingDetail,
+    BookingPage,
+    BookingStatus,
+    ConvertRequest,
+    CostSheetCreate,
+    CostSheetDetail,
+    CostSheetPage,
+    OpportunityActionRequest,
+    OpportunityDetail,
+    OpportunityPage,
+    OpportunityUpdate,
+    Outcome,
+    SiteVisitCreate,
+    SiteVisitOut,
+    SiteVisitPage,
+    SiteVisitUpdate,
+    StatsOut,
+    VisitStatus,
+)
+from app.modules.sales.service import SalesService
+
+router = APIRouter(
+    prefix="/projects/{project_id}",
+    tags=["sales"],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+    },
+)
+CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
+Viewer = require_permission("sales:view")
+Editor = require_permission("sales:edit")
+Converter = require_permission("sales:convert")
+# Making a booking needs the sale and the inventory permission.
+Booker = require_permission("inventory:book", "sales:edit")
+Manager = require_permission("sales:manage_bookings")
+# The permission of an opportunity action depends on the action, so the service checks it.
+AnySales = require_permission("sales:view")
+
+Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT)]
+Cursor = Annotated[str | None, Query(max_length=200)]
+IdemKey = Annotated[str | None, Header(alias="Idempotency-Key", min_length=8, max_length=80)]
+
+
+def get_service(session: SessionDep) -> SalesService:
+    return SalesService(session)
+
+
+def get_booking_service(session: SessionDep) -> BookingService:
+    return BookingService(session)
+
+
+ServiceDep = Annotated[SalesService, Depends(get_service)]
+BookingServiceDep = Annotated[BookingService, Depends(get_booking_service)]
+
+
+def _require_key(key: str | None) -> str:
+    if key is None:
+        raise UnprocessableError("Send an Idempotency-Key header (8 to 80 characters).")
+    return key
+
+
+def opportunity_filters(
+    stage_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    outcome: Annotated[list[Outcome] | None, Query()] = None,
+    owner_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    unit_type_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+) -> OpportunityFilters:
+    return OpportunityFilters(
+        stage_id=tuple(stage_id or ()),
+        outcome=tuple(outcome or ()),
+        owner_id=tuple(owner_id or ()),
+        unit_type_id=tuple(unit_type_id or ()),
+        created_from=created_from,
+        created_to=created_to,
+        q=(q or "").strip() or None,
+    )
+
+
+def booking_filters(
+    status: Annotated[list[BookingStatus] | None, Query()] = None,
+    tower_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    unit_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    sales_executive_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    lead_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    booked_from: date | None = None,
+    booked_to: date | None = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+) -> BookingFilters:
+    return BookingFilters(
+        status=tuple(status or ()),
+        tower_id=tuple(tower_id or ()),
+        unit_id=tuple(unit_id or ()),
+        sales_executive_id=tuple(sales_executive_id or ()),
+        lead_id=tuple(lead_id or ()),
+        booked_from=booked_from,
+        booked_to=booked_to,
+        q=(q or "").strip() or None,
+    )
+
+
+OpportunityFiltersDep = Annotated[OpportunityFilters, Depends(opportunity_filters)]
+BookingFiltersDep = Annotated[BookingFilters, Depends(booking_filters)]
+
+
+# --- opportunities ------------------------------------------------------------------------------
+
+
+@router.get("/opportunities", response_model=OpportunityPage | BoardOut, dependencies=[Viewer])
+async def list_opportunities(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    filters: OpportunityFiltersDep,
+    view: Literal["list", "board"] = "list",
+    limit: Limit = 20,
+    cursor: Cursor = None,
+) -> Any:
+    """``view=list`` is keyset paged. ``view=board`` returns the stages with a count each and the
+    first 20 cards of each; a stage pages on its own with ``stage_id`` and ``cursor``."""
+    if view == "board":
+        return await service.board(auth, project_id, filters)
+    return await service.list_opportunities(auth, project_id, filters, limit=limit, cursor=cursor)
+
+
+@router.get("/opportunities/stats", response_model=StatsOut, dependencies=[Viewer])
+async def opportunity_stats(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    filters: OpportunityFiltersDep,
+    group_by: Literal["stage", "owner"] = "stage",
+) -> StatsOut:
+    return await service.opportunity_stats(auth, project_id, filters, group_by)
+
+
+@router.post(
+    "/opportunities/actions",
+    response_model=ActionResult,
+    dependencies=[AnySales],
+    responses=CONFLICT,
+)
+async def opportunity_actions(
+    project_id: uuid.UUID,
+    body: OpportunityActionRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ActionResult:
+    """move_stage, assign, close_lost and reopen, for one id or many. Returns the changed count and
+    the skipped ids with reasons. Each action needs its own permission."""
+    return await service.act(auth, client, project_id, body)
+
+
+@router.get(
+    "/opportunities/{opportunity_id}", response_model=OpportunityDetail, dependencies=[Viewer]
+)
+async def get_opportunity(
+    project_id: uuid.UUID, opportunity_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> OpportunityDetail:
+    return await service.opportunity_detail(auth, project_id, opportunity_id)
+
+
+@router.patch(
+    "/opportunities/{opportunity_id}",
+    response_model=OpportunityDetail,
+    dependencies=[Editor],
+    responses=CONFLICT,
+)
+async def update_opportunity(
+    project_id: uuid.UUID,
+    opportunity_id: uuid.UUID,
+    data: OpportunityUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> OpportunityDetail:
+    """Edit the expected value, date, preferred unit and type. Never changes stage or owner."""
+    return await service.update_opportunity(auth, project_id, opportunity_id, data)
+
+
+@router.post(
+    "/leads/{lead_id}/convert",
+    response_model=OpportunityDetail,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Converter],
+    responses=CONFLICT,
+)
+async def convert_lead(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    data: ConvertRequest | None = None,
+) -> OpportunityDetail:
+    """Create the opportunity for a lead. A lead converts once: a second call is a 409."""
+    return await service.convert(auth, client, project_id, lead_id, data or ConvertRequest())
+
+
+# --- site visits --------------------------------------------------------------------------------
+
+
+@router.get("/site-visits", response_model=SiteVisitPage, dependencies=[Viewer])
+async def list_site_visits(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    lead_id: uuid.UUID | None = None,
+    host_id: uuid.UUID | None = None,
+    status: Annotated[list[VisitStatus] | None, Query()] = None,
+    from_: Annotated[datetime | None, Query(alias="from")] = None,
+    to: datetime | None = None,
+    limit: Limit = 20,
+    cursor: Cursor = None,
+) -> SiteVisitPage:
+    return await service.list_visits(
+        auth,
+        project_id,
+        lead_id=lead_id,
+        host_id=host_id,
+        status=tuple(status or ()),
+        from_=from_,
+        to=to,
+        limit=limit,
+        cursor=cursor,
+    )
+
+
+@router.post(
+    "/site-visits",
+    response_model=SiteVisitOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Editor],
+)
+async def create_site_visit(
+    project_id: uuid.UUID, data: SiteVisitCreate, service: ServiceDep, auth: CurrentAuth
+) -> SiteVisitOut:
+    return await service.create_visit(auth, project_id, data)
+
+
+@router.patch(
+    "/site-visits/{visit_id}",
+    response_model=SiteVisitOut,
+    dependencies=[Editor],
+    responses=CONFLICT,
+)
+async def update_site_visit(
+    project_id: uuid.UUID,
+    visit_id: uuid.UUID,
+    data: SiteVisitUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> SiteVisitOut:
+    """Reschedule a scheduled visit, or set its outcome. Anything else is a 409."""
+    return await service.update_visit(auth, project_id, visit_id, data)
+
+
+# --- cost sheets --------------------------------------------------------------------------------
+
+
+@router.get("/cost-sheets", response_model=CostSheetPage, dependencies=[Viewer])
+async def list_cost_sheets(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    lead_id: uuid.UUID | None = None,
+    unit_id: uuid.UUID | None = None,
+    limit: Limit = 20,
+    cursor: Cursor = None,
+) -> CostSheetPage:
+    return await service.list_sheets(
+        auth, project_id, lead_id=lead_id, unit_id=unit_id, limit=limit, cursor=cursor
+    )
+
+
+@router.get("/cost-sheets/{sheet_id}", response_model=CostSheetDetail, dependencies=[Viewer])
+async def get_cost_sheet(
+    project_id: uuid.UUID, sheet_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> CostSheetDetail:
+    """The stored sheet, with its printable document form. Never the unit's current numbers."""
+    return await service.sheet_detail(auth, project_id, sheet_id)
+
+
+@router.post(
+    "/cost-sheets",
+    response_model=CostSheetDetail,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Editor],
+    responses=CONFLICT,
+)
+async def create_cost_sheet(
+    project_id: uuid.UUID,
+    data: CostSheetCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    idempotency_key: IdemKey = None,
+) -> JSONResponse:
+    """The server builds the sheet from the unit's current price. Idempotent by key: a retry
+    returns the first sheet (200) and never makes a second."""
+    code, sheet = await service.create_sheet(auth, project_id, data, _require_key(idempotency_key))
+    return JSONResponse(status_code=code, content=sheet.model_dump(mode="json"))
+
+
+# --- bookings -----------------------------------------------------------------------------------
+
+
+@router.get("/bookings", response_model=BookingPage, dependencies=[Viewer])
+async def list_bookings(
+    project_id: uuid.UUID,
+    service: BookingServiceDep,
+    auth: CurrentAuth,
+    filters: BookingFiltersDep,
+    limit: Limit = 20,
+    cursor: Cursor = None,
+) -> BookingPage:
+    return await service.list_bookings(auth, project_id, filters, limit=limit, cursor=cursor)
+
+
+@router.get("/bookings/stats", response_model=StatsOut, dependencies=[Viewer])
+async def booking_stats(
+    project_id: uuid.UUID,
+    service: BookingServiceDep,
+    auth: CurrentAuth,
+    filters: BookingFiltersDep,
+    group_by: Literal["status", "tower", "executive"] = "status",
+) -> StatsOut:
+    return await service.stats(auth, project_id, filters, group_by)
+
+
+@router.post(
+    "/bookings",
+    response_model=BookingDetail,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Booker],
+    responses=CONFLICT,
+)
+async def create_booking(
+    project_id: uuid.UUID,
+    data: BookingCreate,
+    service: BookingServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    idempotency_key: IdemKey = None,
+) -> JSONResponse:
+    """Everything happens in one transaction or none of it does. Needs an Idempotency-Key: a retry
+    returns the first booking (200) and never makes a second."""
+    code, booking = await service.create(
+        auth, client, project_id, data, _require_key(idempotency_key)
+    )
+    return JSONResponse(status_code=code, content=booking.model_dump(mode="json"))
+
+
+@router.post(
+    "/bookings/actions",
+    response_model=BookingDetail,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def booking_actions(
+    project_id: uuid.UUID,
+    body: BookingActionRequest,
+    service: BookingServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> BookingDetail:
+    """register, cancel, reassign and reprice. Needs the booking's current ``version``."""
+    return await service.act(auth, client, project_id, body)
+
+
+@router.get("/bookings/{booking_id}", response_model=BookingDetail, dependencies=[Viewer])
+async def get_booking(
+    project_id: uuid.UUID, booking_id: uuid.UUID, service: BookingServiceDep, auth: CurrentAuth
+) -> BookingDetail:
+    return await service.detail(auth, project_id, booking_id)

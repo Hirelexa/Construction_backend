@@ -51,6 +51,21 @@ async def one_round(http: AsyncClient, inventory: str, unit_id: str) -> None:
         await http.get(f"{inventory}/units/{unit_id}", params={"include": "history"})
     ).is_success
     assert (await http.get(f"{inventory}/parking-slots")).status_code == 200
+    # the leads and sales read endpoints (docs/LEADS_REQUIREMENTS.md section 13, docs/SALES_REQUIREMENTS.md section 10)
+    assert (await http.get("/api/v1/lead-sources")).status_code == 200
+    for tail in (
+        "/leads",
+        "/leads/stats",
+        "/lead-sources/rules",
+        "/opportunities",
+        "/opportunities/stats",
+        "/site-visits",
+        "/cost-sheets",
+        "/bookings",
+        "/bookings/stats",
+    ):
+        assert (await http.get(f"{inventory}{tail}")).status_code == 200, tail
+    assert (await http.get(f"{inventory}/opportunities", params={"view": "board"})).is_success
 
 
 async def seed_inventory(http: AsyncClient) -> tuple[str, str]:
