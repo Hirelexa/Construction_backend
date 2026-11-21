@@ -13,6 +13,7 @@ from app.core.files import MAX_MULTIPART_BYTES
 from app.core.logging import configure_logging
 from app.core.mailer import build_email_sender
 from app.core.middleware import RequestIdMiddleware, UploadLimitMiddleware
+from app.core.security.encryption import FieldCipher
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
 from app.db import registry as _registry  # noqa: F401  (all tables known, so foreign keys resolve)
@@ -70,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.email_sender = build_email_sender(settings)
     app.state.password_service = PasswordService.from_settings(settings)
     app.state.token_service = TokenService.from_settings(settings)
+    app.state.field_cipher = FieldCipher.from_settings(settings)
 
     register_exception_handlers(app)
     app.include_router(health_router)

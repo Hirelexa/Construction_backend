@@ -164,6 +164,8 @@ def test_the_console_backend_is_refused_in_production() -> None:
         argon2_memory_kib=65536,
         owners_pan_keys="1:" + "ab" * 32,
         owners_pan_hash_key="y" * 40,
+        field_encryption_keys="2:" + "A" * 43 + "=",
+        field_fingerprint_key="f" * 48,
     )
     # Settings validation already blocks this; the factory is the second lock.
     unsafe = safe.model_copy(update={"smtp_host": None})

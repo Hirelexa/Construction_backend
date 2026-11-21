@@ -123,7 +123,7 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "organization_id", "lead_number", name="uq_leads_organization_id_lead_number"
         ),
         UniqueConstraint("id", "organization_id", name="uq_leads_id_organization_id"),
-        # Bookings link to a lead in the same project (schema/sales.sql); added by migration 0010.
+        # Bookings link to a lead in the same project (schema/sales.sql); added by migration 0011.
         UniqueConstraint("id", "project_id", "organization_id", name="uq_leads_id_project"),
         ForeignKeyConstraint(
             ["project_id", "organization_id"],

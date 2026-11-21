@@ -1,6 +1,6 @@
 # Owners: requirements
 
-Status: implemented in `app/modules/owners/` (migrations `0010` and `0011`). Schema: `schema/owners.sql`.
+Status: implemented in `app/modules/owners/` (migrations `0011` and `0012`). Schema: `schema/owners.sql`.
 
 Implementation notes (decisions the text left open):
 - Sales is not built yet, so the migrations also create the part of `bookings` that Owners reads, copied from

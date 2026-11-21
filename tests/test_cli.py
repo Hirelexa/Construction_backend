@@ -103,6 +103,8 @@ def test_seed_refuses_to_run_outside_local_and_test(environment: str) -> None:
         argon2_memory_kib=65536,
         owners_pan_keys="1:" + "ab" * 32,
         owners_pan_hash_key="y" * 40,
+        field_encryption_keys="2:" + "A" * 43 + "=",
+        field_fingerprint_key="f" * 48,
     )
     with pytest.raises(cli.NotAllowedError, match="local and test"):
         cli.ensure_local(settings)

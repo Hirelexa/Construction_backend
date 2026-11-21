@@ -288,17 +288,15 @@ async def test_throttling_one_account_does_not_lock_out_another(api: AsyncClient
 async def test_one_address_trying_many_accounts_is_throttled_per_ip(
     api: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Windows start on the clock's minute, so 31 sign-ins can straddle two windows and reach the
-    # limit in neither (a flaky 401). The limit is what is checked here, so keep it and give it a
-    # day-long window, which only turns over at midnight UTC.
-    per_minute = auth_service.LOGIN_IP_RULES[0]
-    assert (per_minute.limit, per_minute.window_seconds) == (30, 60)
-    monkeypatch.setattr(
-        auth_service, "LOGIN_IP_RULES", [Rule(limit=per_minute.limit, window_seconds=86_400)]
-    )
-    codes = [(await login(api, email=f"user{i}@acme.test")).status_code for i in range(31)]
-    assert codes[:30] == [401] * 30
-    assert codes[30] == 429
+    # The real limit, in a day-long window: windows are aligned to the clock, so 31 attempts in a
+    # one-minute window could straddle a minute boundary on a slow runner and be split across two
+    # counters, letting the last attempt through.
+    limit = auth_service.LOGIN_IP_RULES[0].limit
+    monkeypatch.setattr(auth_service, "LOGIN_IP_RULES", [Rule(limit=limit, window_seconds=86400)])
+    attempts = limit + 1
+    codes = [(await login(api, email=f"user{i}@acme.test")).status_code for i in range(attempts)]
+    assert codes[:limit] == [401] * limit
+    assert codes[limit] == 429
 
 
 async def test_throttle_counters_survive_the_failed_requests(

@@ -40,6 +40,15 @@ FRONTEND_KEYS = {
     "owners:manage_templates",
     "owners:notify",
 }
+# New in the backend first (docs/PARTNERS_REQUIREMENTS.md section 7); no frontend screens yet.
+PARTNER_KEYS = {
+    "partners:view",
+    "partners:manage",
+    "partners:approve",
+    "partners:commission_approve",
+    "partners:commission_pay",
+    "partners:reveal_bank",
+}
 
 
 def role(name: str) -> frozenset[str]:
@@ -47,8 +56,8 @@ def role(name: str) -> frozenset[str]:
 
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
-    assert MODULE_PERMISSIONS == FRONTEND_KEYS
-    assert len(MODULE_PERMISSIONS) == 28
+    assert MODULE_PERMISSIONS == FRONTEND_KEYS | PARTNER_KEYS
+    assert len(MODULE_PERMISSIONS) == 34
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:
@@ -88,14 +97,20 @@ def test_default_roles_match_the_frontend_seed() -> None:
         "Viewer",
     ]
     pm = role("Project manager")
-    assert pm == MODULE_PERMISSIONS - {"finance:reconcile", "sales:delete"}
+    assert pm == MODULE_PERMISSIONS - {
+        "finance:reconcile",
+        "sales:delete",
+        "partners:commission_approve",
+        "partners:commission_pay",
+        "partners:reveal_bank",
+    }
     sales = role("Sales executive")
     assert "sales:edit" in sales
     assert "sales:delete" not in sales
     assert {"dashboard:view", "inventory:view", "inventory:hold", "inventory:book"} <= sales
     assert {"owners:view", "owners:edit"} <= sales
     assert "owners:view_extended" not in sales
-    assert not {p for p in sales if p.startswith("finance:")}
+    assert not {p for p in sales if p.startswith(("finance:", "partners:"))}
     finance = {p for p in MODULE_PERMISSIONS if p.startswith("finance:")}
     assert {p for p in role("Accounts") if p.startswith("finance:")} == finance
     assert role("Viewer") == {p for p in MODULE_PERMISSIONS if p.endswith(":view")}

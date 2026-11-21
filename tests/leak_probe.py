@@ -73,6 +73,12 @@ async def one_round(
     )
     assert uploaded.status_code == 201, uploaded.text
     assert (await http.delete(f"/api/v1/documents/{uploaded.json()['id']}")).status_code == 204
+    # the partner list, its filters and the download (docs/PARTNERS_REQUIREMENTS.md section 10)
+    listed = await http.get("/api/v1/partners", params={"rows": 100, "q": "probe"})
+    assert listed.status_code == 200
+    assert (await http.get("/api/v1/partners/facets")).status_code == 200
+    assert (await http.get("/api/v1/partners/export")).status_code == 200
+    assert (await http.get(f"{inventory}/commission-rules")).status_code == 200
     # the marketing endpoints (docs/MARKETING_REQUIREMENTS.md section 10): the summary, the log and an upload
     marketing = f"{inventory}/marketing"
     assert (

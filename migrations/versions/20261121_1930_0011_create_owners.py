@@ -1,8 +1,8 @@
 """create owners: customers, buyers, booking details, contracts, documents (and the bookings they link to)
 
-Revision ID: 0010
-Revises: 0009
-Create Date: 2026-11-21 19:00:00
+Revision ID: 0011
+Revises: 0010
+Create Date: 2026-11-21 19:30:00
 
 Design reference: schema/owners.sql and docs/OWNERS_REQUIREMENTS.md. The Sales module does not exist
 yet, so this migration also creates the table Owners links to, ``bookings``, with the columns and
@@ -21,8 +21,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0010"
-down_revision: str | None = "0009"
+revision: str = "0011"
+down_revision: str | None = "0010"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -57,7 +57,8 @@ def upgrade() -> None:
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Owners'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
+        "'Owners'))"
     )
     for old, new in RENAMES:
         op.execute(f"UPDATE role_permissions SET permission = '{new}' WHERE permission = '{old}'")
@@ -533,6 +534,6 @@ def downgrade() -> None:
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners'))"
     )
     op.execute("ALTER TABLE units DROP CONSTRAINT uq_units_id_project")
