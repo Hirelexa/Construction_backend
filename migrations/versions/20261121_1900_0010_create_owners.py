@@ -1,14 +1,16 @@
-"""create owners: customers, buyers, booking details, contracts, documents (and the leads and bookings they link to)
+"""create owners: customers, buyers, booking details, contracts, documents (and the bookings they link to)
 
-Revision ID: 0009
-Revises: 0008
-Create Date: 2026-11-21 18:00:00
+Revision ID: 0010
+Revises: 0009
+Create Date: 2026-11-21 19:00:00
 
-Design reference: schema/owners.sql and docs/OWNERS_REQUIREMENTS.md. The Leads and Sales modules do
-not exist yet, so this migration also creates the two tables Owners links to, ``leads`` and
-``bookings``, with the columns and constraints copied from schema/leads.sql and schema/sales.sql.
-Only the links to tables that do not exist yet are left out (lead sources, imports, opportunities,
-cost sheets); the Leads and Sales migrations add those columns and links with ALTER TABLE.
+Design reference: schema/owners.sql and docs/OWNERS_REQUIREMENTS.md. The Sales module does not exist
+yet, so this migration also creates the table Owners links to, ``bookings``, with the columns and
+constraints copied from schema/sales.sql. ``leads`` and ``lead_sources`` already exist (migration
+0009); bookings link to a lead in the same project, so the ``UNIQUE (id, project_id,
+organization_id)`` key that schema/sales.sql adds to ``leads`` is added here. Only the links to
+tables that do not exist yet are left out (opportunities, cost sheets); the Sales migrations add
+those columns and links with ALTER TABLE.
 
 Every table carries organization_id and every parent link is a composite foreign key that includes
 it. Row level security follows schema/auth.sql. The permission keys ``owners:extended`` and
@@ -19,13 +21,12 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0009"
-down_revision: str | None = "0008"
+revision: str = "0010"
+down_revision: str | None = "0009"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 TENANT_TABLES = (
-    "leads",
     "bookings",
     "customers",
     "booking_parties",
@@ -56,43 +57,16 @@ def upgrade() -> None:
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Owners'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Owners'))"
     )
     for old, new in RENAMES:
         op.execute(f"UPDATE role_permissions SET permission = '{new}' WHERE permission = '{old}'")
 
-    # --- leads (schema/leads.sql, the columns Owners needs) ---------------------------------
-    op.execute(f"""
-        CREATE TABLE leads (
-          id uuid NOT NULL DEFAULT gen_random_uuid(),
-          organization_id uuid NOT NULL,
-          project_id uuid NOT NULL,
-          lead_number bigint NOT NULL,
-          first_name varchar(100) NOT NULL DEFAULT '',
-          last_name varchar(100) NOT NULL DEFAULT '',
-          email citext,
-          phone_e164 varchar(20),
-          status varchar(30) NOT NULL DEFAULT 'Not Contacted',
-          archived_at timestamptz,
-          anonymized_at timestamptz,
-          version integer NOT NULL DEFAULT 1,{TIMESTAMPS},
-          CONSTRAINT pk_leads PRIMARY KEY (id),
-          CONSTRAINT ck_leads_has_contact
-            CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL OR anonymized_at IS NOT NULL),
-          CONSTRAINT uq_leads_organization_id_lead_number UNIQUE (organization_id, lead_number),
-          CONSTRAINT uq_leads_id_organization_id UNIQUE (id, organization_id),
-          CONSTRAINT uq_leads_id_project UNIQUE (id, project_id, organization_id),
-          CONSTRAINT fk_leads_organization_id_organizations
-            FOREIGN KEY (organization_id) REFERENCES organizations (id) ON DELETE CASCADE,
-          CONSTRAINT fk_leads_project_id_projects
-            FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id)
-        )""")
-    op.execute("CREATE INDEX ix_leads_organization_id ON leads (organization_id)")
+    # --- leads: the key bookings link to (schema/sales.sql) ---------------------------------
     op.execute(
-        "CREATE UNIQUE INDEX uq_leads_phone ON leads (project_id, phone_e164) "
-        "WHERE phone_e164 IS NOT NULL AND anonymized_at IS NULL"
+        "ALTER TABLE leads ADD CONSTRAINT uq_leads_id_project "
+        "UNIQUE (id, project_id, organization_id)"
     )
-    op.execute("CREATE INDEX ix_leads_keyset ON leads (project_id, created_at DESC, id DESC)")
 
     # --- bookings (schema/sales.sql) --------------------------------------------------------
     op.execute(f"""
@@ -553,12 +527,12 @@ def downgrade() -> None:
     op.execute("DROP TABLE booking_parties")
     op.execute("DROP TABLE customers")
     op.execute("DROP TABLE bookings")
-    op.execute("DROP TABLE leads")
+    op.execute("ALTER TABLE leads DROP CONSTRAINT uq_leads_id_project")
     for old, new in RENAMES:
         op.execute(f"UPDATE role_permissions SET permission = '{old}' WHERE permission = '{new}'")
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing'))"
     )
     op.execute("ALTER TABLE units DROP CONSTRAINT uq_units_id_project")

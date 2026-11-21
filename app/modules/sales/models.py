@@ -1,9 +1,9 @@
-"""The slice of Sales that Owners needs: leads and bookings.
+"""The slice of Sales that Owners needs: bookings.
 
-Design reference: schema/leads.sql and schema/sales.sql. The Leads and Sales modules are not built
-yet, so only the columns Owners reads are defined here, copied from those files, together with the
-links that exist today. When those modules arrive they extend these tables with ``ALTER TABLE``
-(more lead columns, the opportunity and cost sheet links on a booking) and take this file over.
+Design reference: schema/sales.sql. The Sales module is not built yet, so only the columns Owners
+reads are defined here, copied from that file, together with the links that exist today. When Sales
+arrives it extends this table with ``ALTER TABLE`` (the opportunity and cost sheet links) and takes
+this file over. Leads and lead sources live in app/modules/leads/models.py.
 """
 
 import uuid
@@ -20,7 +20,6 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Numeric,
-    SmallInteger,
     String,
     UniqueConstraint,
     Uuid,
@@ -38,73 +37,6 @@ def _org() -> Mapped[uuid.UUID]:
     return mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
     )
-
-
-class LeadSource(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A managed list of where leads come from (schema/leads.sql), e.g. 'Google Ads', 'Walk-in'."""
-
-    __tablename__ = "lead_sources"
-    __table_args__ = (
-        CheckConstraint("kind IN ('digital', 'offline', 'built_in')", name="kind"),
-        UniqueConstraint("organization_id", "name", name="uq_lead_sources_organization_id_name"),
-        UniqueConstraint("id", "organization_id", name="uq_lead_sources_id_organization_id"),
-    )
-
-    organization_id: Mapped[uuid.UUID] = _org()
-    name: Mapped[str] = mapped_column(CITEXT)
-    kind: Mapped[str] = mapped_column(String(20))
-    is_active: Mapped[bool] = mapped_column(server_default=text("true"), default=True)
-    sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
-
-
-class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """One row per person per project (schema/leads.sql). Owners only links to it and shows it."""
-
-    __tablename__ = "leads"
-    __table_args__ = (
-        CheckConstraint(
-            "phone_e164 IS NOT NULL OR email IS NOT NULL OR anonymized_at IS NOT NULL",
-            name="has_contact",
-        ),
-        UniqueConstraint(
-            "organization_id", "lead_number", name="uq_leads_organization_id_lead_number"
-        ),
-        UniqueConstraint("id", "organization_id", name="uq_leads_id_organization_id"),
-        UniqueConstraint("id", "project_id", "organization_id", name="uq_leads_id_project"),
-        ForeignKeyConstraint(
-            ["project_id", "organization_id"],
-            ["projects.id", "projects.organization_id"],
-            name="fk_leads_project_id_projects",
-        ),
-        ForeignKeyConstraint(
-            ["source_id", "organization_id"],
-            ["lead_sources.id", "lead_sources.organization_id"],
-            name="fk_leads_source_id_lead_sources",
-        ),
-        Index(
-            "uq_leads_phone",
-            "project_id",
-            "phone_e164",
-            unique=True,
-            postgresql_where=text("phone_e164 IS NOT NULL AND anonymized_at IS NULL"),
-        ),
-        Index("ix_leads_keyset", "project_id", text("created_at DESC"), text("id DESC")),
-    )
-
-    organization_id: Mapped[uuid.UUID] = _org()
-    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    lead_number: Mapped[int] = mapped_column(BigInteger)
-    first_name: Mapped[str] = mapped_column(String(100), server_default="", default="")
-    last_name: Mapped[str] = mapped_column(String(100), server_default="", default="")
-    email: Mapped[str | None] = mapped_column(CITEXT)
-    phone_e164: Mapped[str | None] = mapped_column(String(20))
-    source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    status: Mapped[str] = mapped_column(
-        String(30), server_default="Not Contacted", default="Not Contacted"
-    )
-    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    anonymized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    version: Mapped[int] = mapped_column(server_default="1", default=1)
 
 
 class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):

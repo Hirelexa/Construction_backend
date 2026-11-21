@@ -6,19 +6,24 @@ nothing was left behind. Exits non-zero with the reason when something leaks.
 
 import asyncio
 import gc
+import os
 import sys
 import tempfile
 import tracemalloc
+import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from tracemalloc import Snapshot
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app.core.config import get_settings
 from app.core.security.passwords import PasswordService
 from app.db.session import get_session
+from app.db.tenancy import bind_tenant
 from app.main import create_app
 from app.modules.auth.service import AuditContext, IdentityService
 
@@ -37,7 +42,9 @@ def live(kind: type) -> int:
 PDF = b"%PDF-1.4 probe %%EOF"
 
 
-async def one_round(http: AsyncClient, inventory: str, unit_id: str, customer: str) -> None:
+async def one_round(
+    http: AsyncClient, inventory: str, unit_id: str, customer: str, source_id: str
+) -> None:
     assert (await http.get("/health/ready")).status_code == 200
     assert (await http.get("/api/v1/projects")).status_code == 200
     assert (await http.get("/api/v1/projects/not-a-uuid")).status_code == 422
@@ -66,6 +73,29 @@ async def one_round(http: AsyncClient, inventory: str, unit_id: str, customer: s
     )
     assert uploaded.status_code == 201, uploaded.text
     assert (await http.delete(f"/api/v1/documents/{uploaded.json()['id']}")).status_code == 204
+    # the marketing endpoints (docs/MARKETING_REQUIREMENTS.md section 10): the summary, the log and an upload
+    marketing = f"{inventory}/marketing"
+    assert (
+        await http.get(f"{marketing}/summary", params={"compare": "previous"})
+    ).status_code == 200
+    assert (await http.get(f"{marketing}/spend", params={"limit": 20})).status_code == 200
+    spend = await http.post(
+        f"{marketing}/spend",
+        json={
+            "source_id": source_id,
+            "spend_date": str(datetime.now(UTC).date()),
+            "amount": "10.00",
+        },
+        headers={"Idempotency-Key": uuid.uuid4().hex},
+    )
+    assert spend.status_code == 201, spend.text
+    upload = await http.post(
+        f"{marketing}/spend/{spend.json()['id']}/attachments",
+        content=b"%PDF-1.4 probe",
+        headers={"Content-Type": "application/pdf", "X-File-Name": "probe.pdf"},
+    )
+    assert upload.status_code == 201, upload.text
+    assert (await http.get(f"{marketing}/spend/export")).status_code == 200
 
 
 async def seed_inventory(http: AsyncClient) -> tuple[str, str]:
@@ -113,6 +143,26 @@ async def seed_and_sign_in(http: AsyncClient, connection: AsyncConnection) -> No
     http.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
 
 
+async def seed_source(connection: AsyncConnection) -> str:
+    """One lead source for the probe's organization (there is no API for sources yet)."""
+    async with AsyncSession(
+        bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    ) as session:
+        organization = await session.scalar(
+            text("select id from organizations where name = 'Leak Probe Builders'")
+        )
+        await bind_tenant(session, organization)
+        source = await session.scalar(
+            text(
+                "insert into lead_sources (organization_id, name, kind) "
+                "values (:o, 'Probe channel', 'digital') returning id::text"
+            ),
+            {"o": organization},
+        )
+        await session.commit()
+    return str(source)
+
+
 async def drive(app: FastAPI, engine: AsyncEngine) -> tuple[Snapshot, Snapshot]:
     """Send the traffic. Everything it opens is a local, so nothing outlives the call."""
     # Requests share one connection inside a transaction that is rolled back at the end, so the
@@ -142,13 +192,14 @@ async def drive(app: FastAPI, engine: AsyncEngine) -> tuple[Snapshot, Snapshot]:
             )
             assert customer.status_code == 201, customer.text
             owner = customer.json()["id"]
+            source_id = await seed_source(connection)
             for _ in range(WARMUP_ROUNDS):
-                await one_round(http, inventory, unit_id, owner)
+                await one_round(http, inventory, unit_id, owner, source_id)
             gc.collect()
             tracemalloc.start()
             before = tracemalloc.take_snapshot()
             for _ in range(MEASURED_ROUNDS):
-                await one_round(http, inventory, unit_id, owner)
+                await one_round(http, inventory, unit_id, owner, source_id)
             gc.collect()
             after = tracemalloc.take_snapshot()
             tracemalloc.stop()
@@ -160,10 +211,19 @@ async def drive(app: FastAPI, engine: AsyncEngine) -> tuple[Snapshot, Snapshot]:
 
 async def main() -> list[str]:
     problems: list[str] = []
-    settings = get_settings()
-    storage = tempfile.TemporaryDirectory()  # uploaded probe files never land in the project
-    settings.storage_dir = storage.name
-    app = create_app(settings)
+    # Uploaded files (owner documents, spend attachments) go to folders that are removed
+    # afterwards, never the real storage.
+    with tempfile.TemporaryDirectory() as documents, tempfile.TemporaryDirectory() as files:
+        os.environ["STORAGE_DIR"] = documents
+        os.environ["MARKETING_STORAGE_DIR"] = files
+        get_settings.cache_clear()
+        problems += await probe()
+    return problems
+
+
+async def probe() -> list[str]:
+    problems: list[str] = []
+    app = create_app(get_settings())
     async with app.router.lifespan_context(app):
         engine: AsyncEngine = app.state.engine
         before, after = await drive(app, engine)
@@ -182,7 +242,6 @@ async def main() -> list[str]:
     stray = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
     if stray:
         problems.append(f"{len(stray)} asyncio tasks still pending: {stray}")
-    storage.cleanup()
     print(f"growth={growth} bytes over {MEASURED_ROUNDS} rounds")  # noqa: T201
     return problems
 

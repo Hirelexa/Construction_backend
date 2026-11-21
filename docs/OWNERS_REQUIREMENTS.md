@@ -1,12 +1,12 @@
 # Owners: requirements
 
-Status: implemented in `app/modules/owners/` (migrations `0009` and `0010`). Schema: `schema/owners.sql`.
+Status: implemented in `app/modules/owners/` (migrations `0010` and `0011`). Schema: `schema/owners.sql`.
 
 Implementation notes (decisions the text left open):
-- Sales and Leads are not built yet, so the migrations also create the parts of `leads`, `lead_sources` and
-  `bookings` that Owners reads, copied from `schema/leads.sql` and `schema/sales.sql`
-  (`app/modules/sales/models.py`). The links to sub-sources, imports, opportunities and cost sheets are left for
-  those modules to add. Owners reads bookings, units and towers only in `app/modules/owners/repository.py`. The
+- Sales is not built yet, so the migrations also create the part of `bookings` that Owners reads, copied from
+  `schema/sales.sql` (`app/modules/sales/models.py`), and add the `UNIQUE (id, project_id, organization_id)` key on
+  `leads` that bookings link to. `leads` and `lead_sources` come from migration `0009`
+  (`app/modules/leads/models.py`). The links to opportunities and cost sheets are left for Sales to add. Owners reads bookings, units and towers only in `app/modules/owners/repository.py`. The
   "sales booking filter object" does not exist yet, so the owner bookings list has its own `BookingFilters`; Sales
   should adopt it (or replace it and point Owners at the new one).
 - "Manager" (changing the primary buyer after an agreement date, regenerating a signed contract, erasing a customer)

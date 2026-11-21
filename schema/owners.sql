@@ -7,10 +7,11 @@
 -- Depends on schema/auth.sql (organizations, users), schema/leads.sql (leads), schema/sales.sql (bookings) and the
 -- `projects` table with the tenant link described in schema/inventory.sql.
 --
--- Built by migrations 0009 and 0010, which also create the parts of `leads`, `lead_sources` and `bookings` that
--- Owners needs (Leads and Sales are not built yet; see app/modules/sales/models.py). Migration 0010 adds
--- customers.anonymized_at (erasure) and lets an anonymised customer have neither phone nor email. Permission keys owners:extended and owners:contract
--- were renamed to owners:view_extended and owners:contracts in the same migration.
+-- Built by migrations 0010 and 0011. Migration 0010 also creates the part of `bookings` that Owners needs (Sales is
+-- not built yet; see app/modules/sales/models.py) and adds UNIQUE (id, project_id, organization_id) to `leads`
+-- (`leads` and `lead_sources` come from migration 0009). It renames the permission keys owners:extended and
+-- owners:contract to owners:view_extended and owners:contracts. Migration 0011 adds customers.anonymized_at
+-- (erasure) and lets an anonymised customer have neither phone nor email.
 --
 -- Personal data: the PAN is stored encrypted by the application (never in plain text, never in logs), with a keyed
 -- hash for duplicate detection and the last four characters for display. The Aadhaar number is never stored, only

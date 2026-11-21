@@ -66,7 +66,15 @@ async def test_the_strictest_rule_wins_and_its_retry_time_is_reported(
     assert (await hit(session, key, rules)).allowed
     blocked = await hit(session, key, rules)
     assert not blocked.allowed
-    assert blocked.retry_after > 60  # the hourly rule, not the minute rule
+    # The hourly rule is the one that blocked, so the retry time is what is left of the current
+    # hour. Windows are aligned to the clock, so this is not always more than a minute: the test
+    # has to hold at 12:59:23 as much as at 12:00:05. The same database clock gives the answer.
+    left_in_hour = await session.scalar(
+        text("SELECT ceil(3600 - mod(extract(epoch FROM clock_timestamp()), 3600))::integer")
+    )
+    assert left_in_hour is not None
+    assert 1 <= blocked.retry_after <= 3600
+    assert abs(blocked.retry_after - left_in_hour) <= 1
 
 
 async def test_a_new_window_starts_a_fresh_count(session: AsyncSession) -> None:

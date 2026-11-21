@@ -78,6 +78,13 @@ class Settings(BaseSettings):
     inventory_hold_hours: int = Field(default=48, ge=1, le=720)
     inventory_max_active_holds_per_user: int = Field(default=5, ge=1, le=100)
 
+    # --- Marketing spend: the small-sample flag, how far back a spend date may be, and where
+    # invoice and receipt files go (local disk in development; production swaps the FileStorage
+    # for a bucket).
+    marketing_low_volume_leads: int = Field(default=5, ge=1, le=1000)
+    marketing_max_spend_age_days: int = Field(default=730, ge=30, le=3650)
+    marketing_storage_dir: str = "var/marketing-files"
+
     # --- Owners (docs/OWNERS_REQUIREMENTS.md). PAN numbers are encrypted by the application with
     # AES-256-GCM. "id:64-hex-chars" entries, the first one encrypts and the others only decrypt, so
     # keys can be rotated. The hash key (separate from the encryption keys) makes the duplicate

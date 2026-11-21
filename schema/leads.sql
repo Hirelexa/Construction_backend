@@ -4,6 +4,13 @@
 -- The source of truth is the Alembic migrations in migrations/versions; when a migration changes
 -- this design, update this file in the same commit.
 --
+-- Built so far (migration 0009, for marketing): lead_sources, intake_keys and a SUBSET of leads (first and
+-- last name, phone_e164, source_id, campaign and its generated campaign_key, created_via, status,
+-- qualification_status, rating, site_visit_count, merged_into_id, archived_at, anonymized_at, version;
+-- lead_number is a plain bigint for now). Everything else below is still to build, by migrations that
+-- ALTER those tables (email, sub-sources, imports, activity, assignment, the remaining lead columns).
+-- Migration 0010 (owners) adds the UNIQUE (id, project_id, organization_id) that bookings link to (schema/sales.sql).
+--
 -- Depends on schema/auth.sql (organizations, users) and the `projects` table, which needs the tenant link
 -- described in schema/inventory.sql (projects.organization_id and UNIQUE (id, organization_id)).
 --

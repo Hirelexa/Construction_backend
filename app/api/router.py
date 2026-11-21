@@ -7,6 +7,7 @@ from app.modules.auth.admin_router import router as admin_router
 from app.modules.auth.flows_router import router as auth_flows_router
 from app.modules.auth.router import router as auth_router
 from app.modules.inventory.router import router as inventory_router
+from app.modules.marketing.router import router as marketing_router
 from app.modules.owners.router import router as owners_router
 from app.modules.projects.router import router as projects_router
 
@@ -17,4 +18,5 @@ api_router.include_router(admin_router)
 api_router.include_router(access_router)
 api_router.include_router(projects_router)
 api_router.include_router(inventory_router)
+api_router.include_router(marketing_router)
 api_router.include_router(owners_router)

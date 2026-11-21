@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import UnprocessableError
 from app.modules.inventory.models import ParkingArea, ParkingSlot, Tower, Unit, UnitType
+from app.modules.leads.models import Lead, LeadSource
 from app.modules.owners.models import (
     BookingDetails,
     BookingParty,
@@ -49,7 +50,7 @@ from app.modules.owners.models import (
     Document,
 )
 from app.modules.projects.models import Project
-from app.modules.sales.models import Booking, Lead, LeadSource
+from app.modules.sales.models import Booking
 
 EMPTY_ARRAY: Any = literal_column("ARRAY[]::varchar[]")
 
