@@ -421,10 +421,12 @@ class PartnersRepository:
         await self.session.execute(insert(CommissionRuleTranche).values(rows))
 
     async def check_deferred_rules(self) -> None:
-        """Run the commit-time tranche total check now, so its failure is a normal error."""
-        await self.session.execute(
-            text(
-                "SET CONSTRAINTS commission_rules_have_tranches, commission_tranches_total "
-                "IMMEDIATE"
-            )
-        )
+        """Run the commit-time tranche total check now, so its failure is a normal error.
+
+        IMMEDIATE fires the queued checks; DEFERRED then puts the mode back, because the setting
+        lasts for the rest of the transaction and a later rule write must again be checked as a
+        whole (rule row and tranche rows together), not row by row.
+        """
+        names = "commission_rules_have_tranches, commission_tranches_total"
+        await self.session.execute(text(f"SET CONSTRAINTS {names} IMMEDIATE"))
+        await self.session.execute(text(f"SET CONSTRAINTS {names} DEFERRED"))

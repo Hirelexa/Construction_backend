@@ -6,9 +6,10 @@ organization, and another organization's ids return 404.
 """
 
 import uuid
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import FieldCipherDep, SessionDep
@@ -92,6 +93,22 @@ def partner_filters(
 FiltersDep = Annotated[PartnerFilters, Depends(partner_filters)]
 
 
+def rows_per_page(rows: Annotated[int, Query()] = 20) -> int:
+    """20, 50 or 100, as the screen offers. An int first: a query string is text, which a
+    ``Literal[20, 50, 100]`` would refuse."""
+    if rows not in get_args(RowsPerPage):
+        raise RequestValidationError(
+            [
+                {
+                    "loc": ("query", "rows"),
+                    "msg": "Input should be 20, 50 or 100",
+                    "type": "literal_error",
+                }
+            ]
+        )
+    return rows
+
+
 # --- the Partner List (static paths before /partners/{partner_id}) -----------------------------
 
 
@@ -100,8 +117,8 @@ async def list_partners(
     ctx: CurrentAuth,
     service: ServiceDep,
     filters: FiltersDep,
+    rows: Annotated[int, Depends(rows_per_page)],
     page: Annotated[int, Query(ge=1, le=10_000)] = 1,
-    rows: Annotated[RowsPerPage, Query()] = 20,
 ) -> PartnerPage:
     """The Partner List: its columns only, paged with page numbers and the total."""
     return await service.list_partners(ctx, filters, page, rows)
