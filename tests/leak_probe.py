@@ -51,6 +51,12 @@ async def one_round(http: AsyncClient, inventory: str, unit_id: str) -> None:
         await http.get(f"{inventory}/units/{unit_id}", params={"include": "history"})
     ).is_success
     assert (await http.get(f"{inventory}/parking-slots")).status_code == 200
+    # the partner list, its filters and the download (docs/PARTNERS_REQUIREMENTS.md section 10)
+    listed = await http.get("/api/v1/partners", params={"rows": 100, "q": "probe"})
+    assert listed.status_code == 200
+    assert (await http.get("/api/v1/partners/facets")).status_code == 200
+    assert (await http.get("/api/v1/partners/export")).status_code == 200
+    assert (await http.get(f"{inventory}/commission-rules")).status_code == 200
 
 
 async def seed_inventory(http: AsyncClient) -> tuple[str, str]:

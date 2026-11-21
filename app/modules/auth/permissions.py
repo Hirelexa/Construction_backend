@@ -2,8 +2,9 @@
 
 The catalogue is code, not data (docs/AUTH_REQUIREMENTS.md section 6): an unknown key is rejected,
 so a typo can never silently grant nothing or everything. The 24 module keys mirror the frontend's
-site configuration (``module.action`` there, ``module:action`` here); the last four are the
-administration permissions, held only by Administrator unless an admin grants them.
+site configuration (``module.action`` there, ``module:action`` here). The partners keys are new
+(docs/PARTNERS_REQUIREMENTS.md section 7): the frontend has no Partners screens yet. The last four
+are the administration permissions, held only by Administrator unless an admin grants them.
 """
 
 from dataclasses import dataclass
@@ -16,7 +17,19 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "inventory": ("view", "open", "hold", "book", "manage"),
     "finance": ("view", "record", "invoice", "reports", "reconcile"),
     "owners": ("view", "extended", "edit", "contract", "notify"),
+    "partners": (
+        "view",
+        "manage",
+        "approve",
+        "commission_approve",
+        "commission_pay",
+        "reveal_bank",
+    ),
 }
+# Paying partners and seeing their bank details stay with the Administrator unless granted.
+_PARTNER_FINANCE = frozenset(
+    {"partners:commission_approve", "partners:commission_pay", "partners:reveal_bank"}
+)
 _ADMIN_PERMISSIONS = ("users:invite", "users:manage", "roles:manage", "audit:view")
 
 MODULE_PERMISSIONS: frozenset[str] = frozenset(
@@ -60,7 +73,7 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
     DefaultRole(
         name="Project manager",
         description="Runs a project end to end, without bank reconciliation.",
-        permissions=MODULE_PERMISSIONS - {"finance:reconcile", "sales:delete"},
+        permissions=MODULE_PERMISSIONS - {"finance:reconcile", "sales:delete"} - _PARTNER_FINANCE,
     ),
     DefaultRole(
         name="Sales executive",
