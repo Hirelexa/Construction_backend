@@ -1,6 +1,7 @@
 # Sales: requirements
 
-Status: proposal for review. Nothing here is implemented yet. Schema: `schema/sales.sql`.
+Status: implemented in `app/modules/sales/` (migration `0010`). Schema: `schema/sales.sql`. Section 13 lists
+what was built differently from this document and what is left.
 
 Sales covers what happens to a lead once a person is seriously interested: the opportunity, the site visits, the
 cost sheet (quote), and the booking of a flat.
@@ -202,3 +203,26 @@ Module `app/modules/sales/`, same layout as the others, with these shared pieces
 - Booking numbers run per project without a prefix, and are never reused.
 - Cost sheets are not editable, and a quote does not reserve the unit (only a hold or a booking does).
 - Itemised other charges are lines on the sheet or booking, with names the user types.
+
+## 13. As built: differences and what is left
+
+- **Stages are created on first use.** A project with no opportunity stages gets `New`, `Contacted`, `Site visit done`
+  and `Negotiation` (open), `Booked` (won) and `Lost` (lost). There is no stage-editing endpoint yet.
+- **A booking does not need an opportunity.** `bookings.opportunity_id` is nullable: a walk-in can be booked straight
+  from a lead. When the lead has an open opportunity it moves to won; a lost one is a 409 until it is reopened.
+- **Booking from a cost sheet.** The base price, floor rise and view charge are copied from the sheet. Parking comes
+  from the bays chosen on the booking (the sheet reserved nothing). The sheet's charge lines and discount are used
+  unless the booking sends its own.
+- **Money is a string** in every response (`"7000000.00"`), and the server never accepts a total.
+- **Idempotency keys** use the auth module's `idempotency_keys` table, namespaced by organization and use
+  (`sales:booking:<org>:<key>`, `sales:sheet:<org>:<key>`), and are cleared by the existing `purge-expired` job. A
+  replay returns the first result with 200; the same key with another body is a 409; a missing key is a 422.
+- **Cancellation hook for finance.** `BookingService._cancel` is the one function that undoes a booking. Buyers,
+  commission, invoices and payments, once they exist, each add their step there, and a booking with money received
+  is refused there.
+- **Public interfaces.** Sales reaches the unit and parking rules through `app.modules.inventory.booking` and the lead
+  through `app.modules.leads.interface`. It never imports another module's models or repository.
+- **Permissions.** `sales:manage_bookings` (register, cancel, reassign, reprice, reopen) is in the catalogue and in
+  migration `0010` for existing Project manager roles. The frontend's permission list must gain it.
+- **Not built:** the frontend screens, a printable PDF (the sheet detail returns the `document` block to render), and
+  a leak-probe run for these read endpoints.

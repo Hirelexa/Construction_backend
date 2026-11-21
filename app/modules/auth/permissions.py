@@ -24,6 +24,7 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "import",
         "export",
         "sources",
+        "manage_bookings",
     ),
     "inventory": ("view", "open", "hold", "book", "manage"),
     "finance": ("view", "record", "invoice", "reports", "reconcile"),
