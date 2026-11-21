@@ -9,7 +9,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -26,7 +26,7 @@ from app.modules.owners.errors import (
     PossibleDuplicatesError,
     StaleVersionError,
 )
-from app.modules.owners.export import MAX_EXPORT_ROWS, csv_stream
+from app.modules.owners.export import MAX_EXPORT_ROWS, ExportFormat, export_stream
 from app.modules.owners.models import Customer
 from app.modules.owners.projection import customer_out, document_out
 from app.modules.owners.repository import CustomerFilters, OwnersRepository
@@ -51,6 +51,7 @@ _PERMISSION = {
     "archive": "owners:edit",
     "restore": "owners:edit",
     "reveal_pan": "owners:reveal_pan",
+    "erase": "owners:manage_templates",  # the manager action of the requirements
 }
 _FROM = {
     "submit_kyc": ("pending", "rejected"),
@@ -64,7 +65,9 @@ _AUDIT = {
     "archive": "Customer archived",
     "restore": "Customer restored",
     "reveal_pan": "PAN revealed",
+    "erase": "Customer erased",
 }
+ERASED_NAME = "Erased customer"
 _REVEAL_WINDOW = 3600
 # Changing any of these on a verified customer sends them back to KYC review.
 _IDENTITY_FIELDS = ("full_name", "pan", "date_of_birth")
@@ -78,12 +81,14 @@ class CustomerService:
         *,
         reveals_per_hour: int,
         two_person_kyc: bool,
+        erasure_retention_days: int = 2920,
     ) -> None:
         self.session = session
         self.repo = OwnersRepository(session)
         self.vault = vault
         self.reveals_per_hour = reveals_per_hour
         self.two_person_kyc = two_person_kyc
+        self.erasure_retention = timedelta(days=erasure_retention_days)
 
     # --- reads ------------------------------------------------------------------------------
 
@@ -118,9 +123,9 @@ class CustomerService:
         )
 
     async def export(
-        self, ctx: AuthContext, client: ClientInfo, f: CustomerFilters
+        self, ctx: AuthContext, client: ClientInfo, f: CustomerFilters, fmt: ExportFormat
     ) -> AsyncIterator[bytes]:
-        """CSV with the same projection as the directory list. Audited with the row count."""
+        """The same projection as the directory list. Audited with the row count."""
         await self._check_scope(ctx, f)
         stats = await self.repo.customer_stats(ctx.organization.id, f)
         await audit(
@@ -130,7 +135,7 @@ class CustomerService:
             "Customers exported",
             target_type="customer",
             target_id=None,
-            detail=f"{min(int(stats.total), MAX_EXPORT_ROWS)} rows",
+            detail=f"{min(int(stats.total), MAX_EXPORT_ROWS)} rows, {fmt}",
         )
         await self.session.commit()
         header = [
@@ -147,7 +152,7 @@ class CustomerService:
             "Documents",
             "Created",
         ]
-        return csv_stream(header, self._export_rows(ctx, f))
+        return export_stream(fmt, header, self._export_rows(ctx, f))
 
     async def _export_rows(self, ctx: AuthContext, f: CustomerFilters) -> AsyncIterator[list[Any]]:
         async for row in self.repo.stream_customers(ctx.organization.id, f):
@@ -275,7 +280,7 @@ class CustomerService:
             "Customer created",
             target_type="customer",
             target_id=customer.id,
-            detail=f"Created customer {customer.full_name}",
+            detail="Customer created",
         )
         body = customer_out(customer).model_dump(mode="json")
         if stored_key:
@@ -292,6 +297,8 @@ class CustomerService:
         customer = await self._get(org, customer_id, lock=True)
         if customer.version != data.version:
             raise StaleVersionError
+        if customer.anonymized_at is not None:
+            raise ConflictError("An erased customer cannot be edited.")
         if customer.archived_at is not None:
             raise ConflictError("An archived customer cannot be edited. Restore it first.")
 
@@ -405,6 +412,8 @@ class CustomerService:
         customer = await self._get(org, customer_id, lock=True)
         if request.version is not None and customer.version != request.version:
             raise StaleVersionError
+        if customer.anonymized_at is not None:
+            raise ConflictError("This customer was erased.")
         now = datetime.now(UTC)
         note = (request.note or "").strip() or None
 
@@ -446,10 +455,12 @@ class CustomerService:
                     "The customer is on a booking that is not cancelled, so cannot be archived."
                 )
             customer.archived_at = now
-        else:  # restore
+        elif action == "restore":
             if customer.archived_at is None:
                 raise ConflictError("The customer is not archived.")
             customer.archived_at = None
+        else:  # erase
+            await self._erase(org, customer, now)
         customer.version += 1
         try:
             async with self.session.begin_nested():
@@ -467,7 +478,7 @@ class CustomerService:
             _AUDIT[action],
             target_type="customer",
             target_id=customer.id,
-            detail=f"{_AUDIT[action]} for {customer.full_name}",
+            detail=_AUDIT[action],
         )
         await self.session.commit()
         await self.session.refresh(customer)
@@ -499,10 +510,50 @@ class CustomerService:
             "PAN revealed",
             target_type="customer",
             target_id=customer.id,
-            detail=f"PAN revealed by {ctx.user.name} for customer {customer.full_name}",
+            detail="PAN revealed",  # who: the actor; which customer: the target
         )
         await self.session.commit()
         return CustomerActionResult(customer=await self._out(customer), pan=pan)
+
+    async def _erase(self, org: uuid.UUID, customer: Customer, now: datetime) -> None:
+        """Anonymise a customer for an erasure request (docs/OWNERS_REQUIREMENTS.md section 3).
+
+        Only an archived customer (so with no live booking), and only after the retention period
+        the legal adviser sets (OWNERS_ERASURE_RETENTION_DAYS, counted from the archive date).
+        The row stays, because cancelled bookings and the audit log point at it; the personal
+        fields are blanked and the customer's documents are deleted (the purge job removes the
+        files).
+        """
+        if customer.archived_at is None:
+            raise ConflictError("Archive the customer first; only archived customers are erased.")
+        if await self.repo.customer_has_live_booking(org, customer.id):
+            raise ConflictError("The customer is on a booking that is not cancelled.")
+        allowed_from = customer.archived_at + self.erasure_retention
+        if now < allowed_from:
+            raise ConflictError(
+                "The retention period has not ended; erasure is possible from "
+                f"{allowed_from:%d %b %Y}."
+            )
+        for name in (
+            "email",
+            "phone_e164",
+            "alternate_phone",
+            "date_of_birth",
+            "address_line",
+            "city",
+            "state",
+            "postal_code",
+            "pan_encrypted",
+            "pan_key_id",
+            "pan_hash",
+            "pan_last4",
+            "aadhaar_last4",
+            "kyc_note",
+        ):
+            setattr(customer, name, None)
+        customer.full_name = ERASED_NAME
+        customer.anonymized_at = now
+        await self.repo.delete_customer_documents(org, customer.id, now)
 
     # --- helpers ----------------------------------------------------------------------------
 

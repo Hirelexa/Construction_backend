@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.core.files import detect_content_type, display_name
 from app.modules.owners.contracts import (
     PLACEHOLDERS,
     inr,
@@ -16,7 +17,6 @@ from app.modules.owners.contracts import (
 )
 from app.modules.owners.crypto import PanError, PanVault, normalize_pan
 from app.modules.owners.export import csv_stream, safe_cell
-from app.modules.owners.files import detect_content_type, display_name
 from app.modules.owners.schemas import CustomerCreate, normalize_phone
 
 KEY_1 = (1, bytes(range(32)))
@@ -215,3 +215,108 @@ async def test_export_stops_at_the_row_cap() -> None:
     chunks = [c async for c in csv_stream(["n", "v"], rows(), limit=3)]
     assert len(chunks) == 4  # header + 3 rows
     assert chunks[1].decode() == "0,'=x\r\n"
+
+
+# --- signed document links ----------------------------------------------------------------------
+
+
+def test_signed_link_round_trip_tamper_and_expiry() -> None:
+    import uuid
+    from datetime import UTC, datetime, timedelta
+
+    from app.core.errors import NotFoundError
+    from app.modules.owners.links import DocumentLinks
+
+    links = DocumentLinks(b"s" * 40, ttl_seconds=300)
+    org, doc = uuid.uuid4(), uuid.uuid4()
+    now = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
+    token, expires = links.issue(org, doc, now=now)
+    assert expires == now + timedelta(seconds=300)
+    assert links.verify(token, now=now) == (org, doc)
+    for bad in (token[:-1] + ("A" if token[-1] != "A" else "B"), token[:20], "!!!", ""):
+        with pytest.raises(NotFoundError):
+            links.verify(bad, now=now)
+    with pytest.raises(NotFoundError, match="expired"):
+        links.verify(token, now=now + timedelta(seconds=301))
+    with pytest.raises(NotFoundError):  # another secret (for example after a rotation)
+        DocumentLinks(b"t" * 40, ttl_seconds=300).verify(token, now=now)
+
+
+# --- XLSX -----------------------------------------------------------------------------------------
+
+
+def test_column_names() -> None:
+    from app.modules.owners.export import column_name
+
+    assert [column_name(i) for i in (0, 25, 26, 51, 52, 701, 702)] == [
+        "A", "Z", "AA", "AZ", "BA", "ZZ", "AAA",
+    ]  # fmt: skip
+
+
+async def test_xlsx_is_a_valid_workbook_with_the_cap_and_the_guard() -> None:
+    import io
+    import zipfile
+    from xml.etree import ElementTree
+
+    from app.modules.owners.export import xlsx_stream
+
+    async def rows() -> AsyncIterator[list[object]]:
+        yield ["=cmd()", Decimal("12.50"), None, "a < b & \x01c"]
+        for i in range(10):
+            yield [f"row {i}", i, True, None]
+
+    data = b"".join(
+        [c async for c in xlsx_stream(["Name", "Amount", "Flag", "Note"], rows(), limit=3)]
+    )
+    book = zipfile.ZipFile(io.BytesIO(data))
+    assert {
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "xl/workbook.xml",
+        "xl/worksheets/sheet1.xml",
+    } <= set(book.namelist())
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    sheet = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))  # noqa: S314 - our own output
+    rows_xml = sheet.findall(".//m:row", ns)
+    assert len(rows_xml) == 4  # header + the cap of 3
+    first = rows_xml[1].findall("m:c", ns)
+    assert first[0].find(".//m:t", ns).text == "'=cmd()"  # type: ignore[union-attr]
+    assert first[1].find("m:v", ns).text == "12.50"  # type: ignore[union-attr]
+    assert first[2].get("r") == "D2"  # the empty cell is skipped, references stay right
+    assert first[2].find(".//m:t", ns).text == "a < b & c"  # type: ignore[union-attr]
+
+
+# --- upload limit middleware ----------------------------------------------------------------------
+
+
+async def _send_through(headers: list[tuple[bytes, bytes]]) -> tuple[int, bool]:
+    from app.core.middleware import UploadLimitMiddleware
+
+    reached = False
+
+    async def app(scope, receive, send):  # type: ignore[no-untyped-def]
+        nonlocal reached
+        reached = True
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    sent: list[dict[str, object]] = []
+
+    async def receive() -> dict[str, object]:
+        raise AssertionError("the body must not be read")
+
+    async def send(message: dict[str, object]) -> None:
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/x", "headers": headers, "state": {}}
+    await UploadLimitMiddleware(app, max_bytes=1000)(scope, receive, send)  # type: ignore[arg-type]
+    return int(sent[0]["status"]), reached  # type: ignore[call-overload]
+
+
+async def test_oversized_upload_is_refused_before_the_body_is_read() -> None:
+    multipart = (b"content-type", b"multipart/form-data; boundary=x")
+    assert await _send_through([multipart, (b"content-length", b"5000")]) == (413, False)
+    assert await _send_through([multipart]) == (411, False)  # chunked: no declared length
+    assert await _send_through([multipart, (b"content-length", b"900")]) == (200, True)
+    big_json = [(b"content-type", b"application/json"), (b"content-length", b"5000")]
+    assert await _send_through(big_json) == (200, True)  # only uploads are limited here

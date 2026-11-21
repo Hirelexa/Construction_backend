@@ -5,67 +5,38 @@ from the first bytes, a key the server generates, a SHA-256, a virus scan before
 no inline display. The controllers never touch storage; this service is the only caller.
 """
 
-import hashlib
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Protocol
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.files import FileStorage, Upload, display_name, new_key, read_bounded
+from app.db.tenancy import bind_tenant
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.owners.common import audit
-from app.modules.owners.errors import (
-    DocumentNotReadyError,
-    PayloadTooLargeError,
-    UnsupportedMediaTypeError,
-)
-from app.modules.owners.files import MAX_FILE_BYTES, detect_content_type, display_name
-from app.modules.owners.models import KYC_DOC_TYPES, Document
+from app.modules.owners.errors import DocumentNotReadyError
+from app.modules.owners.links import DocumentLinks
+from app.modules.owners.models import CONTENT_TYPES, KYC_DOC_TYPES, MAX_FILE_BYTES, Document
 from app.modules.owners.projection import document_out
 from app.modules.owners.repository import OwnersRepository
-from app.modules.owners.schemas import DocumentOut
-from app.modules.owners.storage import CHUNK, FileStorage, new_key
+from app.modules.owners.schemas import DocumentLink, DocumentOut, KeysetPage
 
 _BOOKING_ONLY = ("agreement_signed", "sale_deed")
 
-
-class Upload(Protocol):
-    """The part of an uploaded file the service needs (Starlette's ``UploadFile`` fits)."""
-
-    filename: str | None
-
-    async def read(self, size: int = -1, /) -> bytes: ...
-
-
-async def read_bounded(upload: Upload) -> tuple[bytes, str, str]:
-    """The whole file (at most 10 MB), its content type from its first bytes, and its SHA-256.
-
-    Reads in small pieces and stops as soon as the limit is passed, so an oversized upload is
-    rejected early and never held in memory.
-    """
-    buffer = bytearray()
-    digest = hashlib.sha256()
-    while chunk := await upload.read(CHUNK):
-        buffer += chunk
-        if len(buffer) > MAX_FILE_BYTES:
-            raise PayloadTooLargeError
-        digest.update(chunk)
-    if not buffer:
-        raise UnprocessableError("The file is empty.")
-    content_type = detect_content_type(bytes(buffer[:16]))
-    if content_type is None:
-        raise UnsupportedMediaTypeError
-    return bytes(buffer), content_type, digest.hexdigest()
+__all__ = ["DocumentService", "Upload"]
 
 
 class DocumentService:
-    def __init__(self, session: AsyncSession, storage: FileStorage) -> None:
+    def __init__(
+        self, session: AsyncSession, storage: FileStorage, links: DocumentLinks | None = None
+    ) -> None:
         self.session = session
         self.repo = OwnersRepository(session)
         self.storage = storage
+        self.links = links
 
     # --- reads ------------------------------------------------------------------------------
 
@@ -76,35 +47,77 @@ class DocumentService:
         customer_id: uuid.UUID | None,
         booking_id: uuid.UUID | None,
         history: bool,
-    ) -> list[DocumentOut]:
+        cursor: str | None,
+        limit: int,
+    ) -> KeysetPage[DocumentOut]:
         if customer_id is None and booking_id is None:
             raise UnprocessableError("Give a customer_id or a booking_id.")
-        docs = await self.repo.list_documents(
-            ctx.organization.id, customer_id=customer_id, booking_id=booking_id, history=history
+        docs, next_cursor = await self.repo.page_documents(
+            ctx.organization.id,
+            customer_id=customer_id,
+            booking_id=booking_id,
+            history=history,
+            cursor=cursor,
+            limit=limit,
         )
-        return [document_out(d) for d in docs]
+        return KeysetPage[DocumentOut](
+            items=[document_out(d) for d in docs], next_cursor=next_cursor
+        )
 
-    async def download(
-        self, ctx: AuthContext, client: ClientInfo, document_id: uuid.UUID
-    ) -> tuple[Document, AsyncIterator[bytes]]:
-        doc = await self.repo.get_document(ctx.organization.id, document_id)
+    async def _servable(self, org: uuid.UUID, document_id: uuid.UUID) -> Document:
+        doc = await self.repo.get_document(org, document_id)
         if doc is None or doc.deleted_at is not None:
             raise NotFoundError("Document not found.")
         if doc.scan_status != "clean":
             raise DocumentNotReadyError(
                 "The file is quarantined." if doc.scan_status == "infected" else None
             )
+        if not await self.storage.exists(doc.storage_key):
+            raise NotFoundError("The file is no longer stored.")
+        return doc
+
+    async def _audit_kyc(
+        self, ctx: AuthContext, client: ClientInfo, doc: Document, action: str
+    ) -> None:
         if doc.doc_type in KYC_DOC_TYPES:
             await audit(
                 self.session,
                 ctx,
                 client,
-                "KYC document downloaded",
+                action,
                 target_type="document",
                 target_id=doc.id,
-                detail=f"{doc.doc_type} of customer {doc.customer_id}",
+                detail=doc.doc_type,
             )
             await self.session.commit()
+
+    async def download(
+        self, ctx: AuthContext, client: ClientInfo, document_id: uuid.UUID
+    ) -> tuple[Document, AsyncIterator[bytes]]:
+        doc = await self._servable(ctx.organization.id, document_id)
+        await self._audit_kyc(ctx, client, doc, "KYC document downloaded")
+        return doc, self.storage.stream(doc.storage_key)
+
+    async def create_link(
+        self, ctx: AuthContext, client: ClientInfo, document_id: uuid.UUID
+    ) -> DocumentLink:
+        """A short-lived signed link, for a browser download without the bearer token.
+
+        The permission is checked and the KYC download audited here, when the link is made.
+        """
+        if self.links is None:  # pragma: no cover - wired by the router
+            raise RuntimeError("document links are not configured")
+        doc = await self._servable(ctx.organization.id, document_id)
+        token, expires_at = self.links.issue(ctx.organization.id, doc.id)
+        await self._audit_kyc(ctx, client, doc, "KYC document link created")
+        return DocumentLink(path=f"/api/v1/document-links/{token}", expires_at=expires_at)
+
+    async def download_by_link(self, token: str) -> tuple[Document, AsyncIterator[bytes]]:
+        if self.links is None:  # pragma: no cover - wired by the router
+            raise RuntimeError("document links are not configured")
+        org, document_id = self.links.verify(token)
+        await bind_tenant(self.session, org)  # no signed-in user: the link names the tenant
+        doc = await self._servable(org, document_id)
         return doc, self.storage.stream(doc.storage_key)
 
     # --- writes -----------------------------------------------------------------------------
@@ -132,7 +145,9 @@ class DocumentService:
         if booking_id is not None and await self.repo.get_booking(org, None, booking_id) is None:
             raise NotFoundError("Booking not found.")
 
-        data, content_type, sha256 = await read_bounded(upload)
+        data, content_type, sha256 = await read_bounded(
+            upload, max_bytes=MAX_FILE_BYTES, allowed=CONTENT_TYPES
+        )
         key = new_key(org)
         await self.storage.put(key, data)
         doc = Document(

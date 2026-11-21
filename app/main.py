@@ -9,9 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
+from app.core.files import MAX_MULTIPART_BYTES
 from app.core.logging import configure_logging
 from app.core.mailer import build_email_sender
-from app.core.middleware import RequestIdMiddleware
+from app.core.middleware import RequestIdMiddleware, UploadLimitMiddleware
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
 from app.db.session import create_engine, create_session_factory
@@ -41,6 +42,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if settings.docs_enabled else None,
     )
 
+    # Innermost: refuses an oversized upload before its body is read (inside CORS, so the browser
+    # can read the 413, and inside the request id middleware, so the error carries the id).
+    app.add_middleware(UploadLimitMiddleware, max_bytes=MAX_MULTIPART_BYTES)
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,

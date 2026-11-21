@@ -29,7 +29,9 @@ DocType = Literal[
     "payment_proof",
     "other",
 ]
-ActionName = Literal["submit_kyc", "verify_kyc", "reject_kyc", "archive", "restore", "reveal_pan"]
+ActionName = Literal[
+    "submit_kyc", "verify_kyc", "reject_kyc", "archive", "restore", "reveal_pan", "erase"
+]
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -137,6 +139,7 @@ class CustomerOut(_Out):
     kyc_note: str | None
     source_lead_id: uuid.UUID | None
     archived: bool
+    erased: bool = False
     units_owned: int = 0
     version: int
     created_at: datetime
@@ -176,6 +179,11 @@ class DocumentOut(_Out):
     uploaded_by: uuid.UUID | None
     replaced: bool
     created_at: datetime
+
+
+class DocumentLink(BaseModel):
+    path: str  # relative to the API host; works without the bearer token until it expires
+    expires_at: datetime
 
 
 class CustomerDetail(CustomerOut):
@@ -269,6 +277,7 @@ class DetailsFields(BaseModel):
     relationship_manager: str | None
     possession_date: date | None
     parking_slots: list[str]
+    lead_source: str | None
 
 
 class OwnerBookingExtended(OwnerBookingBasic, DetailsFields):

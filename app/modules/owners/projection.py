@@ -47,6 +47,7 @@ def customer_out(customer: Customer, *, units: int = 0) -> CustomerOut:
         kyc_note=customer.kyc_note,
         source_lead_id=customer.source_lead_id,
         archived=customer.archived_at is not None,
+        erased=customer.anonymized_at is not None,
         units_owned=units,
         version=customer.version,
         created_at=customer.created_at,
@@ -112,6 +113,7 @@ def _extended_fields(row: Row[Any]) -> dict[str, Any]:
         "relationship_manager": row.relationship_manager,
         "possession_date": row.possession_date,
         "parking_slots": list(row.parking_slots or []),
+        "lead_source": row.lead_source,
     }
 
 

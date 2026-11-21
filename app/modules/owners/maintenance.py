@@ -11,68 +11,14 @@ Like ``purge-expired``, these run outside any tenant, so the database role must 
 organization (the owner with BYPASSRLS, or a superuser).
 """
 
-import asyncio
-import struct
-from typing import Protocol
-
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.files import FileStorage, Scanner
 from app.modules.owners.repository import OwnersRepository
-from app.modules.owners.storage import FileStorage
 
 BATCH = 100
 PURGE_AFTER_DAYS = 30
-_CLAMD_CHUNK = 64 * 1024
-
-
-class Scanner(Protocol):
-    async def is_clean(self, chunks: "AsyncChunks") -> bool: ...
-
-
-class AsyncChunks(Protocol):
-    def __aiter__(self) -> "AsyncChunks": ...
-    async def __anext__(self) -> bytes: ...
-
-
-class ClamdScanner:
-    """ClamAV over TCP using the INSTREAM command. The verdict ends in ``OK`` or ``FOUND``."""
-
-    def __init__(self, host: str, port: int, timeout: float = 60.0) -> None:
-        self.host, self.port, self.timeout = host, port, timeout
-
-    async def is_clean(self, chunks: AsyncChunks) -> bool:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(self.host, self.port), self.timeout
-        )
-        try:
-            writer.write(b"zINSTREAM\0")
-            async for chunk in chunks:
-                for start in range(0, len(chunk), _CLAMD_CHUNK):
-                    piece = chunk[start : start + _CLAMD_CHUNK]
-                    writer.write(struct.pack("!L", len(piece)) + piece)
-                    await writer.drain()
-            writer.write(struct.pack("!L", 0))
-            await writer.drain()
-            reply = await asyncio.wait_for(reader.read(4096), self.timeout)
-        finally:
-            writer.close()
-            await writer.wait_closed()
-        verdict = reply.rstrip(b"\0").strip()
-        if verdict.endswith(b"OK"):
-            return True
-        if verdict.endswith(b"FOUND"):
-            return False
-        raise RuntimeError("Unexpected reply from clamd")
-
-
-class TrustAllScanner:
-    """Local development only: marks every file clean. The CLI refuses it outside local/test."""
-
-    async def is_clean(self, chunks: AsyncChunks) -> bool:
-        async for _ in chunks:
-            pass
-        return True
 
 
 async def scan_pending(
@@ -82,7 +28,7 @@ async def scan_pending(
     counts = {"clean": 0, "infected": 0, "missing": 0}
     for row in await repo.documents_to_scan(batch):
         try:
-            clean = await scanner.is_clean(storage.stream(row.storage_key))  # type: ignore[arg-type]
+            clean = await scanner.is_clean(storage.stream(row.storage_key))
         except FileNotFoundError:
             counts["missing"] += 1
             continue

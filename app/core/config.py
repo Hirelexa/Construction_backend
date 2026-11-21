@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     # Uploaded owner documents. The directory is created on first upload. Use a mounted volume.
     storage_dir: str = "var/storage"
     kyc_two_person: bool = True  # the verifier of KYC cannot be the uploader
+    # Erasure requests: days after a customer is archived before it can be anonymised. Set by the
+    # company's legal adviser; the default is 8 years, the usual Indian record-keeping period.
+    owners_erasure_retention_days: int = Field(default=2920, ge=0, le=36500)
+    # Signed document download links stop working after this many seconds.
+    document_link_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     # ClamAV daemon for the document virus scan (python -m app.cli scan-documents).
     clamav_host: str = ""
     clamav_port: int = Field(default=3310, ge=1, le=65535)

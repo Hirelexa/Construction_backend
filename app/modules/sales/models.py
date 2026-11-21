@@ -20,6 +20,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Numeric,
+    SmallInteger,
     String,
     UniqueConstraint,
     Uuid,
@@ -37,6 +38,23 @@ def _org() -> Mapped[uuid.UUID]:
     return mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
     )
+
+
+class LeadSource(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A managed list of where leads come from (schema/leads.sql), e.g. 'Google Ads', 'Walk-in'."""
+
+    __tablename__ = "lead_sources"
+    __table_args__ = (
+        CheckConstraint("kind IN ('digital', 'offline', 'built_in')", name="kind"),
+        UniqueConstraint("organization_id", "name", name="uq_lead_sources_organization_id_name"),
+        UniqueConstraint("id", "organization_id", name="uq_lead_sources_id_organization_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    name: Mapped[str] = mapped_column(CITEXT)
+    kind: Mapped[str] = mapped_column(String(20))
+    is_active: Mapped[bool] = mapped_column(server_default=text("true"), default=True)
+    sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
 
 
 class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -58,6 +76,11 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             ["projects.id", "projects.organization_id"],
             name="fk_leads_project_id_projects",
         ),
+        ForeignKeyConstraint(
+            ["source_id", "organization_id"],
+            ["lead_sources.id", "lead_sources.organization_id"],
+            name="fk_leads_source_id_lead_sources",
+        ),
         Index(
             "uq_leads_phone",
             "project_id",
@@ -75,6 +98,7 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     last_name: Mapped[str] = mapped_column(String(100), server_default="", default="")
     email: Mapped[str | None] = mapped_column(CITEXT)
     phone_e164: Mapped[str | None] = mapped_column(String(20))
+    source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(
         String(30), server_default="Not Contacted", default="Not Contacted"
     )

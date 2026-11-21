@@ -18,7 +18,7 @@ from app.core.errors import ConflictError, ForbiddenError, NotFoundError, Unproc
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.owners.common import audit
 from app.modules.owners.errors import StaleVersionError
-from app.modules.owners.export import MAX_EXPORT_ROWS, csv_stream
+from app.modules.owners.export import MAX_EXPORT_ROWS, ExportFormat, export_stream
 from app.modules.owners.models import BookingDetails
 from app.modules.owners.projection import (
     EXTENDED_PERMISSION,
@@ -175,8 +175,9 @@ class BookingOwnersService:
         client: ClientInfo,
         project_id: uuid.UUID,
         f: BookingFilters,
+        fmt: ExportFormat,
     ) -> AsyncIterator[bytes]:
-        """CSV with the same projection as the list, so it can never hold more than the screen."""
+        """The same projection as the list, so an export can never hold more than the screen."""
         self._check_filters(ctx, f)
         await self._project(ctx, project_id)
         extended = can_view_extended(ctx)
@@ -188,7 +189,7 @@ class BookingOwnersService:
             "Owner bookings exported",
             target_type="project",
             target_id=project_id,
-            detail=f"{min(total, MAX_EXPORT_ROWS)} rows",
+            detail=f"{min(total, MAX_EXPORT_ROWS)} rows, {fmt}",
         )
         await self.session.commit()
         header = [
@@ -220,8 +221,9 @@ class BookingOwnersService:
                 "Relationship manager",
                 "Possession (est.)",
                 "Parking",
+                "Lead source",
             ]
-        return csv_stream(header, self._export_rows(ctx, project_id, f, extended))
+        return export_stream(fmt, header, self._export_rows(ctx, project_id, f, extended))
 
     async def _count(self, ctx: AuthContext, project_id: uuid.UUID, f: BookingFilters) -> int:
         counts = await self.repo.booking_stats(ctx.organization.id, project_id, f, extended=False)
@@ -262,6 +264,7 @@ class BookingOwnersService:
                     r.relationship_manager,
                     r.possession_date,
                     ", ".join(r.parking_slots or []),
+                    r.lead_source,
                 ]
             yield row
 

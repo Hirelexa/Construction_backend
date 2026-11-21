@@ -659,11 +659,22 @@ async def test_replace_keeps_history_and_delete_is_soft(
         )
     ).status_code == 409
     current = await ok(await call(api, "GET", f"/documents?customer_id={c}"))
-    assert [d["id"] for d in current] == [new["id"]]
+    assert [d["id"] for d in current["items"]] == [new["id"]]
     history = await ok(await call(api, "GET", f"/documents?customer_id={c}&history=true"))
-    assert {d["id"] for d in history} == {old["id"], new["id"]}
+    assert {d["id"] for d in history["items"]} == {old["id"], new["id"]}
+    first = await ok(await call(api, "GET", f"/documents?customer_id={c}&history=true&limit=1"))
+    assert len(first["items"]) == 1
+    rest = await ok(
+        await call(
+            api,
+            "GET",
+            f"/documents?customer_id={c}&history=true&limit=1&cursor={first['next_cursor']}",
+        )
+    )
+    assert {first["items"][0]["id"], rest["items"][0]["id"]} == {old["id"], new["id"]}
+    assert rest["next_cursor"] is None
     assert (await call(api, "DELETE", f"/documents/{new['id']}", SALES)).status_code == 204
-    assert await ok(await call(api, "GET", f"/documents?customer_id={c}")) == []
+    assert (await ok(await call(api, "GET", f"/documents?customer_id={c}")))["items"] == []
     async with tamper(session, app_role):
         deleted = await session.scalar(
             text("select deleted_at from documents where id = :d"), {"d": new["id"]}
@@ -804,7 +815,8 @@ async def test_other_organizations_ids_are_404(
     ):
         assert (await call(api, "GET", path, BETA)).status_code == 404, path
     assert (await call(api, "DELETE", f"/documents/{doc['id']}", BETA)).status_code == 404
-    assert await ok(await call(api, "GET", f"/documents?customer_id={sold['asha']}", BETA)) == []
+    listed = await ok(await call(api, "GET", f"/documents?customer_id={sold['asha']}", BETA))
+    assert listed["items"] == []
 
 
 async def test_database_rejects_a_cross_organization_link(
@@ -865,3 +877,184 @@ async def test_lists_run_a_fixed_number_of_queries(
         await count_queries(session, api, site.path("/owner-bookings?limit=100")),
     )
     assert few == many
+
+
+# --- sections added with the second pass (paging, links, XLSX, erasure, lead source, audit) ----
+
+
+async def test_bookings_page_by_keyset_for_every_sort(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole, site: inv.Site, sold: dict[str, str]
+) -> None:
+    for unit in ("A-0102", "A-0201", "B-0201"):
+        await add_booking(session, app_role, site, unit)
+    for sort in (
+        "-booked_on",
+        "unit",
+        "-agreement_value",
+        "buyer",
+        "agreement_date",
+        "-loan_status",
+    ):
+        seen: list[str] = []
+        cursor = None
+        while True:
+            query = f"/owner-bookings?limit=2&sort={sort}" + (f"&cursor={cursor}" if cursor else "")
+            page = await ok(await call(api, "GET", site.path(query), PM))
+            seen += [i["id"] for i in page["items"]]
+            cursor = page["next_cursor"]
+            if cursor is None:
+                break
+        assert len(seen) == len(set(seen)) == 5, sort
+    units = await ok(await call(api, "GET", site.path("/owner-bookings?sort=unit&limit=100"), PM))
+    numbers = [i["unit"]["number"] for i in units["items"]]
+    assert numbers == sorted(numbers)
+    bad = await call(api, "GET", site.path("/owner-bookings?sort=unit&cursor=bm9wZQ"), PM)
+    assert bad.status_code == 422
+
+
+async def test_signed_link_downloads_without_the_token(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    c = (await new_customer(api, "Asha Rao", "9876500001"))["id"]
+    doc = await ok(await upload(api, doc_type="kyc_pan", customer_id=c), 201)
+    assert (await call(api, "POST", f"/documents/{doc['id']}/link", VIEWER)).status_code == 409
+    await mark_clean(session, app_role, doc["id"])
+    link = await ok(await call(api, "POST", f"/documents/{doc['id']}/link", VIEWER))
+    assert link["path"].startswith("/api/v1/document-links/")
+    api.cookies.clear()
+    got = await api.get(link["path"])  # no Authorization header
+    assert got.status_code == 200
+    assert got.content == PDF
+    assert got.headers["content-disposition"].startswith("attachment;")
+    edited = link["path"][:-2] + ("AA" if not link["path"].endswith("AA") else "BB")
+    assert (await api.get(edited)).status_code == 404
+    assert any(
+        d.startswith("KYC document link created") for d in await audit_details(session, app_role)
+    )
+    beta = await call(api, "POST", f"/documents/{doc['id']}/link", BETA)
+    assert beta.status_code == 404
+
+
+async def test_xlsx_export_has_the_same_projection(
+    api: AsyncClient, site: inv.Site, sold: dict[str, str]
+) -> None:
+    import io
+    import zipfile
+
+    for who, has_loan in ((SALES, False), (PM, True)):
+        got = await call(api, "GET", site.path("/owner-bookings/export?format=xlsx"), who)
+        assert got.status_code == 200
+        assert got.headers["content-type"].startswith(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        sheet = zipfile.ZipFile(io.BytesIO(got.content)).read("xl/worksheets/sheet1.xml").decode()
+        assert ("Loan status" in sheet) is has_loan
+        assert ("HDFC" in sheet) is has_loan
+    customers = await call(api, "GET", "/customers/export?format=xlsx")
+    assert customers.status_code == 200
+    assert (await call(api, "GET", "/customers/export?format=pdf")).status_code == 422
+
+
+async def test_export_row_cap_is_enforced(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    await new_customer(api, "Seed", "9876500001")
+    async with tamper(session, app_role):
+        await session.execute(
+            text(
+                "insert into customers (organization_id, full_name, phone_e164) "
+                "select organization_id, 'Bulk ' || g, '+9170' || lpad(g::text, 8, '0') "
+                "from customers, generate_series(1, 50000) g where full_name = 'Seed'"
+            )
+        )
+    export = await call(api, "GET", "/customers/export")
+    assert export.status_code == 200
+    lines = export.content.decode("utf-8-sig").splitlines()
+    assert len(lines) == 1 + 50_000  # header + the cap, though 50,001 customers exist
+
+
+async def test_erasure_after_the_retention_period(
+    api: AsyncClient,
+    session: AsyncSession,
+    app_role: AppRole,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = (await new_customer(api, "Asha Rao", "9876500001", pan=PAN, city="Pune"))["id"]
+    await ok(await upload(api, doc_type="kyc_pan", customer_id=c), 201)
+    assert (await act(api, c, "erase")).status_code == 409  # not archived
+    await ok(await act(api, c, "archive"))
+    assert (await act(api, c, "erase", SALES)).status_code == 403
+    early = await act(api, c, "erase")
+    assert early.status_code == 409  # the default retention is years
+    assert "retention" in early.json()["error"]["message"]
+    monkeypatch.setattr(get_settings(), "owners_erasure_retention_days", 0)
+    erased = (await ok(await act(api, c, "erase")))["customer"]
+    assert erased["erased"] is True
+    assert erased["full_name"] == "Erased customer"
+    assert erased["phone"] is None
+    assert erased["pan_last4"] is None
+    assert erased["city"] is None
+    docs = await ok(await call(api, "GET", f"/documents?customer_id={c}"))
+    assert docs["items"] == []
+    assert (await act(api, c, "restore")).status_code == 409
+    patch = await call(
+        api, "PATCH", f"/customers/{c}", json={"version": erased["version"], "city": "X"}
+    )
+    assert patch.status_code == 409
+    async with tamper(session, app_role):
+        row = (
+            await session.execute(
+                text("select pan_encrypted, anonymized_at from customers where id = :c"), {"c": c}
+            )
+        ).one()
+    assert row.pan_encrypted is None
+    assert row.anonymized_at is not None
+    assert any(d.startswith("Customer erased") for d in await audit_details(session, app_role))
+
+
+async def test_lead_source_is_an_extended_field(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole, site: inv.Site, sold: dict[str, str]
+) -> None:
+    async with tamper(session, app_role):
+        await session.execute(
+            text(
+                "with s as (insert into lead_sources (organization_id, name, kind) "
+                "select organization_id, 'Google Ads', 'digital' from bookings where id = :b "
+                "returning id) "
+                "update leads set source_id = (select id from s) "
+                "where id = (select lead_id from bookings where id = :b)"
+            ),
+            {"b": sold["first"]},
+        )
+    rows = {
+        i["id"]: i
+        for i in (await ok(await call(api, "GET", site.path("/owner-bookings"), PM)))["items"]
+    }
+    assert rows[sold["first"]]["lead_source"] == "Google Ads"
+    assert rows[sold["second"]]["lead_source"] is None
+    for item in (await ok(await call(api, "GET", site.path("/owner-bookings"), SALES)))["items"]:
+        assert "lead_source" not in item
+    export = await call(api, "GET", site.path("/owner-bookings/export"), PM)
+    assert "Google Ads" in export.text
+
+
+async def test_audit_entries_carry_no_personal_data(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    c = (await new_customer(api, "Zebediah Quill", "9876500001", pan=PAN))["id"]
+    await ok(await call(api, "PATCH", f"/customers/{c}", json={"version": 1, "city": "Pune"}))
+    await ok(await act(api, c, "submit_kyc"))
+    await ok(await act(api, c, "reveal_pan", PM))
+    details = await audit_details(session, app_role)
+    assert details
+    assert not [d for d in details if "Zebediah" in d or PAN in d or "9876500001" in d]
+
+
+async def test_customer_writes_report_units_owned(api: AsyncClient, sold: dict[str, str]) -> None:
+    result = await ok(await act(api, sold["ravi"], "submit_kyc"))
+    assert result["customer"]["units_owned"] == 2
+
+
+async def test_template_placeholders_endpoint(api: AsyncClient) -> None:
+    listed = await ok(await call(api, "GET", "/contract-templates/placeholders", VIEWER))
+    assert "agreement_value" in listed["placeholders"]

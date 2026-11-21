@@ -47,7 +47,7 @@ KYC_DOC_TYPES = (
 DOC_TYPES = (*KYC_DOC_TYPES, "agreement_signed", "sale_deed", "payment_proof", "other")
 CONTENT_TYPES = ("application/pdf", "image/png", "image/jpeg")
 SCAN_STATUSES = ("pending", "clean", "infected")
-MAX_FILE_BYTES = 10 * 1024 * 1024
+MAX_FILE_BYTES = 10 * 1024 * 1024  # the documents.size_bytes check; same as app.core.files
 
 _DOC_TYPE_SQL = ", ".join(f"'{t}'" for t in DOC_TYPES)
 _CONTENT_SQL = ", ".join(f"'{t}'" for t in CONTENT_TYPES)
@@ -80,7 +80,10 @@ class Customer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "(kyc_status IN ('verified', 'rejected')) = (kyc_reviewed_at IS NOT NULL)",
             name="kyc_review",
         ),
-        CheckConstraint("phone_e164 IS NOT NULL OR email IS NOT NULL", name="has_contact"),
+        CheckConstraint(
+            "phone_e164 IS NOT NULL OR email IS NOT NULL OR anonymized_at IS NOT NULL",
+            name="has_contact",
+        ),
         UniqueConstraint("id", "organization_id", name="uq_customers_id_organization_id"),
         ForeignKeyConstraint(
             ["source_lead_id", "organization_id"],
@@ -144,6 +147,7 @@ class Customer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     kyc_note: Mapped[str | None] = mapped_column(String(300))
     source_lead_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    anonymized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # erased
     version: Mapped[int] = mapped_column(server_default="1", default=1)
     created_by: Mapped[uuid.UUID | None] = _user()
 

@@ -13,10 +13,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.files import FileStorage, Upload
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.owners import contracts
 from app.modules.owners.common import audit
-from app.modules.owners.document_service import DocumentService, Upload
+from app.modules.owners.document_service import DocumentService
 from app.modules.owners.models import Contract, ContractTemplate
 from app.modules.owners.projection import document_out
 from app.modules.owners.repository import OwnersRepository
@@ -27,7 +28,6 @@ from app.modules.owners.schemas import (
     TemplateDetail,
     TemplateOut,
 )
-from app.modules.owners.storage import FileStorage
 
 MANAGER = "owners:manage_templates"
 COPY_LABELS = ("Company copy", "Customer copy", "Copy 3", "Copy 4", "Copy 5")

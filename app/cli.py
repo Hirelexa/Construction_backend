@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
+from app.core.files import ClamdScanner, LocalStorage, Scanner, TrustAllScanner
 from app.core.mailer import Email, build_email_sender
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
@@ -42,14 +43,7 @@ from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
 from app.modules.inventory.service import sweep_expired_holds
-from app.modules.owners.maintenance import (
-    ClamdScanner,
-    Scanner,
-    TrustAllScanner,
-    purge_deleted,
-    scan_pending,
-)
-from app.modules.owners.storage import LocalStorage
+from app.modules.owners.maintenance import purge_deleted, scan_pending
 
 DEV_ORGANIZATION = "Demo Constructions"
 DEV_EMAIL = "admin@demo.test"

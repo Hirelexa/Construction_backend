@@ -16,8 +16,8 @@ from fastapi import (
     File,
     Form,
     Header,
+    Path,
     Query,
-    Request,
     Response,
     UploadFile,
     status,
@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
+from app.core.files import FileStorage, LocalStorage
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
@@ -38,8 +39,8 @@ from app.modules.owners.contract_service import ContractService
 from app.modules.owners.contracts import PLACEHOLDERS
 from app.modules.owners.crypto import PanVault
 from app.modules.owners.document_service import DocumentService
-from app.modules.owners.errors import PayloadTooLargeError
-from app.modules.owners.files import MAX_FILE_BYTES
+from app.modules.owners.export import MEDIA_TYPES, ExportFormat
+from app.modules.owners.links import DocumentLinks
 from app.modules.owners.repository import BookingFilters, CustomerFilters
 from app.modules.owners.schemas import (
     ContractDetail,
@@ -55,6 +56,7 @@ from app.modules.owners.schemas import (
     DetailsOut,
     DetailsUpdate,
     DocType,
+    DocumentLink,
     DocumentOut,
     KeysetPage,
     OwnerBookingStats,
@@ -67,10 +69,8 @@ from app.modules.owners.schemas import (
     TemplateUpdate,
 )
 from app.modules.owners.service import CustomerService
-from app.modules.owners.storage import FileStorage, LocalStorage
 
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_-]{8,60}$")
-_MULTIPART_SLACK = 64 * 1024
 
 router = APIRouter(
     tags=["owners"],
@@ -110,6 +110,7 @@ def get_customers(session: SessionDep, vault: VaultDep, settings: SettingsDep) -
         vault,
         reveals_per_hour=settings.owners_pan_reveals_per_hour,
         two_person_kyc=settings.kyc_two_person,
+        erasure_retention_days=settings.owners_erasure_retention_days,
     )
 
 
@@ -117,8 +118,18 @@ def get_bookings(session: SessionDep) -> BookingOwnersService:
     return BookingOwnersService(session)
 
 
-def get_documents(session: SessionDep, storage: StorageDep) -> DocumentService:
-    return DocumentService(session, storage)
+def get_links(settings: SettingsDep) -> DocumentLinks:
+    return DocumentLinks(
+        settings.jwt_secret.get_secret_value().encode(), settings.document_link_ttl_seconds
+    )
+
+
+def get_documents(
+    session: SessionDep,
+    storage: StorageDep,
+    links: Annotated[DocumentLinks, Depends(get_links)],
+) -> DocumentService:
+    return DocumentService(session, storage, links)
 
 
 def get_contracts(session: SessionDep, storage: StorageDep) -> ContractService:
@@ -196,10 +207,11 @@ def _attachment(name: str, media_type: str) -> dict[str, str]:
     }
 
 
-def _reject_oversize(request: Request) -> None:
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_FILE_BYTES + _MULTIPART_SLACK:
-        raise PayloadTooLargeError
+Format = Annotated[ExportFormat, Query(alias="format")]
+
+
+def _export(stream: Any, name: str, fmt: ExportFormat) -> StreamingResponse:
+    return StreamingResponse(stream, headers=_attachment(f"{name}.{fmt}", MEDIA_TYPES[fmt]))
 
 
 # --- customers: reads -----------------------------------------------------------------------
@@ -230,10 +242,10 @@ async def export_customers(
     auth: CurrentAuth,
     client: ClientDep,
     filters: CustomerFiltersDep,
+    fmt: Format = "csv",
 ) -> StreamingResponse:
-    """CSV, streamed, at most 50,000 rows, formula cells neutralised, audited with the row count."""
-    stream = await service.export(auth, client, filters)
-    return StreamingResponse(stream, headers=_attachment("owners.csv", "text/csv; charset=utf-8"))
+    """CSV or XLSX, streamed, at most 50,000 rows, formula cells neutralised, audited."""
+    return _export(await service.export(auth, client, filters, fmt), "owners", fmt)
 
 
 @router.get("/customers/{customer_id}", response_model=CustomerDetail, dependencies=[Reader])
@@ -339,11 +351,11 @@ async def export_owner_bookings(
     auth: CurrentAuth,
     client: ClientDep,
     filters: BookingFiltersDep,
+    fmt: Format = "csv",
 ) -> StreamingResponse:
-    stream = await service.export(auth, client, project_id, filters)
-    return StreamingResponse(
-        stream, headers=_attachment("owner-bookings.csv", "text/csv; charset=utf-8")
-    )
+    """The same projection as the list: no extended column without the permission."""
+    stream = await service.export(auth, client, project_id, filters, fmt)
+    return _export(stream, "owner-bookings", fmt)
 
 
 @router.get(f"{projects}/bookings/{{booking_id}}/owner-details", dependencies=[Reader])
@@ -392,17 +404,24 @@ async def update_details(
 # --- documents ------------------------------------------------------------------------------
 
 
-@router.get("/documents", response_model=list[DocumentOut], dependencies=[Reader])
+@router.get("/documents", response_model=KeysetPage[DocumentOut], dependencies=[Reader])
 async def list_documents(
     service: DocumentsDep,
     auth: CurrentAuth,
     customer_id: Annotated[uuid.UUID | None, Query()] = None,
     booking_id: Annotated[uuid.UUID | None, Query()] = None,
     history: Annotated[bool, Query()] = False,
-) -> list[DocumentOut]:
-    """Metadata only. Give ``customer_id`` or ``booking_id``."""
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> KeysetPage[DocumentOut]:
+    """Metadata only, newest first. Give ``customer_id`` or ``booking_id``."""
     return await service.list_documents(
-        auth, customer_id=customer_id, booking_id=booking_id, history=history
+        auth,
+        customer_id=customer_id,
+        booking_id=booking_id,
+        history=history,
+        cursor=cursor,
+        limit=limit,
     )
 
 
@@ -411,8 +430,36 @@ async def download_document(
     document_id: uuid.UUID, service: DocumentsDep, auth: CurrentAuth, client: ClientDep
 ) -> StreamingResponse:
     doc, stream = await service.download(auth, client, document_id)
-    headers = _attachment(doc.file_name, doc.content_type)
-    headers["Content-Length"] = str(doc.size_bytes)
+    return _file(doc.file_name, doc.content_type, doc.size_bytes, stream)
+
+
+@router.post(
+    "/documents/{document_id}/link",
+    response_model=DocumentLink,
+    dependencies=[Reader],
+    responses=CONFLICT,
+)
+async def document_link(
+    document_id: uuid.UUID, service: DocumentsDep, auth: CurrentAuth, client: ClientDep
+) -> DocumentLink:
+    """A short-lived signed link to download the file without the bearer token (audited)."""
+    return await service.create_link(auth, client, document_id)
+
+
+# Public on purpose: the signed token is the permission. It names the organization and the
+# document, cannot be edited, and expires after DOCUMENT_LINK_TTL_SECONDS.
+@router.get("/document-links/{token}", responses=CONFLICT)
+async def download_by_link(
+    token: Annotated[str, Path(min_length=40, max_length=120, pattern=r"^[A-Za-z0-9_-]+$")],
+    service: DocumentsDep,
+) -> StreamingResponse:
+    doc, stream = await service.download_by_link(token)
+    return _file(doc.file_name, doc.content_type, doc.size_bytes, stream)
+
+
+def _file(name: str, media_type: str, size: int, stream: Any) -> StreamingResponse:
+    headers = _attachment(name, media_type)
+    headers["Content-Length"] = str(size)
     return StreamingResponse(stream, headers=headers)
 
 
@@ -424,7 +471,6 @@ async def download_document(
     responses={413: {"model": ErrorResponse}, 415: {"model": ErrorResponse}},
 )
 async def upload_document(
-    request: Request,
     service: DocumentsDep,
     auth: CurrentAuth,
     client: ClientDep,
@@ -434,7 +480,6 @@ async def upload_document(
     booking_id: Annotated[uuid.UUID | None, Form()] = None,
 ) -> DocumentOut:
     """One request, at most 10 MB, PDF, PNG or JPEG (checked from the first bytes)."""
-    _reject_oversize(request)
     return await service.upload(
         auth, client, file, doc_type=doc_type, customer_id=customer_id, booking_id=booking_id
     )
@@ -449,13 +494,11 @@ async def upload_document(
 )
 async def replace_document(
     document_id: uuid.UUID,
-    request: Request,
     service: DocumentsDep,
     auth: CurrentAuth,
     client: ClientDep,
     file: Annotated[UploadFile, File()],
 ) -> DocumentOut:
-    _reject_oversize(request)
     return await service.replace(auth, client, document_id, file)
 
 
@@ -585,12 +628,10 @@ async def contract_document(
 )
 async def attach_signed_copy(
     contract_id: uuid.UUID,
-    request: Request,
     service: ContractsDep,
     auth: CurrentAuth,
     client: ClientDep,
     file: Annotated[UploadFile, File()],
 ) -> DocumentOut:
     """The scan of the signed paper, attached to the latest generation. It is set once."""
-    _reject_oversize(request)
     return await service.attach_signed_copy(auth, client, contract_id, file)

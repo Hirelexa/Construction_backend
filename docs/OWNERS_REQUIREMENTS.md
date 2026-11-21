@@ -1,20 +1,28 @@
 # Owners: requirements
 
-Status: implemented in `app/modules/owners/` (migration `0009`). Schema: `schema/owners.sql`.
+Status: implemented in `app/modules/owners/` (migrations `0009` and `0010`). Schema: `schema/owners.sql`.
 
 Implementation notes (decisions the text left open):
-- Sales and Leads are not built yet, so migration `0009` also creates `leads` and `bookings` with the columns Owners
-  reads, copied from `schema/leads.sql` and `schema/sales.sql` (`app/modules/sales/models.py`). The links to lead
-  sources, imports, opportunities and cost sheets are left for those modules to add. Owners reads bookings, units and
-  towers only in `app/modules/owners/repository.py`. The "sales booking filter object" does not exist yet, so the
-  owner bookings list has its own `BookingFilters`; Sales should adopt or replace it.
-- Lead source in the extended columns is not returned until leads have sources.
-- "Manager" (changing the primary buyer after an agreement date, regenerating a signed contract) is
-  `owners.manage_templates`.
-- Exports are CSV only. XLSX would need a new dependency.
-- The virus scan is ClamAV (`CLAMAV_HOST`), run by `python -m app.cli scan-documents`; purge by `purge-documents`.
-  Download goes through the API only (no signed links yet).
-- Erasure (anonymising a customer) waits for the retention period from the legal adviser and is not built.
+- Sales and Leads are not built yet, so the migrations also create the parts of `leads`, `lead_sources` and
+  `bookings` that Owners reads, copied from `schema/leads.sql` and `schema/sales.sql`
+  (`app/modules/sales/models.py`). The links to sub-sources, imports, opportunities and cost sheets are left for
+  those modules to add. Owners reads bookings, units and towers only in `app/modules/owners/repository.py`. The
+  "sales booking filter object" does not exist yet, so the owner bookings list has its own `BookingFilters`; Sales
+  should adopt it (or replace it and point Owners at the new one).
+- "Manager" (changing the primary buyer after an agreement date, regenerating a signed contract, erasing a customer)
+  is `owners.manage_templates`.
+- Erasure: the `erase` customer action anonymises an archived customer once `OWNERS_ERASURE_RETENTION_DAYS` have
+  passed since it was archived (default 2920, eight years; **the legal adviser must confirm the number**). The row
+  stays for the cancelled bookings and the audit log; the personal fields are blanked and the documents deleted.
+- Exports are CSV or XLSX (`?format=`). The XLSX writer is in `export.py`; it writes to a temporary file in batches,
+  then streams it, so memory does not grow with the row count.
+- Documents: the shared file service (storage, upload checks, ClamAV scanner) is `app/core/files.py`. Oversized
+  uploads are refused by `UploadLimitMiddleware` before the body is read (413; 411 without a Content-Length).
+  Signed links: `POST /documents/{id}/link` gives `/api/v1/document-links/{token}`, valid for
+  `DOCUMENT_LINK_TTL_SECONDS` (default 300). The virus scan is ClamAV (`CLAMAV_HOST`), run by
+  `python -m app.cli scan-documents`; deleted files are purged by `purge-documents`.
+- Every list pages by keyset, including the owner bookings list under every sort (the cursor carries the sort).
+- Audit entries name the actor and the target id, never a customer's name, PAN or contact details.
 
 Owners is the record of who bought: the customer, their KYC, who is on each booking, the extended booking
 details (agreement, registration, loan and so on), their documents, and the sale contract.

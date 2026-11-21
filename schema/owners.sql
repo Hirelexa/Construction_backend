@@ -7,8 +7,9 @@
 -- Depends on schema/auth.sql (organizations, users), schema/leads.sql (leads), schema/sales.sql (bookings) and the
 -- `projects` table with the tenant link described in schema/inventory.sql.
 --
--- Built by migration 0009, which also creates the parts of `leads` and `bookings` that Owners needs (Leads and
--- Sales are not built yet; see app/modules/sales/models.py). Permission keys owners:extended and owners:contract
+-- Built by migrations 0009 and 0010, which also create the parts of `leads`, `lead_sources` and `bookings` that
+-- Owners needs (Leads and Sales are not built yet; see app/modules/sales/models.py). Migration 0010 adds
+-- customers.anonymized_at (erasure) and lets an anonymised customer have neither phone nor email. Permission keys owners:extended and owners:contract
 -- were renamed to owners:view_extended and owners:contracts in the same migration.
 --
 -- Personal data: the PAN is stored encrypted by the application (never in plain text, never in logs), with a keyed
@@ -48,6 +49,7 @@ CREATE TABLE customers (
   kyc_note          varchar(300),
   source_lead_id    uuid,                                   -- the lead this customer first came from
   archived_at       timestamptz,
+  anonymized_at     timestamptz,                            -- erased: personal fields blanked
   version           integer      NOT NULL DEFAULT 1,
   created_by        uuid REFERENCES users (id) ON DELETE SET NULL,
   created_at        timestamptz  NOT NULL DEFAULT now(),
@@ -56,7 +58,7 @@ CREATE TABLE customers (
   CONSTRAINT ck_customers_kyc_review CHECK (
     (kyc_status IN ('verified', 'rejected')) = (kyc_reviewed_at IS NOT NULL)
   ),
-  CONSTRAINT ck_customers_has_contact CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL),
+  CONSTRAINT ck_customers_has_contact CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL OR anonymized_at IS NOT NULL),
   UNIQUE (id, organization_id),
   FOREIGN KEY (source_lead_id, organization_id) REFERENCES leads (id, organization_id)
 );

@@ -10,6 +10,7 @@ and nowhere else, so the dependency is in one file.
 
 import base64
 import binascii
+import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
@@ -48,7 +49,7 @@ from app.modules.owners.models import (
     Document,
 )
 from app.modules.projects.models import Project
-from app.modules.sales.models import Booking
+from app.modules.sales.models import Booking, Lead, LeadSource
 
 EMPTY_ARRAY: Any = literal_column("ARRAY[]::varchar[]")
 
@@ -224,25 +225,75 @@ def _parties_agg() -> Any:
     )
 
 
-def _sort_columns(sort: str, parties: Any) -> list[Any]:
-    desc = sort.startswith("-")
-    key = sort.lstrip("-")
+# sort key -> (row attribute holding the value, how a cursor value is read back)
+_SORT_VALUES: dict[str, tuple[str, Any]] = {
+    "booked_on": ("booked_on", date.fromisoformat),
+    "agreement_value": ("agreement_value", Decimal),
+    "unit": ("unit_number", str),
+    "buyer": ("buyer_name", str),
+    "agreement_date": ("agreement_date", date.fromisoformat),
+    "loan_status": ("loan_status", str),
+    "possession_date": ("possession_date", date.fromisoformat),
+    "registration_no": ("registration_no", str),
+}
+SORTS = frozenset(_SORT_VALUES)
+
+
+def _sort_column(key: str, parties: Any) -> Any:
     columns: dict[str, Any] = {
         "booked_on": Booking.booked_on,
         "agreement_value": Booking.agreement_value,
         "unit": Unit.number,
         "buyer": func.coalesce(parties.c.primary_name, Booking.buyer_name),
         "agreement_date": BookingDetails.agreement_date,
-        "loan_status": BookingDetails.loan_status,
+        "loan_status": func.coalesce(BookingDetails.loan_status, "not_applied"),
         "possession_date": BookingDetails.possession_date,
         "registration_no": BookingDetails.registration_no,
     }
-    column = columns[key]
-    ordered = column.desc().nulls_last() if desc else column.asc().nulls_last()
+    return columns[key]
+
+
+def _sort_columns(sort: str, parties: Any) -> list[Any]:
+    column = _sort_column(sort.lstrip("-"), parties)
+    ordered = column.desc().nulls_last() if sort.startswith("-") else column.asc().nulls_last()
     return [ordered, Booking.id.desc()]
 
 
-SORTS = frozenset({"booked_on", "agreement_value", "unit", "buyer", *EXTENDED_SORTS})
+def _after(sort: str, parties: Any, value: Any, last_id: uuid.UUID) -> Any:
+    """Rows after (value, id) in the order of ``_sort_columns`` (nulls last, then id descending).
+
+    This is keyset paging for every sort, so a page never shifts when rows are added.
+    """
+    column = _sort_column(sort.lstrip("-"), parties)
+    if value is None:
+        return and_(column.is_(None), Booking.id < last_id)
+    beyond = column < value if sort.startswith("-") else column > value
+    return or_(beyond, and_(column == value, Booking.id < last_id), column.is_(None))
+
+
+def encode_sort_cursor(sort: str, row: Any) -> str:
+    attribute, _ = _SORT_VALUES[sort.lstrip("-")]
+    value = getattr(row, attribute)
+    text_value = (
+        None if value is None else (value.isoformat() if isinstance(value, date) else str(value))
+    )
+    raw = json.dumps([sort, text_value, str(row.id)], separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def decode_sort_cursor(sort: str, cursor: str) -> tuple[Any, uuid.UUID]:
+    try:
+        if len(cursor) > 400:
+            raise ValueError
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        cursor_sort, text_value, ident = json.loads(raw)
+        if cursor_sort != sort:
+            raise ValueError  # a cursor from another sort order
+        _, parse = _SORT_VALUES[sort.lstrip("-")]
+        value = None if text_value is None else parse(text_value)
+        return value, uuid.UUID(ident)
+    except (ValueError, TypeError, KeyError, ArithmeticError, binascii.Error) as exc:
+        raise UnprocessableError("The page cursor is not valid.") from exc
 
 
 @dataclass(frozen=True)
@@ -567,7 +618,13 @@ class OwnersRepository:
                 ).label("relationship_manager"),
                 BookingDetails.possession_date,
                 func.coalesce(parking.c.slots, EMPTY_ARRAY).label("parking_slots"),
-            ).outerjoin(parking, parking.c.unit_id == Booking.unit_id)
+                cast(LeadSource.name, String).label("lead_source"),
+            )
+            stmt = (
+                stmt.outerjoin(parking, parking.c.unit_id == Booking.unit_id)
+                .outerjoin(Lead, Lead.id == Booking.lead_id)
+                .outerjoin(LeadSource, LeadSource.id == Lead.source_id)
+            )
         if f.status:
             stmt = stmt.where(Booking.status.in_(f.status))
         if f.tower_id:
@@ -613,32 +670,15 @@ class OwnersRepository:
         limit: int,
     ) -> BookingRows:
         stmt, parties = self._booking_select(org, project_id, f, extended=extended)
-        default_order = f.sort == "-booked_on"
-        offset = 0
-        if default_order:
-            if cursor:
-                booked, ident = decode_cursor(cursor, 2)
-                try:
-                    key = (date.fromisoformat(booked), uuid.UUID(ident))
-                except ValueError as exc:
-                    raise UnprocessableError("The page cursor is not valid.") from exc
-                stmt = stmt.where(tuple_(Booking.booked_on, Booking.id) < key)
-        elif cursor:
-            (raw,) = decode_cursor(cursor, 1)
-            if not raw.isdigit():
-                raise UnprocessableError("The page cursor is not valid.")
-            offset = min(int(raw), 100_000)
+        if cursor:
+            value, last_id = decode_sort_cursor(f.sort, cursor)
+            stmt = stmt.where(_after(f.sort, parties, value, last_id))
         stmt = stmt.order_by(*_sort_columns(f.sort, parties)).limit(limit + 1)
-        if offset:
-            stmt = stmt.offset(offset)
         rows = list((await self.session.execute(stmt)).all())
         next_cursor = None
         if len(rows) > limit:
             rows = rows[:limit]
-            if default_order:
-                next_cursor = encode_cursor(rows[-1].booked_on.isoformat(), str(rows[-1].id))
-            else:
-                next_cursor = encode_cursor(str(offset + limit))
+            next_cursor = encode_sort_cursor(f.sort, rows[-1])
         return BookingRows(rows, next_cursor)
 
     async def stream_booking_rows(
@@ -659,29 +699,28 @@ class OwnersRepository:
     async def booking_stats(
         self, org: uuid.UUID, project_id: uuid.UUID, f: BookingFilters, *, extended: bool
     ) -> dict[str, dict[str, int]]:
+        """Counts by status, by tower and (extended) by loan status, in one grouped query."""
         base, _ = self._booking_select(org, project_id, f, extended=False)
-        ids = base.with_only_columns(
-            Booking.id, Tower.name.label("tower"), Booking.status
-        ).subquery("b")
-        by_status = await self.session.execute(
-            select(ids.c.status, func.count()).group_by(ids.c.status)
-        )
-        by_tower = await self.session.execute(
-            select(ids.c.tower, func.count()).group_by(ids.c.tower)
-        )
-        out: dict[str, dict[str, int]] = {
-            "status": {k: int(v) for k, v in by_status.all()},
-            "tower": {k: int(v) for k, v in by_tower.all()},
-        }
+        groups: list[Any] = [Booking.status, Tower.name]
         if extended:
-            loan = func.coalesce(BookingDetails.loan_status, "not_applied")
-            by_loan = await self.session.execute(
-                select(loan, func.count())
-                .select_from(ids)
-                .outerjoin(BookingDetails, ids.c.id == BookingDetails.booking_id)
-                .group_by(loan)
+            # a literal, not a bound value: GROUP BY must see the very same expression
+            groups.append(
+                func.coalesce(BookingDetails.loan_status, literal_column("'not_applied'"))
             )
-            out["loan"] = {k: int(v) for k, v in by_loan.all()}
+        stmt = base.with_only_columns(
+            *groups,
+            *[func.grouping(g) for g in groups],
+            func.count(),
+        ).group_by(func.grouping_sets(*groups))
+        out: dict[str, dict[str, int]] = {"status": {}, "tower": {}}
+        if extended:
+            out["loan"] = {}
+        names = ["status", "tower", "loan"][: len(groups)]
+        for row in (await self.session.execute(stmt)).all():
+            values, flags, count = row[: len(groups)], row[len(groups) : -1], row[-1]
+            for name, value, flag in zip(names, values, flags, strict=True):
+                if flag == 0:  # this row is the grouping by that column
+                    out[name][str(value)] = int(count)
         return out
 
     # --- buyers -----------------------------------------------------------------------------
@@ -802,6 +841,53 @@ class OwnersRepository:
             stmt = stmt.where(Document.replaced_by.is_(None))
         stmt = stmt.order_by(Document.created_at.desc(), Document.id.desc()).limit(limit)
         return list((await self.session.execute(stmt)).scalars())
+
+    async def page_documents(
+        self,
+        org: uuid.UUID,
+        *,
+        customer_id: uuid.UUID | None,
+        booking_id: uuid.UUID | None,
+        history: bool,
+        cursor: str | None,
+        limit: int,
+    ) -> tuple[list[Document], str | None]:
+        stmt = select(Document).where(
+            Document.organization_id == org, Document.deleted_at.is_(None)
+        )
+        if customer_id is not None:
+            stmt = stmt.where(Document.customer_id == customer_id)
+        if booking_id is not None:
+            stmt = stmt.where(Document.booking_id == booking_id)
+        if not history:
+            stmt = stmt.where(Document.replaced_by.is_(None))
+        if cursor:
+            created, ident = decode_cursor(cursor, 2)
+            try:
+                key = (datetime.fromisoformat(created), uuid.UUID(ident))
+            except ValueError as exc:
+                raise UnprocessableError("The page cursor is not valid.") from exc
+            stmt = stmt.where(tuple_(Document.created_at, Document.id) < key)
+        stmt = stmt.order_by(Document.created_at.desc(), Document.id.desc()).limit(limit + 1)
+        docs = list((await self.session.execute(stmt)).scalars())
+        next_cursor = None
+        if len(docs) > limit:
+            docs = docs[:limit]
+            next_cursor = encode_cursor(docs[-1].created_at.isoformat(), str(docs[-1].id))
+        return docs, next_cursor
+
+    async def delete_customer_documents(
+        self, org: uuid.UUID, customer_id: uuid.UUID, when: datetime
+    ) -> None:
+        await self.session.execute(
+            update(Document)
+            .where(
+                Document.organization_id == org,
+                Document.customer_id == customer_id,
+                Document.deleted_at.is_(None),
+            )
+            .values(deleted_at=when)
+        )
 
     async def is_signed_copy(self, org: uuid.UUID, document_id: uuid.UUID) -> bool:
         found = await self.session.scalar(

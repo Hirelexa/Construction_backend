@@ -1,6 +1,6 @@
 """Owners errors. They all travel in the shared error envelope (``app/core/errors.py``)."""
 
-from app.core.errors import AppError, ConflictError, UnprocessableError
+from app.core.errors import ConflictError, UnprocessableError
 
 
 class DuplicatePanError(ConflictError):
@@ -26,15 +26,3 @@ class DocumentNotReadyError(ConflictError):
 class IdempotencyMismatchError(UnprocessableError):
     code = "idempotency_key_reused"
     message = "This Idempotency-Key was already used with a different request."
-
-
-class PayloadTooLargeError(AppError):
-    status_code = 413
-    code = "payload_too_large"
-    message = "The file is larger than 10 MB."
-
-
-class UnsupportedMediaTypeError(AppError):
-    status_code = 415
-    code = "unsupported_media_type"
-    message = "Only PDF, PNG and JPEG files are accepted."
