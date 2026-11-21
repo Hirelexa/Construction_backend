@@ -1,7 +1,7 @@
 """create sales: opportunities, site visits, cost sheets, bookings, charge lines, events, numbering
 
-Revision ID: 0012
-Revises: 0011
+Revision ID: 0014
+Revises: 0013
 Create Date: 2026-11-23 09:00:00
 
 Design reference: schema/sales.sql and docs/SALES_REQUIREMENTS.md. Every parent link is a composite
@@ -18,8 +18,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0012"
-down_revision: str | None = "0011"
+revision: str = "0014"
+down_revision: str | None = "0013"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -30,7 +30,6 @@ TENANT_TABLES = (
     "opportunity_stage_history",
     "site_visits",
     "cost_sheets",
-    "bookings",
     "charge_lines",
     "booking_events",
 )
@@ -48,18 +47,10 @@ def upgrade() -> None:
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
         "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
-        "'Leads', 'Sales'))"
+        "'Owners', 'Leads', 'Sales'))"
     )
 
     # --- Changes to existing tables ---------------------------------------------------------
-    op.execute(
-        "ALTER TABLE leads ADD CONSTRAINT uq_leads_id_project "
-        "UNIQUE (id, project_id, organization_id)"
-    )
-    op.execute(
-        "ALTER TABLE units ADD CONSTRAINT uq_units_id_project "
-        "UNIQUE (id, project_id, organization_id)"
-    )
     op.execute(
         "ALTER TABLE unit_holds ADD CONSTRAINT fk_unit_holds_lead_id_leads "
         "FOREIGN KEY (lead_id, organization_id) REFERENCES leads (id, organization_id)"
@@ -300,90 +291,17 @@ def upgrade() -> None:
     op.execute("CREATE INDEX ix_cost_sheets_lead ON cost_sheets (lead_id, created_at DESC)")
     op.execute("CREATE INDEX ix_cost_sheets_unit ON cost_sheets (unit_id)")
 
-    # --- Bookings ----------------------------------------------------------------------------
-    op.execute(f"""
-        CREATE TABLE bookings (
-          id uuid NOT NULL DEFAULT gen_random_uuid(),
-          organization_id uuid NOT NULL,
-          project_id uuid NOT NULL,
-          booking_number bigint NOT NULL,
-          unit_id uuid NOT NULL,
-          lead_id uuid NOT NULL,
-          opportunity_id uuid,
-          cost_sheet_id uuid,
-          status varchar(10) NOT NULL DEFAULT 'booked',
-          booked_on date NOT NULL,
-          sales_executive_id uuid,
-          buyer_name varchar(200) NOT NULL,
-          buyer_phone_e164 varchar(20),
-          buyer_email citext,
-          base_price numeric(14,2) NOT NULL,
-          floor_rise_amount numeric(14,2) NOT NULL DEFAULT 0,
-          view_charge_amount numeric(14,2) NOT NULL DEFAULT 0,
-          parking_amount numeric(14,2) NOT NULL DEFAULT 0,
-          other_charges_amount numeric(14,2) NOT NULL DEFAULT 0,
-          discount_amount numeric(14,2) NOT NULL DEFAULT 0,
-          agreement_value numeric(14,2) GENERATED ALWAYS AS ({TOTAL}) STORED,
-          token_amount numeric(14,2) NOT NULL DEFAULT 0,
-          registered_on date,
-          cancelled_at timestamptz,
-          cancelled_by uuid,
-          cancel_reason varchar(300),
-          created_by uuid,
-          version integer NOT NULL DEFAULT 1,{TIMESTAMPS},
-          CONSTRAINT pk_bookings PRIMARY KEY (id),
-          CONSTRAINT ck_bookings_status CHECK (status IN ('booked', 'registered', 'cancelled')),
-          CONSTRAINT ck_bookings_base_price CHECK (base_price >= 0),
-          CONSTRAINT ck_bookings_floor_rise_amount CHECK (floor_rise_amount >= 0),
-          CONSTRAINT ck_bookings_view_charge_amount CHECK (view_charge_amount >= 0),
-          CONSTRAINT ck_bookings_parking_amount CHECK (parking_amount >= 0),
-          CONSTRAINT ck_bookings_other_charges_amount CHECK (other_charges_amount >= 0),
-          CONSTRAINT ck_bookings_discount_amount CHECK (discount_amount >= 0),
-          CONSTRAINT ck_bookings_token_amount CHECK (token_amount >= 0),
-          CONSTRAINT ck_bookings_agreement_positive CHECK (agreement_value > 0),
-          CONSTRAINT ck_bookings_token_within_value CHECK (token_amount <= agreement_value),
-          CONSTRAINT ck_bookings_registered CHECK ((status = 'registered') = (registered_on IS NOT NULL)),
-          CONSTRAINT ck_bookings_cancelled CHECK (
-            (status = 'cancelled') = (cancelled_at IS NOT NULL)
-            AND (status <> 'cancelled' OR cancel_reason IS NOT NULL)
-          ),
-          CONSTRAINT uq_bookings_project_id_number UNIQUE (project_id, booking_number),
-          CONSTRAINT uq_bookings_id_organization_id UNIQUE (id, organization_id),
-          CONSTRAINT uq_bookings_id_project UNIQUE (id, project_id, organization_id),
-          CONSTRAINT fk_bookings_organization_id_organizations
-            FOREIGN KEY (organization_id) REFERENCES organizations (id) ON DELETE CASCADE,
-          CONSTRAINT fk_bookings_sales_executive_id_users
-            FOREIGN KEY (sales_executive_id) REFERENCES users (id) ON DELETE SET NULL,
-          CONSTRAINT fk_bookings_cancelled_by_users
-            FOREIGN KEY (cancelled_by) REFERENCES users (id) ON DELETE SET NULL,
-          CONSTRAINT fk_bookings_created_by_users
-            FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL,
-          CONSTRAINT fk_bookings_project_id_projects
-            FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id),
-          CONSTRAINT fk_bookings_unit_id_units
-            FOREIGN KEY (unit_id, project_id, organization_id)
-            REFERENCES units (id, project_id, organization_id),
-          CONSTRAINT fk_bookings_lead_id_leads
-            FOREIGN KEY (lead_id, project_id, organization_id)
-            REFERENCES leads (id, project_id, organization_id),
-          CONSTRAINT fk_bookings_opportunity_id_opportunities
-            FOREIGN KEY (opportunity_id, organization_id)
-            REFERENCES opportunities (id, organization_id),
-          CONSTRAINT fk_bookings_cost_sheet_id_cost_sheets
-            FOREIGN KEY (cost_sheet_id, organization_id) REFERENCES cost_sheets (id, organization_id)
-        )""")
-    # One live booking per unit, enforced by the database: two people booking one flat at once, one wins.
+    # --- Bookings -----------------------------------------------------------------------------
+    # Owners (migration 0011) created the bookings table with every column and constraint of the
+    # design except the links to the opportunity and the cost sheet, which exist only now.
     op.execute(
-        "CREATE UNIQUE INDEX uq_bookings_one_live_per_unit ON bookings (unit_id) "
-        "WHERE status <> 'cancelled'"
+        "ALTER TABLE bookings ADD CONSTRAINT fk_bookings_opportunity_id_opportunities "
+        "FOREIGN KEY (opportunity_id, organization_id) REFERENCES opportunities (id, organization_id)"
     )
-    op.execute("CREATE INDEX ix_bookings_project_status ON bookings (project_id, status)")
-    op.execute("CREATE INDEX ix_bookings_keyset ON bookings (project_id, booked_on DESC, id DESC)")
     op.execute(
-        "CREATE INDEX ix_bookings_executive ON bookings (sales_executive_id, booked_on DESC) "
-        "WHERE status <> 'cancelled'"
+        "ALTER TABLE bookings ADD CONSTRAINT fk_bookings_cost_sheet_id_cost_sheets "
+        "FOREIGN KEY (cost_sheet_id, organization_id) REFERENCES cost_sheets (id, organization_id)"
     )
-    op.execute("CREATE INDEX ix_bookings_lead ON bookings (lead_id)")
 
     op.execute("""
         CREATE TABLE charge_lines (
@@ -544,7 +462,8 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION sales_append_only()")
     op.execute("DROP TABLE charge_lines")
     op.execute("DROP FUNCTION check_charge_lines_total() CASCADE")
-    op.execute("DROP TABLE bookings")
+    op.execute("ALTER TABLE bookings DROP CONSTRAINT fk_bookings_cost_sheet_id_cost_sheets")
+    op.execute("ALTER TABLE bookings DROP CONSTRAINT fk_bookings_opportunity_id_opportunities")
     op.execute("DROP TABLE cost_sheets")
     op.execute("DROP TRIGGER site_visits_sync_count ON site_visits")
     op.execute("DROP TABLE site_visits")
@@ -554,11 +473,9 @@ def downgrade() -> None:
     op.execute("DROP TABLE opportunity_stages")
     op.execute("DROP TABLE sales_counters")
     op.execute("ALTER TABLE unit_holds DROP CONSTRAINT fk_unit_holds_lead_id_leads")
-    op.execute("ALTER TABLE units DROP CONSTRAINT uq_units_id_project")
-    op.execute("ALTER TABLE leads DROP CONSTRAINT uq_leads_id_project")
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
         "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
-        "'Leads'))"
+        "'Owners', 'Leads'))"
     )

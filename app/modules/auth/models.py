@@ -32,6 +32,7 @@ AUDIT_CATEGORIES = (
     "Inventory",
     "Marketing",
     "Partners",
+    "Owners",
     "Leads",
     "Sales",
 )
@@ -106,7 +107,7 @@ class AuditLog(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         CheckConstraint(
             "category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
-            "'Leads', 'Sales')",
+            "'Owners', 'Leads', 'Sales')",
             name="category",
         ),
         Index("ix_audit_log_org_created", "organization_id", text("created_at DESC")),

@@ -27,6 +27,11 @@ Operator commands (they need the same database access as `seed-dev`):
 uv run python -m app.cli register-organization --name "Acme Builders" --admin-name "Asha Rao" --admin-email asha@acme.example
 # Delete spent tokens and old rate limit counters. Run it daily from a scheduler (cron, Task Scheduler, ...).
 uv run python -m app.cli purge-expired
+# Owner documents: virus scan new uploads with ClamAV (CLAMAV_HOST); a file cannot be downloaded until it is clean.
+# Run it every minute. Locally without ClamAV, `scan-documents --trust` marks files clean (local/test only).
+uv run python -m app.cli scan-documents
+# Remove files of owner documents deleted more than 30 days ago. Run it daily.
+uv run python -m app.cli purge-documents
 ```
 
 New customers ask for access on the public form (`/request-access` in the frontend). The platform team reviews
@@ -77,7 +82,7 @@ Tests use a real Postgres (`TEST_DATABASE_URL`, name must end in `_test`; create
 built by the Alembic migrations, and `test_migrations.py` fails if a model changed without a migration or a
 migration cannot be reversed. Each test runs in a rolled-back transaction.
 
-Install the git hooks once with `uv run pre-commit install`: ruff, mypy and the full pytest suite run on every commit, so a commit is refused if a test fails. Postgres must be running (see above).
+Install the git hooks once with `uv run pre-commit install`: ruff and mypy run on every commit. The full pytest suite (about 15 minutes) runs in CI with coverage (90% minimum); run it yourself with `uv run pytest` or `uv run pre-commit run --hook-stage manual pytest`. Postgres must be running (see above).
 
 ## Layout
 

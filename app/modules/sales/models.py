@@ -334,7 +334,9 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "AND (status <> 'cancelled' OR cancel_reason IS NOT NULL)",
             name="cancelled",
         ),
-        UniqueConstraint("project_id", "booking_number", name="uq_bookings_project_id_number"),
+        UniqueConstraint(
+            "project_id", "booking_number", name="uq_bookings_project_id_booking_number"
+        ),
         UniqueConstraint("id", "organization_id", name="uq_bookings_id_organization_id"),
         UniqueConstraint("id", "project_id", "organization_id", name="uq_bookings_id_project"),
         Index(

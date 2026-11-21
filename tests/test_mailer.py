@@ -162,6 +162,8 @@ def test_the_console_backend_is_refused_in_production() -> None:
         app_base_url="https://app.example.test",
         argon2_time_cost=3,  # explicit: the test environment sets cheap values for speed
         argon2_memory_kib=65536,
+        owners_pan_keys="1:" + "ab" * 32,
+        owners_pan_hash_key="y" * 40,
         field_encryption_keys="2:" + "A" * 43 + "=",
         field_fingerprint_key="f" * 48,
     )
