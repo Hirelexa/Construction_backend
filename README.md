@@ -72,7 +72,7 @@ Tests use a real Postgres (`TEST_DATABASE_URL`, name must end in `_test`; create
 built by the Alembic migrations, and `test_migrations.py` fails if a model changed without a migration or a
 migration cannot be reversed. Each test runs in a rolled-back transaction.
 
-Install the git hooks once with `uv run pre-commit install`: ruff, mypy and the full pytest suite run on every commit, so a commit is refused if a test fails. Postgres must be running (see above).
+Install the git hooks once with `uv run pre-commit install`: ruff and mypy run on every commit. The full pytest suite (about 15 minutes) runs in CI with coverage (90% minimum); run it yourself with `uv run pytest` or `uv run pre-commit run --hook-stage manual pytest`. Postgres must be running (see above).
 
 ## Layout
 
