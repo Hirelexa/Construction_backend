@@ -1,7 +1,7 @@
-"""create leads: sources, leads, duplicates, activities, intake keys, imports, round robin
+"""complete leads: sub-sources, duplicates, activities, imports, round robin, intake log
 
-Revision ID: 0009
-Revises: 0008
+Revision ID: 0011
+Revises: 0010
 Create Date: 2026-11-22 09:00:00
 
 Design reference: schema/leads.sql and docs/LEADS_REQUIREMENTS.md. Every table carries
@@ -15,20 +15,17 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0009"
-down_revision: str | None = "0008"
+revision: str = "0011"
+down_revision: str | None = "0010"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 TENANT_TABLES = (
-    "lead_sources",
     "lead_sub_sources",
     "lead_assignment_rules",
     "lead_assignment_members",
-    "intake_keys",
     "lead_counters",
     "lead_imports",
-    "leads",
     "lead_favourites",
     "lead_duplicates",
     "lead_intake_events",
@@ -62,26 +59,9 @@ def upgrade() -> None:
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Leads'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
+        "'Leads'))"
     )
-
-    op.execute("""
-        CREATE TABLE lead_sources (
-          id uuid NOT NULL DEFAULT gen_random_uuid(),
-          organization_id uuid NOT NULL,
-          name citext NOT NULL,
-          kind varchar(20) NOT NULL,
-          is_active boolean NOT NULL DEFAULT true,
-          sort_order smallint NOT NULL DEFAULT 0,
-          created_at timestamptz NOT NULL DEFAULT now(),
-          updated_at timestamptz NOT NULL DEFAULT now(),
-          CONSTRAINT pk_lead_sources PRIMARY KEY (id),
-          CONSTRAINT ck_lead_sources_kind CHECK (kind IN ('digital', 'offline', 'built_in')),
-          CONSTRAINT uq_lead_sources_organization_id_name UNIQUE (organization_id, name),
-          CONSTRAINT uq_lead_sources_id_organization_id UNIQUE (id, organization_id),
-          CONSTRAINT fk_lead_sources_organization_id_organizations
-            FOREIGN KEY (organization_id) REFERENCES organizations (id) ON DELETE CASCADE
-        )""")
 
     op.execute("""
         CREATE TABLE lead_sub_sources (
@@ -138,34 +118,11 @@ def upgrade() -> None:
             REFERENCES lead_assignment_rules (id, organization_id) ON DELETE CASCADE
         )""")
 
-    op.execute("""
-        CREATE TABLE intake_keys (
-          id uuid NOT NULL DEFAULT gen_random_uuid(),
-          organization_id uuid NOT NULL,
-          project_id uuid NOT NULL,
-          source_id uuid NOT NULL,
-          name varchar(80) NOT NULL,
-          key_prefix varchar(12) NOT NULL,
-          key_hash varchar(64) NOT NULL,
-          created_by uuid,
-          last_used_at timestamptz,
-          revoked_at timestamptz,
-          created_at timestamptz NOT NULL DEFAULT now(),
-          CONSTRAINT pk_intake_keys PRIMARY KEY (id),
-          CONSTRAINT uq_intake_keys_key_hash UNIQUE (key_hash),
-          CONSTRAINT uq_intake_keys_id_organization_id UNIQUE (id, organization_id),
-          CONSTRAINT fk_intake_keys_organization_id_organizations
-            FOREIGN KEY (organization_id) REFERENCES organizations (id) ON DELETE CASCADE,
-          CONSTRAINT fk_intake_keys_created_by_users
-            FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL,
-          CONSTRAINT fk_intake_keys_project_id_projects
-            FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id)
-            ON DELETE CASCADE,
-          CONSTRAINT fk_intake_keys_source_id_lead_sources
-            FOREIGN KEY (source_id, organization_id) REFERENCES lead_sources (id, organization_id)
-            ON DELETE CASCADE
-        )""")
-    op.execute("CREATE INDEX ix_intake_keys_project_source ON intake_keys (project_id, source_id)")
+    op.execute("ALTER TABLE intake_keys ADD COLUMN created_by uuid")
+    op.execute(
+        "ALTER TABLE intake_keys ADD CONSTRAINT fk_intake_keys_created_by_users "
+        "FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL"
+    )
 
     op.execute("""
         CREATE TABLE lead_counters (
@@ -221,87 +178,53 @@ def upgrade() -> None:
         "CREATE INDEX ix_lead_import_errors_import ON lead_import_errors (import_id, row_number)"
     )
 
-    op.execute(f"""
-        CREATE TABLE leads (
-          id uuid NOT NULL DEFAULT gen_random_uuid(),
-          organization_id uuid NOT NULL,
-          project_id uuid NOT NULL,
-          lead_number bigint NOT NULL,
-          first_name varchar(100) NOT NULL DEFAULT '',
-          last_name varchar(100) NOT NULL DEFAULT '',
-          email citext,
-          country_code varchar(6),
-          phone_e164 varchar(20),
-          secondary_phones text[] NOT NULL DEFAULT '{{}}',
-          source_id uuid,
-          sub_source_id uuid,
-          campaign varchar(200),
-          source_updated_at timestamptz NOT NULL DEFAULT now(),
-          owner_id uuid,
-          assigned_at timestamptz,
-          created_by uuid,
-          created_via varchar(10) NOT NULL,
-          import_id uuid,
-          status varchar(30) NOT NULL DEFAULT 'Not Contacted',
-          lost_reason varchar(200),
-          qualification_status varchar(30) NOT NULL DEFAULT 'Qualification Pending',
-          rating varchar(10),
-          labels text[] NOT NULL DEFAULT '{{}}',
-          description text NOT NULL DEFAULT '',
-          referral_name varchar(150),
-          cp_accompanied_customer varchar(150),
-          ad_info jsonb NOT NULL DEFAULT '{{}}'::jsonb,
-          profile jsonb NOT NULL DEFAULT '{{}}'::jsonb,
-          age smallint,
-          annual_income varchar(40),
-          company varchar(150),
-          designation varchar(150),
-          activity_at timestamptz NOT NULL DEFAULT now(),
-          next_follow_up_at timestamptz,
-          site_visit_count integer NOT NULL DEFAULT 0,
-          re_engaged_count integer NOT NULL DEFAULT 0,
-          ivr_missed boolean NOT NULL DEFAULT false,
-          email_replied boolean NOT NULL DEFAULT false,
-          merged_into_id uuid,
-          archived_at timestamptz,
-          anonymized_at timestamptz,
-          version integer NOT NULL DEFAULT 1,
-          created_at timestamptz NOT NULL DEFAULT now(),
-          updated_at timestamptz NOT NULL DEFAULT now(),
-          CONSTRAINT pk_leads PRIMARY KEY (id),
-          CONSTRAINT ck_leads_has_contact
+    # The Marketing work created a subset of leads (migration 0009). The rest of the design is added here.
+    op.execute(
+        """
+        ALTER TABLE leads
+          ADD COLUMN email citext,
+          ADD COLUMN country_code varchar(6),
+          ADD COLUMN secondary_phones text[] NOT NULL DEFAULT '{}',
+          ADD COLUMN sub_source_id uuid,
+          ADD COLUMN source_updated_at timestamptz NOT NULL DEFAULT now(),
+          ADD COLUMN owner_id uuid,
+          ADD COLUMN assigned_at timestamptz,
+          ADD COLUMN created_by uuid,
+          ADD COLUMN import_id uuid,
+          ADD COLUMN lost_reason varchar(200),
+          ADD COLUMN labels text[] NOT NULL DEFAULT '{}',
+          ADD COLUMN description text NOT NULL DEFAULT '',
+          ADD COLUMN referral_name varchar(150),
+          ADD COLUMN cp_accompanied_customer varchar(150),
+          ADD COLUMN ad_info jsonb NOT NULL DEFAULT '{}'::jsonb,
+          ADD COLUMN profile jsonb NOT NULL DEFAULT '{}'::jsonb,
+          ADD COLUMN age smallint,
+          ADD COLUMN annual_income varchar(40),
+          ADD COLUMN company varchar(150),
+          ADD COLUMN designation varchar(150),
+          ADD COLUMN activity_at timestamptz NOT NULL DEFAULT now(),
+          ADD COLUMN next_follow_up_at timestamptz,
+          ADD COLUMN re_engaged_count integer NOT NULL DEFAULT 0,
+          ADD COLUMN ivr_missed boolean NOT NULL DEFAULT false,
+          ADD COLUMN email_replied boolean NOT NULL DEFAULT false,
+          ADD CONSTRAINT ck_leads_has_contact
             CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL OR anonymized_at IS NOT NULL),
-          CONSTRAINT ck_leads_lost_reason CHECK (status <> 'Lost' OR lost_reason IS NOT NULL),
-          CONSTRAINT ck_leads_status CHECK (status IN ({STATUSES})),
-          CONSTRAINT ck_leads_qualification
-            CHECK (qualification_status IN ('Qualification Pending', 'Qualified', 'Unqualified')),
-          CONSTRAINT ck_leads_rating CHECK (rating IN ('Cold', 'Warm', 'Hot', 'Hold', 'Booked')),
-          CONSTRAINT ck_leads_created_via CHECK (created_via IN ('manual', 'import', 'intake')),
-          CONSTRAINT ck_leads_ad_info_size CHECK (octet_length(ad_info::text) <= 8192),
-          CONSTRAINT ck_leads_profile_size CHECK (octet_length(profile::text) <= 8192),
-          CONSTRAINT ck_leads_age CHECK (age BETWEEN 0 AND 130),
-          CONSTRAINT ck_leads_site_visit_count CHECK (site_visit_count >= 0),
-          CONSTRAINT ck_leads_re_engaged_count CHECK (re_engaged_count >= 0),
-          CONSTRAINT uq_leads_organization_id_lead_number UNIQUE (organization_id, lead_number),
-          CONSTRAINT uq_leads_id_organization_id UNIQUE (id, organization_id),
-          CONSTRAINT fk_leads_organization_id_organizations
-            FOREIGN KEY (organization_id) REFERENCES organizations (id) ON DELETE CASCADE,
-          CONSTRAINT fk_leads_owner_id_users
+          ADD CONSTRAINT ck_leads_lost_reason CHECK (status <> 'Lost' OR lost_reason IS NOT NULL),
+          ADD CONSTRAINT ck_leads_ad_info_size CHECK (octet_length(ad_info::text) <= 8192),
+          ADD CONSTRAINT ck_leads_profile_size CHECK (octet_length(profile::text) <= 8192),
+          ADD CONSTRAINT ck_leads_age CHECK (age BETWEEN 0 AND 130),
+          ADD CONSTRAINT ck_leads_re_engaged_count CHECK (re_engaged_count >= 0),
+          ADD CONSTRAINT fk_leads_owner_id_users
             FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE SET NULL,
-          CONSTRAINT fk_leads_created_by_users
+          ADD CONSTRAINT fk_leads_created_by_users
             FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL,
-          CONSTRAINT fk_leads_project_id_projects
-            FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id),
-          CONSTRAINT fk_leads_source_id_lead_sources
-            FOREIGN KEY (source_id, organization_id) REFERENCES lead_sources (id, organization_id),
-          CONSTRAINT fk_leads_sub_source_id_lead_sub_sources
+          ADD CONSTRAINT fk_leads_sub_source_id_lead_sub_sources
             FOREIGN KEY (sub_source_id, organization_id)
             REFERENCES lead_sub_sources (id, organization_id),
-          CONSTRAINT fk_leads_import_id_lead_imports
-            FOREIGN KEY (import_id, organization_id) REFERENCES lead_imports (id, organization_id),
-          CONSTRAINT fk_leads_merged_into_id_leads
-            FOREIGN KEY (merged_into_id, organization_id) REFERENCES leads (id, organization_id)
-        )""")
+          ADD CONSTRAINT fk_leads_import_id_lead_imports
+            FOREIGN KEY (import_id, organization_id) REFERENCES lead_imports (id, organization_id)
+        """
+    )
     # One lead per phone per project, enforced by the database.
     op.execute(
         "CREATE UNIQUE INDEX uq_leads_phone ON leads (project_id, phone_e164) "
@@ -317,7 +240,6 @@ def upgrade() -> None:
     op.execute("CREATE INDEX ix_leads_secondary_phones ON leads USING gin (secondary_phones)")
     op.execute("CREATE INDEX ix_leads_keyset ON leads (project_id, created_at DESC, id DESC)")
     op.execute("CREATE INDEX ix_leads_owner_status ON leads (project_id, owner_id, status)")
-    op.execute("CREATE INDEX ix_leads_source_created ON leads (project_id, source_id, created_at)")
     op.execute(
         "CREATE INDEX ix_leads_follow_up ON leads (owner_id, next_follow_up_at) "
         "WHERE next_follow_up_at IS NOT NULL AND archived_at IS NULL"
@@ -497,23 +419,34 @@ def downgrade() -> None:
     op.execute("DROP TRIGGER lead_activities_no_update_delete ON lead_activities")
     op.execute("DROP TABLE lead_activities")
     op.execute("DROP FUNCTION lead_activities_immutable()")
+    for index in ("uq_leads_phone", "ix_leads_phone_org", "ix_leads_keyset", "ix_leads_name_trgm"):
+        op.execute(f"DROP INDEX {index}")
+    # Dropping a column drops the constraints and indexes that use it.
+    op.execute(
+        "ALTER TABLE leads DROP COLUMN email, DROP COLUMN country_code, DROP COLUMN secondary_phones, "
+        "DROP COLUMN sub_source_id, DROP COLUMN source_updated_at, DROP COLUMN owner_id, "
+        "DROP COLUMN assigned_at, DROP COLUMN created_by, DROP COLUMN import_id, "
+        "DROP COLUMN lost_reason, DROP COLUMN labels, DROP COLUMN description, "
+        "DROP COLUMN referral_name, DROP COLUMN cp_accompanied_customer, DROP COLUMN ad_info, "
+        "DROP COLUMN profile, DROP COLUMN age, DROP COLUMN annual_income, DROP COLUMN company, "
+        "DROP COLUMN designation, DROP COLUMN activity_at, DROP COLUMN next_follow_up_at, "
+        "DROP COLUMN re_engaged_count, DROP COLUMN ivr_missed, DROP COLUMN email_replied"
+    )
+    op.execute("ALTER TABLE intake_keys DROP COLUMN created_by")
     for table in (
         "lead_intake_events",
         "lead_duplicates",
         "lead_favourites",
-        "leads",
         "lead_import_errors",
         "lead_imports",
         "lead_counters",
-        "intake_keys",
         "lead_assignment_members",
         "lead_assignment_rules",
         "lead_sub_sources",
-        "lead_sources",
     ):
         op.execute(f"DROP TABLE {table}")
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners'))"
     )

@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.core.config import DEV_JWT_SECRET, Settings
+from app.core.config import DEV_FIELD_KEY, DEV_FINGERPRINT_KEY, DEV_JWT_SECRET, Settings
 
 URL = "postgresql+asyncpg://u:p@localhost/db"
 
@@ -18,6 +18,8 @@ SAFE_PRODUCTION: dict[str, object] = {
     # Explicit, because the test environment sets cheap argon2 values for speed.
     "argon2_time_cost": 3,
     "argon2_memory_kib": 65536,
+    "field_encryption_keys": "2:" + "A" * 43 + "=",  # 32 bytes of base64
+    "field_fingerprint_key": "f" * 48,
 }
 
 
@@ -70,6 +72,9 @@ def test_a_complete_production_configuration_is_accepted() -> None:
         ({"app_base_url": "http://app.example.test"}, "APP_BASE_URL"),
         ({"argon2_time_cost": 1}, "ARGON2"),
         ({"argon2_memory_kib": 1024}, "ARGON2"),
+        ({"field_encryption_keys": DEV_FIELD_KEY}, "FIELD_ENCRYPTION_KEYS"),
+        ({"field_fingerprint_key": DEV_FINGERPRINT_KEY}, "FIELD_FINGERPRINT_KEY"),
+        ({"field_fingerprint_key": "too-short"}, "FIELD_FINGERPRINT_KEY"),
     ],
 )
 def test_staging_and_production_refuse_unsafe_configuration(
@@ -155,3 +160,16 @@ def test_both_production_hosting_layouts_are_accepted(hosting: dict[str, object]
 def test_an_unknown_samesite_value_is_rejected() -> None:
     with pytest.raises(ValidationError):
         make(database_url=URL, auth_cookie_samesite="sometimes")
+
+
+def test_field_encryption_keys_rotate_and_must_be_well_formed() -> None:
+    old, new = "1:" + "A" * 43 + "=", "2:" + "B" * 43 + "="
+    assert (
+        len(make(database_url=URL, field_encryption_keys=f"{new},{old}").field_encryption_keys) == 2
+    )
+    with pytest.raises(ValidationError, match="unique"):
+        make(database_url=URL, field_encryption_keys=f"{old},{old}")
+    with pytest.raises(ValidationError, match="key"):
+        make(database_url=URL, field_encryption_keys="1:short")
+    with pytest.raises(ValidationError, match="at least one"):
+        make(database_url=URL, field_encryption_keys="")

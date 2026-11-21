@@ -7,6 +7,8 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.core.security.encryption import parse_key_entry
+
 Environment = Literal["local", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 CookieSameSite = Literal["lax", "strict", "none"]
@@ -14,6 +16,9 @@ CookieSameSite = Literal["lax", "strict", "none"]
 # Only for local development and tests. Staging and production refuse to start with it.
 DEV_JWT_SECRET = "dev-only-jwt-secret-change-me-before-deploying"  # noqa: S105
 MIN_JWT_SECRET_LENGTH = 32
+# Field encryption (PAN, bank account numbers). Development values only; hardened refuses them.
+DEV_FIELD_KEY = "1:ZGV2LW9ubHktZmllbGQta2V5LWNoYW5nZS1tZSEhISE="
+DEV_FINGERPRINT_KEY = "dev-only-fingerprint-key-change-me-before-deploying"
 
 _SUPPORT_KEY_ENTRY = re.compile(r"^[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}$")
 _PREVIOUS_KEY_ENTRY = re.compile(r"^[A-Za-z0-9_-]{1,32}:.{32,}$")
@@ -79,6 +84,23 @@ class Settings(BaseSettings):
     default_phone_region: str = Field(default="IN", min_length=2, max_length=2)
     intake_payload_retention_days: int = Field(default=90, ge=1, le=3650)
     intake_rate_per_minute: int = Field(default=120, ge=1, le=100000)
+    # --- Field encryption for personal and bank data (app/core/security/encryption.py). Entries
+    # are "<key id>:<base64 of 32 random bytes>"; the first encrypts, the others only decrypt.
+    field_encryption_keys: Annotated[list[SecretStr], NoDecode] = [SecretStr(DEV_FIELD_KEY)]
+    # Keyed hash used to find duplicate PANs without storing them in the clear. Never rotate it
+    # casually: existing fingerprints would stop matching.
+    field_fingerprint_key: SecretStr = SecretStr(DEV_FINGERPRINT_KEY)
+
+    # --- Partners (docs/PARTNERS_REQUIREMENTS.md). Organization settings do not exist yet, so these
+    # apply to every organization until they do.
+    partner_code_prefix: str = Field(default="BON", pattern=r"^[A-Z]{1,8}$")
+    partner_require_rera: bool = True
+    # --- Marketing spend: the small-sample flag, how far back a spend date may be, and where
+    # invoice and receipt files go (local disk in development; production swaps the FileStorage
+    # for a bucket).
+    marketing_low_volume_leads: int = Field(default=5, ge=1, le=1000)
+    marketing_max_spend_age_days: int = Field(default=730, ge=30, le=3650)
+    marketing_storage_dir: str = "var/marketing-files"
 
     # --- Where "new access request" notices go (the platform team's inbox). Empty means no notice.
     support_notify_email: str = ""
@@ -101,7 +123,13 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must start with 'postgresql+asyncpg://'")
         return value
 
-    @field_validator("cors_origins", "jwt_previous_keys", "support_key_hashes", mode="before")
+    @field_validator(
+        "cors_origins",
+        "jwt_previous_keys",
+        "support_key_hashes",
+        "field_encryption_keys",
+        mode="before",
+    )
     @classmethod
     def _split_lists(cls, value: object) -> object:
         return _split_csv(value)
@@ -122,6 +150,16 @@ class Settings(BaseSettings):
         for entry in value:
             if not _SUPPORT_KEY_ENTRY.match(entry.get_secret_value()):
                 raise ValueError("SUPPORT_KEY_HASHES entries must look like 'key-id:<sha256 hex>'")
+        return value
+
+    @field_validator("field_encryption_keys")
+    @classmethod
+    def _check_field_keys(cls, value: list[SecretStr]) -> list[SecretStr]:
+        if not value:
+            raise ValueError("FIELD_ENCRYPTION_KEYS needs at least one '<id>:<base64>' entry")
+        ids = [parse_key_entry(entry.get_secret_value())[0] for entry in value]
+        if len(set(ids)) != len(ids):
+            raise ValueError("FIELD_ENCRYPTION_KEYS ids must be unique")
         return value
 
     @model_validator(mode="after")
@@ -149,6 +187,13 @@ class Settings(BaseSettings):
             problems.append("AUTH_COOKIE_SECURE must be true")
         if not self.app_base_url.startswith("https://"):
             problems.append("APP_BASE_URL must be an https:// URL (it is put in emailed links)")
+        if any(k.get_secret_value() == DEV_FIELD_KEY for k in self.field_encryption_keys):
+            problems.append("FIELD_ENCRYPTION_KEYS must not contain the development key")
+        fingerprint = self.field_fingerprint_key.get_secret_value()
+        if fingerprint == DEV_FINGERPRINT_KEY or len(fingerprint) < MIN_JWT_SECRET_LENGTH:
+            problems.append(
+                f"FIELD_FINGERPRINT_KEY must be set to {MIN_JWT_SECRET_LENGTH}+ random characters"
+            )
         if self.argon2_time_cost < 2 or self.argon2_memory_kib < 19456:
             problems.append("ARGON2_TIME_COST >= 2 and ARGON2_MEMORY_KIB >= 19456 are required")
         if problems:

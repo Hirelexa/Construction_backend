@@ -9,6 +9,8 @@
   "request access" form collected: approving registers the organization and invites its first
   Administrator, exactly like ``register-organization``.
 - ``purge-expired`` removes spent tokens and old rate limit counters; run it daily.
+- ``purge-attachments`` deletes the files of spend attachments that were removed a while ago; run it
+  daily.
 - ``sweep-holds`` writes the release that expired unit holds have earned (the unit goes back to
   ``open`` with a history row); run it every few minutes. Reads never depend on it being on time.
 """
@@ -18,6 +20,7 @@ import asyncio
 import sys
 import uuid
 from collections.abc import Sequence
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +42,9 @@ from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
 from app.modules.inventory.service import sweep_expired_holds
 from app.modules.leads.intake import purge_intake_payloads
+from app.modules.leads.seed import ensure_default_sources
+from app.modules.marketing.service import purge_deleted_attachments
+from app.modules.marketing.storage import LocalFileStorage
 
 DEV_ORGANIZATION = "Demo Constructions"
 DEV_EMAIL = "admin@demo.test"
@@ -84,6 +90,7 @@ async def seed_dev_account(
         organization = await identity.create_organization(organization_name, CONTEXT)
 
     await bind_tenant(session, organization.id)
+    await ensure_default_sources(session, organization.id)  # the channels Marketing reports on
     existing = await identity.repo.get_user_by_email(organization.id, email.strip().lower())
     if existing is not None:
         return f"'{email}' already exists in '{organization.name}'. Nothing to do.", False
@@ -259,6 +266,18 @@ async def sweep_holds(settings: Settings) -> str:
         await engine.dispose()
 
 
+async def purge_attachments(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            removed = await purge_deleted_attachments(
+                session, LocalFileStorage(Path(settings.marketing_storage_dir))
+            )
+        return f"Deleted {removed} attachment file(s)."
+    finally:
+        await engine.dispose()
+
+
 async def purge_expired(settings: Settings) -> str:
     engine = create_engine(settings)
     try:
@@ -300,6 +319,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     reject.add_argument("--operator", default="support")
     commands.add_parser("purge-expired", help="delete spent tokens and old rate limit counters")
     commands.add_parser("sweep-holds", help="release unit holds that have expired")
+    commands.add_parser("purge-attachments", help="delete the files of removed spend attachments")
     args = parser.parse_args(argv)
 
     if args.command == "register-organization":
@@ -336,6 +356,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "sweep-holds":
         sys.stdout.write(asyncio.run(sweep_holds(get_settings())) + "\n")
+        return 0
+    if args.command == "purge-attachments":
+        sys.stdout.write(asyncio.run(purge_attachments(get_settings())) + "\n")
         return 0
     if args.command == "purge-expired":
         sys.stdout.write(asyncio.run(purge_expired(get_settings())) + "\n")

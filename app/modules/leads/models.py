@@ -15,6 +15,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -338,6 +339,12 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text("next_follow_up_at IS NOT NULL AND archived_at IS NULL"),
         ),
         Index("ix_leads_import", "import_id", postgresql_where=text("import_id IS NOT NULL")),
+        Index(
+            "ix_leads_project_campaign_key",
+            "project_id",
+            "campaign_key",
+            postgresql_where=text("campaign_key IS NOT NULL"),
+        ),
         # ix_leads_name_trgm (gin, gin_trgm_ops over first_name || ' ' || last_name) is created in
         # migration 0009 only: Alembic cannot compare an operator-class expression index.
     )
@@ -356,6 +363,11 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     sub_source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     campaign: Mapped[str | None] = mapped_column(String(200))
+    # Spend and leads are matched by campaign through one normalised key (marketing).
+    campaign_key: Mapped[str | None] = mapped_column(
+        String(200),
+        Computed(r"lower(regexp_replace(btrim(campaign), '\s+', ' ', 'g'))", persisted=True),
+    )
     source_updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
