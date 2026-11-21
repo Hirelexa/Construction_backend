@@ -1,7 +1,7 @@
 """complete leads: sub-sources, duplicates, activities, imports, round robin, intake log
 
-Revision ID: 0011
-Revises: 0010
+Revision ID: 0013
+Revises: 0012
 Create Date: 2026-11-22 09:00:00
 
 Design reference: schema/leads.sql and docs/LEADS_REQUIREMENTS.md. Every table carries
@@ -15,8 +15,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0011"
-down_revision: str | None = "0010"
+revision: str = "0013"
+down_revision: str | None = "0012"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -60,7 +60,7 @@ def upgrade() -> None:
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
         "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
-        "'Leads'))"
+        "'Owners', 'Leads'))"
     )
 
     op.execute("""
@@ -448,5 +448,5 @@ def downgrade() -> None:
     op.execute("ALTER TABLE audit_log DROP CONSTRAINT ck_audit_log_category")
     op.execute(
         "ALTER TABLE audit_log ADD CONSTRAINT ck_audit_log_category "
-        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners'))"
+        "CHECK (category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', 'Owners'))"
     )

@@ -22,4 +22,6 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Uploaded files: owner documents (STORAGE_DIR) and spend attachments (MARKETING_STORAGE_DIR)
 var/

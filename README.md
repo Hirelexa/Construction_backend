@@ -27,6 +27,11 @@ Operator commands (they need the same database access as `seed-dev`):
 uv run python -m app.cli register-organization --name "Acme Builders" --admin-name "Asha Rao" --admin-email asha@acme.example
 # Delete spent tokens and old rate limit counters. Run it daily from a scheduler (cron, Task Scheduler, ...).
 uv run python -m app.cli purge-expired
+# Owner documents: virus scan new uploads with ClamAV (CLAMAV_HOST); a file cannot be downloaded until it is clean.
+# Run it every minute. Locally without ClamAV, `scan-documents --trust` marks files clean (local/test only).
+uv run python -m app.cli scan-documents
+# Remove files of owner documents deleted more than 30 days ago. Run it daily.
+uv run python -m app.cli purge-documents
 ```
 
 New customers ask for access on the public form (`/request-access` in the frontend). The platform team reviews

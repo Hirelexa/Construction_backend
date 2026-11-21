@@ -1,0 +1,151 @@
+"""The slice of Sales that Owners needs: bookings.
+
+Design reference: schema/sales.sql. The Sales module is not built yet, so only the columns Owners
+reads are defined here, copied from that file, together with the links that exist today. When Sales
+arrives it extends this table with ``ALTER TABLE`` (the opportunity and cost sheet links) and takes
+this file over. Leads and lead sources live in app/modules/leads/models.py.
+"""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Computed,
+    Date,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+    Uuid,
+    text,
+)
+from sqlalchemy.dialects.postgresql import CITEXT
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+BOOKING_STATUSES = ("booked", "registered", "cancelled")
+
+
+def _org() -> Mapped[uuid.UUID]:
+    return mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+
+
+class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A flat sold to a buyer (schema/sales.sql). Pricing and cancelling belong to Sales."""
+
+    __tablename__ = "bookings"
+    __table_args__ = (
+        CheckConstraint("status IN ('booked', 'registered', 'cancelled')", name="status"),
+        CheckConstraint("base_price >= 0", name="base_price"),
+        CheckConstraint("floor_rise_amount >= 0", name="floor_rise_amount"),
+        CheckConstraint("view_charge_amount >= 0", name="view_charge_amount"),
+        CheckConstraint("parking_amount >= 0", name="parking_amount"),
+        CheckConstraint("other_charges_amount >= 0", name="other_charges_amount"),
+        CheckConstraint("discount_amount >= 0", name="discount_amount"),
+        CheckConstraint("token_amount >= 0", name="token_amount"),
+        CheckConstraint("agreement_value > 0", name="agreement_positive"),
+        CheckConstraint("token_amount <= agreement_value", name="token_within_value"),
+        CheckConstraint("(status = 'registered') = (registered_on IS NOT NULL)", name="registered"),
+        CheckConstraint(
+            "(status = 'cancelled') = (cancelled_at IS NOT NULL)"
+            " AND (status <> 'cancelled' OR cancel_reason IS NOT NULL)",
+            name="cancelled",
+        ),
+        UniqueConstraint(
+            "project_id", "booking_number", name="uq_bookings_project_id_booking_number"
+        ),
+        UniqueConstraint("id", "organization_id", name="uq_bookings_id_organization_id"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_bookings_id_project"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            name="fk_bookings_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["unit_id", "project_id", "organization_id"],
+            ["units.id", "units.project_id", "units.organization_id"],
+            name="fk_bookings_unit_id_units",
+        ),
+        ForeignKeyConstraint(
+            ["lead_id", "project_id", "organization_id"],
+            ["leads.id", "leads.project_id", "leads.organization_id"],
+            name="fk_bookings_lead_id_leads",
+        ),
+        Index(
+            "uq_bookings_one_live_per_unit",
+            "unit_id",
+            unique=True,
+            postgresql_where=text("status <> 'cancelled'"),
+        ),
+        Index("ix_bookings_project_status", "project_id", "status"),
+        Index("ix_bookings_keyset", "project_id", text("booked_on DESC"), text("id DESC")),
+        Index(
+            "ix_bookings_executive",
+            "sales_executive_id",
+            text("booked_on DESC"),
+            postgresql_where=text("status <> 'cancelled'"),
+        ),
+        Index("ix_bookings_lead", "lead_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    booking_number: Mapped[int] = mapped_column(BigInteger)
+    unit_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    lead_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    opportunity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)  # link added with Sales
+    cost_sheet_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)  # link added with Sales
+    status: Mapped[str] = mapped_column(String(10), server_default="booked", default="booked")
+    booked_on: Mapped[date] = mapped_column(Date)
+    sales_executive_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    buyer_name: Mapped[str] = mapped_column(String(200))
+    buyer_phone_e164: Mapped[str | None] = mapped_column(String(20))
+    buyer_email: Mapped[str | None] = mapped_column(CITEXT)
+    base_price: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    floor_rise_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    view_charge_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    parking_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    other_charges_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    agreement_value: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2),
+        Computed(
+            "base_price + floor_rise_amount + view_charge_amount + parking_amount"
+            " + other_charges_amount - discount_amount",
+            persisted=True,
+        ),
+    )
+    token_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    registered_on: Mapped[date | None] = mapped_column(Date)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    cancel_reason: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(server_default="1", default=1)

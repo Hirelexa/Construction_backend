@@ -144,7 +144,7 @@ CREATE TABLE audit_log (
   actor_id         uuid REFERENCES users (id) ON DELETE SET NULL,
   actor_label      varchar(150) NOT NULL,                 -- user name, or 'support:<key id>'; survives deletion
   category         varchar(20)  NOT NULL
-                   CHECK (category IN ('Roles', 'Users', 'Security', 'Inventory', 'Marketing')),  -- Inventory: migration 0008, Marketing: 0009
+                   CHECK (category IN ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', 'Owners')),  -- Inventory: migration 0008, Marketing: 0009, Partners: 0010, Owners: 0011
   action           varchar(80)  NOT NULL,
   target_type      varchar(40),
   target_id        uuid,
