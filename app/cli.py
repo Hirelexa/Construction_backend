@@ -46,6 +46,7 @@ from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
 from app.modules.inventory.service import sweep_expired_holds
+from app.modules.leads.demo import seed_demo_leads
 from app.modules.leads.intake import purge_intake_payloads
 from app.modules.leads.seed import ensure_default_sources
 from app.modules.marketing.service import purge_deleted_attachments
@@ -324,6 +325,30 @@ async def purge_documents(settings: Settings) -> str:
         await engine.dispose()
 
 
+async def seed_leads(
+    settings: Settings, *, organization_name: str, project: str, count: int
+) -> str:
+    """Demo leads for a local organization (see app/modules/leads/demo.py)."""
+    ensure_local(settings)
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            organization = (
+                await session.execute(
+                    select(Organization).where(Organization.slug == slugify(organization_name))
+                )
+            ).scalar_one_or_none()
+            if organization is None:
+                return f"No organization '{organization_name}'. Run seed-dev first."
+            await bind_tenant(session, organization.id)
+            await ensure_default_sources(session, organization.id)
+            return await seed_demo_leads(
+                session, organization.id, project_name=project, count=count
+            )
+    finally:
+        await engine.dispose()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -332,6 +357,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     seed.add_argument("--email", default=DEV_EMAIL)
     seed.add_argument("--name", default=DEV_NAME)
     seed.add_argument("--password", default=DEV_PASSWORD)
+    demo = commands.add_parser("seed-leads", help="add demo leads to a local organization")
+    demo.add_argument("--organization", default=DEV_ORGANIZATION)
+    demo.add_argument("--project", default="Cedar")
+    demo.add_argument("--count", type=int, default=40)
     register = commands.add_parser(
         "register-organization", help="create an organization and invite its first Administrator"
     )
@@ -392,6 +421,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "sweep-holds":
         sys.stdout.write(asyncio.run(sweep_holds(get_settings())) + "\n")
+        return 0
+    if args.command == "seed-leads":
+        try:
+            message = asyncio.run(
+                seed_leads(
+                    get_settings(),
+                    organization_name=args.organization,
+                    project=args.project,
+                    count=args.count,
+                )
+            )
+        except NotAllowedError as error:
+            sys.stderr.write(f"{error}\n")
+            return 2
+        sys.stdout.write(f"{message}\n")
         return 0
     if args.command == "purge-attachments":
         sys.stdout.write(asyncio.run(purge_attachments(get_settings())) + "\n")
