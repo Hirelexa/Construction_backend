@@ -189,6 +189,26 @@ CREATE TABLE idempotency_keys (
   created_at     timestamptz  NOT NULL DEFAULT now()
 );
 
+-- A company asking for Construction OS through the public form. It belongs to no organization until
+-- the platform team approves it, so there is no tenant column and no row level security.
+CREATE TABLE access_requests (
+  id              uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_name    varchar(200) NOT NULL,
+  contact_name    varchar(150) NOT NULL,
+  email           citext       NOT NULL,
+  phone           varchar(40),
+  message         varchar(1000),
+  status          varchar(20)  NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  organization_id uuid         REFERENCES organizations (id) ON DELETE SET NULL,  -- set when approved
+  reviewed_by     varchar(100),                                                   -- support key id or cli:<operator>
+  reviewed_at     timestamptz,
+  reject_reason   varchar(500),
+  ip              varchar(45),
+  created_at      timestamptz  NOT NULL DEFAULT now()
+);
+CREATE INDEX ix_access_requests_status_created ON access_requests (status, created_at);
+CREATE UNIQUE INDEX uq_access_requests_pending_email ON access_requests (email) WHERE status = 'pending';
+
 -- ---------------------------------------------------------------------------
 -- Row level security (defense in depth for tenant isolation)
 -- ---------------------------------------------------------------------------

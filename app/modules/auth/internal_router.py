@@ -8,15 +8,17 @@ import re
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response, status
 
 from app.api.deps import EmailSenderDep
 from app.core.errors import NotFoundError, UnprocessableError
+from app.modules.auth.access_requests import AccessRequestService
 from app.modules.auth.dependencies import ClientDep, SettingsDep
 from app.modules.auth.errors import InvalidSupportKeyError
 from app.modules.auth.flows_router import InvitationsDep
 from app.modules.auth.mail import send_quietly
 from app.modules.auth.schemas_flows import OrganizationRegistered, OrganizationRegistration
+from app.modules.auth.schemas_requests import AccessRequestOut, AccessRequestReject
 from app.modules.auth.support import SupportService, verify_support_key
 
 router = APIRouter(prefix="/internal/v1", include_in_schema=False)
@@ -98,3 +100,59 @@ async def resend_admin_invite(
     )
     background.add_task(send_quietly, sender, email)
     return {"detail": "A new invitation is on its way."}
+
+
+# --- access requests: what the public form collected --------------------------------------------
+
+
+def get_requests(
+    support: SupportDep, invitations: InvitationsDep, settings: SettingsDep
+) -> AccessRequestService:
+    return AccessRequestService(support, invitations.identity, settings.support_notify_email)
+
+
+RequestsDep = Annotated[AccessRequestService, Depends(get_requests)]
+
+
+@router.get("/access-requests", response_model=list[AccessRequestOut])
+async def list_access_requests(
+    service: RequestsDep,
+    _: SupportKeyDep,
+    status_filter: Annotated[
+        str | None, Query(alias="status", pattern="^(pending|approved|rejected)$")
+    ] = "pending",
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> list[AccessRequestOut]:
+    rows = await service.list(status_filter, limit)
+    return [AccessRequestOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.post("/access-requests/{request_id}/approve", response_model=AccessRequestOut)
+async def approve_access_request(
+    request_id: uuid.UUID,
+    background: BackgroundTasks,
+    service: RequestsDep,
+    key_id: SupportKeyDep,
+    client: ClientDep,
+    sender: EmailSenderDep,
+) -> AccessRequestOut:
+    """Register the organization for this request and email its first Administrator."""
+    request, email = await service.approve(
+        request_id, key_id=key_id, ip=client.ip, request_ref=client.request_id
+    )
+    background.add_task(send_quietly, sender, email)
+    return AccessRequestOut.model_validate(request, from_attributes=True)
+
+
+@router.post("/access-requests/{request_id}/reject", response_model=AccessRequestOut)
+async def reject_access_request(
+    request_id: uuid.UUID,
+    data: AccessRequestReject,
+    service: RequestsDep,
+    key_id: SupportKeyDep,
+    client: ClientDep,
+) -> AccessRequestOut:
+    request = await service.reject(
+        request_id, data.reason, key_id=key_id, ip=client.ip, request_ref=client.request_id
+    )
+    return AccessRequestOut.model_validate(request, from_attributes=True)

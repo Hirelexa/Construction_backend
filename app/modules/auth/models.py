@@ -186,6 +186,41 @@ class Invitation(UUIDPrimaryKeyMixin, Base):
     role: Mapped[Role] = relationship(lazy="joined")
 
 
+class AccessRequest(UUIDPrimaryKeyMixin, Base):
+    """A company asking for Construction OS through the public form.
+
+    It belongs to no organization until the platform team approves it, so there is no tenant column
+    and no row level security here. One pending request per email (a partial unique index).
+    """
+
+    __tablename__ = "access_requests"
+    __table_args__ = (
+        CheckConstraint("status in ('pending', 'approved', 'rejected')", name="status"),
+        Index("ix_access_requests_status_created", "status", "created_at"),
+        Index(
+            "uq_access_requests_pending_email",
+            "email",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+
+    company_name: Mapped[str] = mapped_column(String(200))
+    contact_name: Mapped[str] = mapped_column(String(150))
+    email: Mapped[str] = mapped_column(CITEXT)
+    phone: Mapped[str | None] = mapped_column(String(40))
+    message: Mapped[str | None] = mapped_column(String(1000))
+    status: Mapped[str] = mapped_column(String(20), server_default="pending")
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="SET NULL")
+    )
+    reviewed_by: Mapped[str | None] = mapped_column(String(100))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reject_reason: Mapped[str | None] = mapped_column(String(500))
+    ip: Mapped[str | None] = mapped_column(String(45))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class PasswordResetToken(UUIDPrimaryKeyMixin, Base):
     """Same pattern as invitations: hashed token, single use, 30 minutes."""
 

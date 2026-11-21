@@ -47,6 +47,25 @@ There is no public sign-up. Support registration is the only way an organization
 - Failure cases: email already used by any user or open invite returns 409 with a generic message to support.
 - Audit: category `Security`, actor `support:<key id>`, includes request id and source IP.
 
+## 3a. Requesting access (the front door)
+
+A company that wants Construction OS asks for it on a public form (`/request-access` in the frontend,
+`POST /api/v1/access-requests`). The form only records a request: nothing is created, no account exists and
+nobody can sign in. The platform team reviews each request and either approves it, which runs support
+registration (section 3) with the request's company, contact name and email, or rejects it.
+
+- Public and anonymous, so: `extra="forbid"`, validated lengths, rate limited per IP and per email, and always
+  the same `202` answer. It never reveals whether an address already asked or already has an account.
+- One pending request per email (a unique index). Asking again while one is pending stores nothing new.
+- The requester gets an acknowledgement email. If `SUPPORT_NOTIFY_EMAIL` is set, the platform team gets a notice
+  with the commands to review it. Neither email holds a link or a token.
+- Review is by support only (the support key, or the command line): list, approve, reject. Approving is
+  retry-safe (the idempotency key is derived from the request id) and refused for an address that has since
+  become a user. A rejection is final for that request; the company may ask again later.
+- Review endpoints: `GET /internal/v1/access-requests?status=`, `POST /internal/v1/access-requests/{id}/approve`
+  and `/reject`. Command line: `access-requests`, `approve-request`, `reject-request`.
+- There is no platform-team login or screen yet; that needs its own identity and is a later addition.
+
 ## 4. Login and sessions
 
 ### Passwords

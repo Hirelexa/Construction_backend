@@ -41,6 +41,40 @@ def password_reset_email(*, to: str, link: str) -> Email:
     )
 
 
+def access_request_received_email(*, to: str, company: str) -> Email:
+    return Email(
+        to=to,
+        subject="We received your Construction OS request",
+        text=(
+            f"Thank you for asking about Construction OS for {company}.\n\n"
+            "Our team will review your request and email you at this address when your workspace "
+            "is ready. You do not need to do anything else.\n\n"
+            "If you did not make this request, you can ignore this email."
+        ),
+    )
+
+
+def access_request_notice_email(
+    *, to: str, company: str, contact: str, email: str, request_id: str
+) -> Email:
+    return Email(
+        to=to,
+        subject=f"New Construction OS access request: {company}",
+        text=(
+            f"{contact} <{email}> asked for access for {company}.\n\n"
+            f"Review it with:  python -m app.cli access-requests\n"
+            f"Approve it with: python -m app.cli approve-request {request_id}\n"
+            f"Or reject it:    python -m app.cli reject-request {request_id}"
+        ),
+    )
+
+
+async def send_all(sender: EmailSender, emails: list[Email]) -> None:
+    """Deliver several emails, each independently and without ever raising."""
+    for email in emails:
+        await send_quietly(sender, email)
+
+
 async def send_quietly(sender: EmailSender, email: Email | None) -> None:
     """Deliver an email, never raising. Runs as a background task after the response."""
     if email is None:

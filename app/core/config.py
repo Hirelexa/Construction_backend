@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     smtp_pass: SecretStr | None = None
     smtp_from: str = "no-reply@localhost"
 
+    # --- Where "new access request" notices go (the platform team's inbox). Empty means no notice.
+    support_notify_email: str = ""
+
     # --- Links in emails (invitations, password reset). The token goes in the URL fragment, so it
     # never reaches server logs or Referer headers: {app_base_url}/accept-invite#token=...
     app_base_url: str = "http://localhost:5173"

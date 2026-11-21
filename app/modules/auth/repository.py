@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import lazyload
 
 from app.modules.auth.models import (
+    AccessRequest,
     AuditLog,
     IdempotencyKey,
     Invitation,
@@ -419,6 +420,30 @@ class AuthRepository:
     async def add_idempotency(self, record: IdempotencyKey) -> None:
         self.session.add(record)
         await self.session.flush()
+
+    # --- access requests (the public form; no tenant, so no organization filter) ----------------
+
+    async def add_access_request(self, request: AccessRequest) -> AccessRequest:
+        self.session.add(request)
+        await self.session.flush()
+        return request
+
+    async def get_pending_access_request(self, email: str) -> AccessRequest | None:
+        result = await self.session.execute(
+            select(AccessRequest).where(
+                AccessRequest.email == email, AccessRequest.status == "pending"
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_access_request(self, request_id: uuid.UUID) -> AccessRequest | None:
+        return await self.session.get(AccessRequest, request_id)
+
+    async def list_access_requests(self, status: str | None, limit: int) -> Sequence[AccessRequest]:
+        query = select(AccessRequest).order_by(AccessRequest.created_at, AccessRequest.id)
+        if status:
+            query = query.where(AccessRequest.status == status)
+        return (await self.session.scalars(query.limit(limit))).all()
 
     # --- audit ---------------------------------------------------------------------------------
 

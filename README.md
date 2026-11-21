@@ -29,6 +29,17 @@ uv run python -m app.cli register-organization --name "Acme Builders" --admin-na
 uv run python -m app.cli purge-expired
 ```
 
+New customers ask for access on the public form (`/request-access` in the frontend). The platform team reviews
+the requests, and approving one registers the organization and emails its first Administrator:
+
+```bash
+uv run python -m app.cli access-requests               # pending requests (--status approved|rejected)
+uv run python -m app.cli approve-request <id>          # creates the organization, sends the invitation
+uv run python -m app.cli reject-request <id> --reason "Could not verify the company"
+```
+
+Set `SUPPORT_NOTIFY_EMAIL` to have new requests announced to the platform team's inbox.
+
 Projects belong to an organization: every signed-in member can read their organization's projects, and changing them
 needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
 are invisible (404), enforced in the queries and again by row level security.

@@ -5,6 +5,9 @@
 - ``register-organization`` is support registration from a shell (docs/AUTH_REQUIREMENTS.md
   section 3): it creates the organization and emails its first Administrator an invitation. The
   database role must see every organization, as for ``seed-dev``.
+- ``access-requests``, ``approve-request`` and ``reject-request`` work through what the public
+  "request access" form collected: approving registers the organization and invites its first
+  Administrator, exactly like ``register-organization``.
 - ``purge-expired`` removes spent tokens and old rate limit counters; run it daily.
 """
 
@@ -23,6 +26,7 @@ from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
 from app.db.session import create_engine, create_session_factory
 from app.db.tenancy import bind_tenant
+from app.modules.auth.access_requests import AccessRequestService, request_summary
 from app.modules.auth.auth_service import AuthService
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.mail import send_quietly
@@ -112,6 +116,59 @@ async def seed_dev(
         await engine.dispose()
 
 
+def _support_service(session: AsyncSession, settings: Settings) -> SupportService:
+    auth = AuthService(
+        session,
+        PasswordService.from_settings(settings),
+        TokenService.from_settings(settings),
+        access_ttl_seconds=settings.access_token_ttl_minutes * 60,
+    )
+    return SupportService(InvitationService(auth, settings.app_base_url))
+
+
+def _requests_service(session: AsyncSession, settings: Settings) -> AccessRequestService:
+    support = _support_service(session, settings)
+    return AccessRequestService(support, support.identity, settings.support_notify_email)
+
+
+async def list_requests_with_session(
+    session: AsyncSession, settings: Settings, status: str | None
+) -> str:
+    rows = await _requests_service(session, settings).list(status, 100)
+    if not rows:
+        return f"No {status or ''} access requests.".replace("  ", " ")
+    lines = []
+    for row in rows:
+        s = request_summary(row)
+        lines.append(
+            f"{s['id']}  {s['status']:<8}  {s['company']}  |  {s['contact']}  |  {s['received']}"
+        )
+    return "\n".join(lines)
+
+
+async def approve_with_session(
+    session: AsyncSession, settings: Settings, request_id: uuid.UUID, operator: str
+) -> tuple[str, Email | None]:
+    request, email = await _requests_service(session, settings).approve(
+        request_id, key_id=f"cli:{operator}", ip=None, request_ref=None
+    )
+    sent = "Invitation sent" if email else "Invitation was already sent earlier"
+    return f"Approved '{request.company_name}'. {sent} to {request.email}.", email
+
+
+async def reject_with_session(
+    session: AsyncSession,
+    settings: Settings,
+    request_id: uuid.UUID,
+    reason: str | None,
+    operator: str,
+) -> str:
+    request = await _requests_service(session, settings).reject(
+        request_id, reason, key_id=f"cli:{operator}", ip=None, request_ref=None
+    )
+    return f"Rejected the request from '{request.company_name}'."
+
+
 async def register_with_session(
     session: AsyncSession,
     settings: Settings,
@@ -125,13 +182,7 @@ async def register_with_session(
 
     Returns a message and the invitation email, to be sent after the commit.
     """
-    auth = AuthService(
-        session,
-        PasswordService.from_settings(settings),
-        TokenService.from_settings(settings),
-        access_ttl_seconds=settings.access_token_ttl_minutes * 60,
-    )
-    support = SupportService(InvitationService(auth, settings.app_base_url))
+    support = _support_service(session, settings)
     _, body, email = await support.register_organization(
         name=name,
         admin_name=admin_name,
@@ -168,6 +219,32 @@ async def register_organization(
         await engine.dispose()
 
 
+async def review_requests(
+    settings: Settings,
+    action: str,
+    *,
+    status: str | None = "pending",
+    request_id: uuid.UUID | None = None,
+    reason: str | None = None,
+    operator: str = "support",
+) -> str:
+    """Run one of the access request commands with its own engine and session."""
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            if action == "list":
+                return await list_requests_with_session(session, settings, status)
+            if request_id is None:
+                raise ValueError("a request id is required")
+            if action == "reject":
+                return await reject_with_session(session, settings, request_id, reason, operator)
+            message, email = await approve_with_session(session, settings, request_id, operator)
+        await send_quietly(build_email_sender(settings), email)
+        return message
+    finally:
+        await engine.dispose()
+
+
 async def purge_expired(settings: Settings) -> str:
     engine = create_engine(settings)
     try:
@@ -193,6 +270,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     register.add_argument("--admin-name", required=True)
     register.add_argument("--admin-email", required=True)
     register.add_argument("--operator", default="support", help="who is running this (audit log)")
+    listing = commands.add_parser("access-requests", help="list the requests from the form")
+    listing.add_argument("--status", choices=["pending", "approved", "rejected"], default="pending")
+    approve = commands.add_parser(
+        "approve-request", help="approve a request: create the organization"
+    )
+    approve.add_argument("request_id", type=uuid.UUID)
+    approve.add_argument("--operator", default="support")
+    reject = commands.add_parser("reject-request", help="reject a request")
+    reject.add_argument("request_id", type=uuid.UUID)
+    reject.add_argument("--reason")
+    reject.add_argument("--operator", default="support")
     commands.add_parser("purge-expired", help="delete spent tokens and old rate limit counters")
     args = parser.parse_args(argv)
 
@@ -205,6 +293,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     admin_name=args.admin_name,
                     admin_email=args.admin_email,
                     operator=args.operator,
+                )
+            )
+            + "\n"
+        )
+        return 0
+    if args.command in ("access-requests", "approve-request", "reject-request"):
+        action = {"access-requests": "list", "approve-request": "approve"}.get(
+            args.command, "reject"
+        )
+        sys.stdout.write(
+            asyncio.run(
+                review_requests(
+                    get_settings(),
+                    action,
+                    status=getattr(args, "status", None),
+                    request_id=getattr(args, "request_id", None),
+                    reason=getattr(args, "reason", None),
+                    operator=getattr(args, "operator", "support"),
                 )
             )
             + "\n"

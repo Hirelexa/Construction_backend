@@ -10,11 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import cli
 from app.core.config import Settings, get_settings
-from app.core.errors import ConflictError
+from app.core.errors import ConflictError, NotFoundError
 from app.core.mailer import Email
 from app.core.security.passwords import PasswordPolicyError, PasswordService
 from app.modules.auth.maintenance import purge_expired_auth_data
 from app.modules.auth.models import (
+    AccessRequest,
     IdempotencyKey,
     Invitation,
     Organization,
@@ -347,3 +348,138 @@ async def test_purge_command_opens_and_disposes_its_own_engine(
     monkeypatch.setattr(cli, "purge_expired_auth_data", fake_purge)
     assert await cli.purge_expired(get_settings()) == "Removed 3 refresh_tokens, 0 rate_limits."
     assert disposed == [True]
+
+
+# --- access requests from the command line -------------------------------------------------------
+
+
+async def add_request(session: AsyncSession, **overrides: str) -> AccessRequest:
+    values = {
+        "company_name": "Cedar Homes",
+        "contact_name": "Cara Cedar",
+        "email": "cara@cedar.test",
+    }
+    row = AccessRequest(
+        id=uuid.uuid4(), status="pending", created_at=datetime.now(UTC), **{**values, **overrides}
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def test_requests_are_listed_and_the_list_can_be_empty(session: AsyncSession) -> None:
+    settings = get_settings()
+    assert await cli.list_requests_with_session(session, settings, "pending") == (
+        "No pending access requests."
+    )
+    row = await add_request(session)
+    listing = await cli.list_requests_with_session(session, settings, "pending")
+    assert str(row.id) in listing
+    assert "Cedar Homes" in listing
+    assert "Cara Cedar <cara@cedar.test>" in listing
+
+
+async def test_approving_from_the_command_line_registers_the_organization(
+    session: AsyncSession,
+) -> None:
+    row = await add_request(session)
+    message, email = await cli.approve_with_session(session, get_settings(), row.id, "tester")
+    assert message == "Approved 'Cedar Homes'. Invitation sent to cara@cedar.test."
+    assert email is not None
+    assert email.to == "cara@cedar.test"
+    assert row.status == "approved"
+    assert row.reviewed_by == "cli:tester"
+    assert await session.scalar(select(Organization).where(Organization.name == "Cedar Homes"))
+
+
+async def test_rejecting_from_the_command_line(session: AsyncSession) -> None:
+    row = await add_request(session)
+    message = await cli.reject_with_session(session, get_settings(), row.id, "Not a builder", "t")
+    assert message == "Rejected the request from 'Cedar Homes'."
+    assert (row.status, row.reject_reason) == ("rejected", "Not a builder")
+
+
+async def test_an_unknown_request_is_reported(session: AsyncSession) -> None:
+    with pytest.raises(NotFoundError):
+        await cli.approve_with_session(session, get_settings(), uuid.uuid4(), "t")
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["access-requests"], ("list", {"status": "pending"})),
+        (["access-requests", "--status", "approved"], ("list", {"status": "approved"})),
+        (["approve-request", "{id}"], ("approve", {"request_id": "{id}", "operator": "support"})),
+        (
+            ["reject-request", "{id}", "--reason", "No", "--operator", "me"],
+            ("reject", {"request_id": "{id}", "reason": "No", "operator": "me"}),
+        ),
+    ],
+)
+def test_the_request_commands_are_wired_to_the_right_action(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    expected: tuple[str, dict[str, str]],
+) -> None:
+    rid = uuid.uuid4()
+    seen: dict[str, object] = {}
+
+    async def done(_settings: Settings, action: str, **kwargs: object) -> str:
+        seen["action"] = action
+        seen.update(kwargs)
+        return "Done."
+
+    monkeypatch.setattr(cli, "review_requests", done)
+    assert cli.main([a.replace("{id}", str(rid)) for a in argv]) == 0
+    assert "Done." in capsys.readouterr().out
+    action, wanted = expected
+    assert seen["action"] == action
+    for key, value in wanted.items():
+        assert str(seen[key]) == value.replace("{id}", str(rid))
+
+
+async def test_the_request_commands_open_and_dispose_their_own_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wiring only: each action calls its session-level function and then sends any email."""
+    disposed: list[bool] = []
+    sent: list[Email | None] = []
+    rid = uuid.uuid4()
+
+    class Engine:
+        async def dispose(self) -> None:
+            disposed.append(True)
+
+    class Sender:
+        async def send(self, email: Email) -> None:
+            sent.append(email)
+
+    @asynccontextmanager
+    async def fake_session() -> AsyncIterator[AsyncSession]:
+        yield cast(AsyncSession, object())
+
+    async def listed(*_a: object) -> str:
+        return "the list"
+
+    async def approved(*_a: object) -> tuple[str, Email | None]:
+        return "approved", Email(to="a@b.test", subject="s", text="t")
+
+    async def rejected(*_a: object) -> str:
+        return "rejected"
+
+    monkeypatch.setattr(cli, "create_engine", lambda _s: Engine())
+    monkeypatch.setattr(cli, "create_session_factory", lambda _e: fake_session)
+    monkeypatch.setattr(cli, "build_email_sender", lambda _s: Sender())
+    monkeypatch.setattr(cli, "list_requests_with_session", listed)
+    monkeypatch.setattr(cli, "approve_with_session", approved)
+    monkeypatch.setattr(cli, "reject_with_session", rejected)
+    settings = get_settings()
+    assert await cli.review_requests(settings, "list") == "the list"
+    assert await cli.review_requests(settings, "reject", request_id=rid) == "rejected"
+    assert sent == []
+    assert await cli.review_requests(settings, "approve", request_id=rid) == "approved"
+    assert [e.to for e in sent if e] == ["a@b.test"]
+    assert disposed == [True, True, True]
+    with pytest.raises(ValueError, match="request id"):
+        await cli.review_requests(settings, "approve")
