@@ -12,7 +12,18 @@ from dataclasses import dataclass
 _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "dashboard": ("view",),
     "marketing": ("view", "spend", "campaign", "connect"),
-    "sales": ("view", "edit", "convert", "book", "delete"),
+    "sales": (
+        "view",
+        "view_all",
+        "edit",
+        "convert",
+        "book",
+        "delete",
+        "assign",
+        "import",
+        "export",
+        "sources",
+    ),
     "inventory": ("view", "open", "hold", "book", "manage"),
     "finance": ("view", "record", "invoice", "reports", "reconcile"),
     "owners": ("view", "extended", "edit", "contract", "notify"),
@@ -65,10 +76,11 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
     DefaultRole(
         name="Sales executive",
         description="Works leads and bookings. Cannot see extended owner data.",
+        # Without view_all, a sales executive sees only the leads they own or created.
         permissions=frozenset(
-            k for k in MODULE_PERMISSIONS if k.startswith("sales:") and k != "sales:delete"
-        )
-        | {"dashboard:view", "inventory:view", "inventory:hold", "inventory:book"},
+            {"sales:view", "sales:edit", "sales:convert", "sales:book"}
+            | {"dashboard:view", "inventory:view", "inventory:hold", "inventory:book"}
+        ),
     ),
     DefaultRole(
         name="Accounts",

@@ -40,6 +40,12 @@ uv run python -m app.cli reject-request <id> --reason "Could not verify the comp
 
 Set `SUPPORT_NOTIFY_EMAIL` to have new requests announced to the platform team's inbox.
 
+Leads (`docs/LEADS_REQUIREMENTS.md`): the team enters or imports leads, and outside systems post them to
+`POST /api/v1/intake/leads` with an `X-Intake-Key` (create one per source and project with
+`POST /api/v1/projects/{id}/lead-sources/{source_id}/intake-keys`; the key is shown once). Intake payloads hold
+personal data and are cleared after `INTAKE_PAYLOAD_RETENTION_DAYS` (default 90) by `purge-expired`, so keep that
+daily job running. `DEFAULT_PHONE_REGION` (default `IN`) is the country phone numbers are read in.
+
 Projects belong to an organization: every signed-in member can read their organization's projects, and changing them
 needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
 are invisible (404), enforced in the queries and again by row level security.

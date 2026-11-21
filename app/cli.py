@@ -38,6 +38,7 @@ from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
 from app.modules.inventory.service import sweep_expired_holds
+from app.modules.leads.intake import purge_intake_payloads
 
 DEV_ORGANIZATION = "Demo Constructions"
 DEV_EMAIL = "admin@demo.test"
@@ -263,6 +264,9 @@ async def purge_expired(settings: Settings) -> str:
     try:
         async with create_session_factory(engine)() as session:
             removed = await purge_expired_auth_data(session)
+            removed["intake_payloads"] = await purge_intake_payloads(
+                session, days=settings.intake_payload_retention_days
+            )
         return "Removed " + ", ".join(f"{n} {table}" for table, n in removed.items()) + "."
     finally:
         await engine.dispose()

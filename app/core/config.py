@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     inventory_hold_hours: int = Field(default=48, ge=1, le=720)
     inventory_max_active_holds_per_user: int = Field(default=5, ge=1, le=100)
 
+    # --- Leads: the country a phone number without a country code is read in (ISO 3166 alpha-2),
+    # how long intake payloads (personal data) are kept, and the per-key intake rate limit.
+    default_phone_region: str = Field(default="IN", min_length=2, max_length=2)
+    intake_payload_retention_days: int = Field(default=90, ge=1, le=3650)
+    intake_rate_per_minute: int = Field(default=120, ge=1, le=100000)
+
     # --- Where "new access request" notices go (the platform team's inbox). Empty means no notice.
     support_notify_email: str = ""
 

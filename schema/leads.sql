@@ -81,7 +81,7 @@ CREATE TABLE intake_keys (
   source_id        uuid         NOT NULL,
   name             varchar(80)  NOT NULL,                  -- 'Instagram production'
   key_prefix       varchar(12)  NOT NULL,                  -- visible part, to identify a key
-  key_hash         char(64)     NOT NULL UNIQUE,           -- sha256 of the 32 random byte key
+  key_hash         varchar(64)  NOT NULL UNIQUE,           -- sha256 of the 32 random byte key
   created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
   last_used_at     timestamptz,
   revoked_at       timestamptz,
@@ -313,3 +313,10 @@ CREATE TRIGGER lead_activities_no_update_delete
 -- above that has an organization_id column. lead_import_errors follows its import.
 --
 -- Also needed in the auth schema: add 'Leads' to audit_log.category's CHECK list.
+--
+-- Also in migration 0009, beyond the tables above:
+--   * the intake endpoint knows only the key it was sent, so intake_keys has a second policy,
+--     intake_keys_hash_lookup, that exposes exactly the key whose hash is in `app.intake_hash`;
+--   * lead_import_errors has no organization_id, so its policy follows its import;
+--   * lead_intake_events.payload is stored with SQL NULL (not JSON null) once purged;
+--   * existing "Project manager" roles get sales:view_all, assign, import, export and sources.

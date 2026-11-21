@@ -17,10 +17,15 @@ FRONTEND_KEYS = {
     "marketing:campaign",
     "marketing:connect",
     "sales:view",
+    "sales:view_all",
     "sales:edit",
     "sales:convert",
     "sales:book",
     "sales:delete",
+    "sales:assign",
+    "sales:import",
+    "sales:export",
+    "sales:sources",
     "inventory:view",
     "inventory:open",
     "inventory:hold",
@@ -45,7 +50,7 @@ def role(name: str) -> frozenset[str]:
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
     assert MODULE_PERMISSIONS == FRONTEND_KEYS
-    assert len(MODULE_PERMISSIONS) == 25
+    assert len(MODULE_PERMISSIONS) == 30
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:
