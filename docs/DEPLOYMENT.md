@@ -83,6 +83,15 @@ $30). For real customer data prefer RDS (about $15 to 20 more) over Postgres on 
 Migrations only move forward. A rollback restores the code, not the schema, so keep a migration compatible
 with the previous release for one deploy, and use a backup restore for anything worse.
 
+## Notes from the first deployment
+
+- Until a real domain exists, `API_DOMAIN` can be `<elastic-ip>.sslip.io` (for example
+  `43.204.253.232.sslip.io`): it resolves to that IP and Caddy gets a real certificate for it. Change
+  `API_DOMAIN` in `.env.prod` and restart Caddy when the real domain is ready.
+- Changing `.env.prod` needs the containers recreated:
+  `cd /opt/construction/deploy && export COMPOSE_FILE=docker-compose.prod.yml && set -a && . ./.env.prod && set +a && docker compose up -d --force-recreate api caddy`.
+- A manual deploy of an image built on the server: `SKIP_PULL=1 bash deploy.sh <tag>`.
+
 ## Operations
 
 - **Logs:** `cd /opt/construction/deploy && docker compose logs -f api`

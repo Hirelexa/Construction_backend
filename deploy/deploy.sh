@@ -7,6 +7,7 @@
 # backward compatible for one release, and use the backup for anything worse.)
 set -euo pipefail
 cd "$(dirname "$0")"
+export COMPOSE_FILE=docker-compose.prod.yml
 
 NEW_TAG="${1:?usage: deploy.sh <image-tag>}"
 [ -f .env.prod ] || { echo "Missing .env.prod (copy .env.prod.example and fill it in)."; exit 1; }
@@ -18,7 +19,10 @@ PREVIOUS_TAG="$(cat .current_tag 2>/dev/null || true)"
 export TAG="$NEW_TAG"
 
 echo "Deploying $API_IMAGE:$NEW_TAG (previous: ${PREVIOUS_TAG:-none})"
-docker compose pull api migrate
+# SKIP_PULL=1 is for a manual first deploy with an image built on the server; CI always pulls.
+if [ "${SKIP_PULL:-}" != "1" ]; then
+  docker compose pull api migrate
+fi
 docker compose up -d db
 docker compose run --rm migrate
 

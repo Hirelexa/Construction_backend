@@ -4,6 +4,7 @@
 # Keep only 14 days with an S3 lifecycle rule on the bucket, not in this script.
 set -euo pipefail
 cd "$(dirname "$0")"
+export COMPOSE_FILE=docker-compose.prod.yml
 set -a
 . ./.env.prod
 set +a
