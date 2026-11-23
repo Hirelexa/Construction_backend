@@ -1,0 +1,11 @@
+# HTTPS for the API. Caddy gets and renews the certificate by itself once API_DOMAIN points at this
+# server (an A record to the Elastic IP) and ports 80 and 443 are open.
+{$API_DOMAIN} {
+	encode zstd gzip
+	# The backend adds its own CORS headers; do not add any here.
+	reverse_proxy api:8000
+	log {
+		output stdout
+		format console
+	}
+}
