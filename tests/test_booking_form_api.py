@@ -203,6 +203,78 @@ async def test_the_form_saves_everything_in_one_transaction(
     assert await unit_status(api, site) == "booked"
 
 
+async def test_the_exact_body_the_frontend_form_sends_is_accepted(
+    api: AsyncClient, site: Site, source: str, session: AsyncSession
+) -> None:
+    """The New booking screen builds this body (see bookingRequest in the frontend's bookingForm.ts
+    and its test): the same keys and formats, the unit cost lowered below the listed price. If the
+    two sides drift apart, this fails."""
+    lead_id = await lead(api, site, source, "+919811122233", ADMIN, email="meera@example.com")
+    body = {
+        "unit_id": site.units["A-0102"],
+        "lead_id": lead_id,
+        "booked_on": TODAY.isoformat(),
+        "applicants": [
+            {
+                "full_name": "Meera Iyer",
+                "salutation": "Ms",
+                "relation_type": "daughter_of",
+                "relative_name": "Ravi Iyer",
+                "date_of_birth": "1990-05-01",
+                "pan": "ABCDE1234F",
+                "aadhaar_last4": "9012",
+                "phone": "+919811122233",
+                "email": "meera@example.com",
+                "address_line": "12 MG Road",
+                "landmark": "Near the park",
+                "city": "Pune",
+                "state": "MH",
+                "postal_code": "411001",
+            },
+            {"full_name": "Karan Iyer", "relation_type": "husband_of", "phone": "+919811122244"},
+        ],
+        "cost": {
+            "unit_cost": "6900000.00",
+            "gst_rate": "5.00",
+            "parking": {"type": "covered", "slots": 2, "amount": "200000.00"},
+            "corpus_fund": "50000.00",
+            "caution_deposit": "25000.00",
+        },
+        "payment": {
+            "amount": "100000.00",
+            "mode": "cheque",
+            "reference": "123456",
+            "instrument_date": YESTERDAY,
+            "received_on": YESTERDAY,
+            "drawee_bank": "HDFC Bank",
+        },
+        "terms": {"accepted": True, "signed": True, "notes": "Wants an east view"},
+    }
+    response = await call(api, "POST", site.path("/bookings"), ADMIN, json=body, headers=key())
+    created = await ok(response, 201)
+    # 6,900,000 + 200,000 parking, then 5% GST on that.
+    assert created["agreement_value"] == "7455000.00"
+    assert [
+        p["role"]
+        for p in (
+            await ok(await call(api, "GET", site.path(f"/bookings/{created['id']}/owner-details")))
+        )["parties"]
+    ] == ["primary", "co_owner"]
+
+    # A second applicant with no phone and no email cannot become a customer: the form asks for one.
+    other = await lead(api, site, source, "+919811122255", ADMIN)
+    thin = {
+        "unit_id": site.units["A-0101"],
+        "lead_id": other,
+        "applicants": [person("Solo Buyer", "+919811122255"), {"full_name": "No Contact"}],
+    }
+    refused = await call(api, "POST", site.path("/bookings"), ADMIN, json=thin, headers=key())
+    assert refused.status_code == 422
+    assert "phone number or an email" in refused.text
+    await session.rollback()  # what closing the request's session does in production
+    assert await unit_status(api, site, "A-0101") == "open"
+
+
 async def test_a_plain_request_behaves_as_before(api: AsyncClient, site: Site, source: str) -> None:
     lead_id = await lead(api, site, source, "+919876500111")
     created = await booked(api, site, lead_id, "A-0101", token_amount="1000.00")
