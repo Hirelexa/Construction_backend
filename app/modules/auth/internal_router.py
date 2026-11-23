@@ -8,7 +8,17 @@ import re
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Header,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 
 from app.api.deps import EmailSenderDep
 from app.core.errors import NotFoundError, UnprocessableError
@@ -16,9 +26,12 @@ from app.modules.auth.access_requests import AccessRequestService
 from app.modules.auth.dependencies import ClientDep, SettingsDep
 from app.modules.auth.errors import InvalidSupportKeyError
 from app.modules.auth.flows_router import InvitationsDep
+from app.modules.auth.logo_router import LogoServiceDep
 from app.modules.auth.mail import send_quietly
+from app.modules.auth.schemas import LogoVersionOut
 from app.modules.auth.schemas_flows import OrganizationRegistered, OrganizationRegistration
 from app.modules.auth.schemas_requests import AccessRequestOut, AccessRequestReject
+from app.modules.auth.service import AuditContext
 from app.modules.auth.support import SupportService, verify_support_key
 
 router = APIRouter(prefix="/internal/v1", include_in_schema=False)
@@ -100,6 +113,23 @@ async def resend_admin_invite(
     )
     background.add_task(send_quietly, sender, email)
     return {"detail": "A new invitation is on its way."}
+
+
+@router.put("/organizations/{organization_id}/logo", response_model=LogoVersionOut)
+async def set_organization_logo(
+    organization_id: uuid.UUID,
+    service: LogoServiceDep,
+    key_id: SupportKeyDep,
+    client: ClientDep,
+    file: Annotated[UploadFile, File()],
+) -> LogoVersionOut:
+    """Set or replace an organization's logo (same file rules as the Administrator's own PUT)."""
+    version = await service.replace(
+        organization_id,
+        file,
+        AuditContext(actor_label=f"support:{key_id}", ip=client.ip, request_id=client.request_id),
+    )
+    return LogoVersionOut(logo_version=version)
 
 
 # --- access requests: what the public form collected --------------------------------------------

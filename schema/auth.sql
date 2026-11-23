@@ -19,6 +19,12 @@ CREATE TABLE organizations (
   slug        varchar(80)  NOT NULL UNIQUE,
   status      varchar(20)  NOT NULL DEFAULT 'active'
               CHECK (status IN ('active', 'suspended')),
+  -- The company logo (migration 0017): a PNG or JPEG in the file storage. logo_version only goes up.
+  logo_key           varchar(80),
+  logo_content_type  varchar(20) CHECK (logo_content_type IN ('image/png', 'image/jpeg')),
+  logo_version       integer      NOT NULL DEFAULT 0 CHECK (logo_version >= 0),
+  logo_updated_at    timestamptz,
+  CHECK ((logo_key IS NULL) = (logo_content_type IS NULL)),
   created_at  timestamptz  NOT NULL DEFAULT now(),
   updated_at  timestamptz  NOT NULL DEFAULT now()
 );
@@ -145,7 +151,7 @@ CREATE TABLE audit_log (
   actor_label      varchar(150) NOT NULL,                 -- user name, or 'support:<key id>'; survives deletion
   category         varchar(20)  NOT NULL
                    CHECK (category IN ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', 'Owners', 'Leads', 'Sales',
-                                     'Finance')),  -- Inventory: 0008, Marketing: 0009, Partners: 0010, Owners: 0011, Leads: 0013, Sales: 0014, Finance: 0015
+                                     'Finance', 'Organization')),  -- Inventory: 0008, Marketing: 0009, Partners: 0010, Owners: 0011, Leads: 0013, Sales: 0014, Finance: 0015, Organization: 0017
   action           varchar(80)  NOT NULL,
   target_type      varchar(40),
   target_id        uuid,

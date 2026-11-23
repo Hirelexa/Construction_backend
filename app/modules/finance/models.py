@@ -410,6 +410,8 @@ class Payment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     reference: Mapped[str | None] = mapped_column(String(100))
     instrument_date: Mapped[date | None] = mapped_column(Date)
     received_on: Mapped[date] = mapped_column(Date)
+    # The bank the buyer's cheque or draft is drawn on (the escrow account is ``bank_account_id``).
+    drawee_bank: Mapped[str | None] = mapped_column(String(100))
     bank_account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     proof_document_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     note: Mapped[str | None] = mapped_column(String(300))

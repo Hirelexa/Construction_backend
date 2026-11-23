@@ -48,6 +48,7 @@ _DETAIL_FIELDS = (
     "loan_sanctioned_amount",
     "corpus_fund",
     "maintenance_deposit",
+    "caution_deposit",
     "relationship_manager_id",
     "possession_date",
 )
@@ -218,6 +219,7 @@ class BookingOwnersService:
                 "Loan sanctioned",
                 "Corpus fund",
                 "Maintenance deposit",
+                "Caution deposit",
                 "Relationship manager",
                 "Possession (est.)",
                 "Parking",
@@ -261,6 +263,7 @@ class BookingOwnersService:
                     r.loan_sanctioned_amount,
                     r.corpus_fund,
                     r.maintenance_deposit,
+                    r.caution_deposit,
                     r.relationship_manager,
                     r.possession_date,
                     ", ".join(r.parking_slots or []),
@@ -277,7 +280,11 @@ class BookingOwnersService:
         project_id: uuid.UUID,
         booking_id: uuid.UUID,
         body: PartiesReplace,
+        *,
+        commit: bool = True,
     ) -> list[PartyOut]:
+        """Replace the booking's buyers. ``commit=False`` leaves the transaction open for the caller
+        (the booking form saves the booking, its buyers and its payment together)."""
         org = ctx.organization.id
         booking = await self._booking(ctx, project_id, booking_id, lock=True)
         if booking.status == "cancelled":
@@ -333,7 +340,8 @@ class BookingOwnersService:
             target_id=booking_id,
             detail=f"{len(parties)} buyer(s) on booking {booking.booking_number}",
         )
-        await self.session.commit()
+        if commit:
+            await self.session.commit()
         return [
             PartyOut.model_validate(p, from_attributes=True)
             for p in await self.repo.parties(org, booking_id)
@@ -348,6 +356,8 @@ class BookingOwnersService:
         project_id: uuid.UUID,
         booking_id: uuid.UUID,
         body: DetailsUpdate,
+        *,
+        commit: bool = True,
     ) -> DetailsOut:
         org = ctx.organization.id
         booking = await self._booking(ctx, project_id, booking_id, lock=True)
@@ -399,7 +409,8 @@ class BookingOwnersService:
                 target_id=booking_id,
                 detail="Changed: " + (", ".join(changed) or "created"),
             )
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
         row = await self.repo.get_booking_row(org, project_id, booking_id, extended=True)
         if row is None:  # pragma: no cover - the booking was just locked
             raise NotFoundError("Booking not found.")

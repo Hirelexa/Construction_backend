@@ -45,6 +45,7 @@ from sqlalchemy.orm import aliased
 from app.core.errors import UnprocessableError
 from app.modules.sales.models import (
     Booking,
+    BookingDraft,
     BookingEvent,
     ChargeLine,
     CostSheet,
@@ -1054,6 +1055,32 @@ class SalesRepository:
                 BookingEvent.organization_id == org,
                 BookingEvent.booking_id == booking_id,
                 BookingEvent.event == "created",
+            )
+        )
+
+    # --- booking drafts -------------------------------------------------------------------------
+
+    async def get_draft(
+        self, org: uuid.UUID, project: uuid.UUID, user_id: uuid.UUID
+    ) -> BookingDraft | None:
+        return await self.session.scalar(
+            select(BookingDraft).where(
+                BookingDraft.organization_id == org,
+                BookingDraft.project_id == project,
+                BookingDraft.user_id == user_id,
+            )
+        )
+
+    async def add_draft(self, draft: BookingDraft) -> None:
+        self.session.add(draft)
+        await self.session.flush()
+
+    async def delete_draft(self, org: uuid.UUID, project: uuid.UUID, user_id: uuid.UUID) -> None:
+        await self.session.execute(
+            delete(BookingDraft).where(
+                BookingDraft.organization_id == org,
+                BookingDraft.project_id == project,
+                BookingDraft.user_id == user_id,
             )
         )
 

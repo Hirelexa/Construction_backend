@@ -1,0 +1,116 @@
+"""The company logo of the caller's organization. HTTP only: the rules are in ``organization_logo``.
+
+GET is open to every signed-in user of the organization; changing or removing the logo needs
+``roles:manage`` (Administrators). Support sets a logo through ``/internal/v1`` instead.
+"""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, File, Header, Response, UploadFile, status
+
+from app.api.deps import SessionDep
+from app.core.errors import ErrorResponse
+from app.core.files import FileStorage, LocalStorage
+from app.modules.auth.auth_service import AuthContext
+from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
+from app.modules.auth.organization_logo import OrganizationLogoService
+from app.modules.auth.schemas import LogoVersionOut
+
+router = APIRouter(
+    prefix="/organization",
+    tags=["organization"],
+    responses={401: {"model": ErrorResponse}},
+)
+
+ManageLogo: Any = require_permission("roles:manage")
+UPLOAD_ERRORS: dict[int | str, dict[str, Any]] = {
+    403: {"model": ErrorResponse},
+    413: {"model": ErrorResponse},
+    415: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+}
+
+
+def get_logo_storage(settings: SettingsDep) -> FileStorage:
+    return LocalStorage(settings.storage_dir)
+
+
+def get_logo_service(
+    session: SessionDep, storage: Annotated[FileStorage, Depends(get_logo_storage)]
+) -> OrganizationLogoService:
+    return OrganizationLogoService(session, storage)
+
+
+LogoServiceDep = Annotated[OrganizationLogoService, Depends(get_logo_service)]
+
+
+def etag_for(version: int) -> str:
+    return f'"{version}"'
+
+
+def matches(if_none_match: str | None, etag: str) -> bool:
+    """Whether an ``If-None-Match`` header names this ETag (a weak ``W/`` prefix is ignored)."""
+    if if_none_match is None:
+        return False
+    for candidate in if_none_match.split(","):
+        candidate = candidate.strip()
+        if candidate == "*" or candidate.removeprefix("W/") == etag:
+            return True
+    return False
+
+
+@router.get(
+    "/logo",
+    responses={
+        200: {"content": {"image/png": {}, "image/jpeg": {}}},
+        304: {"description": "The logo has not changed."},
+        404: {"model": ErrorResponse},
+    },
+    response_class=Response,
+)
+async def get_logo(
+    context: CurrentAuth,
+    service: LogoServiceDep,
+    if_none_match: Annotated[str | None, Header()] = None,
+) -> Response:
+    """The logo's bytes. Cache by version: the ETag changes whenever the logo does.
+
+    A ``?v=<n>`` query (a cache buster) is ignored.
+    """
+    info = await service.info(context.organization.id)
+    etag = etag_for(info.version)
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "private, no-cache",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "inline",
+    }
+    if matches(if_none_match, etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    return Response(content=await service.load(info), media_type=info.content_type, headers=headers)
+
+
+@router.put("/logo", response_model=LogoVersionOut, responses=UPLOAD_ERRORS)
+async def put_logo(
+    context: Annotated[AuthContext, ManageLogo],
+    service: LogoServiceDep,
+    client: ClientDep,
+    file: Annotated[UploadFile, File()],
+) -> LogoVersionOut:
+    """Set or replace the logo. A PNG or JPEG of at most 2 MB, 16 to 4000 pixels on each side."""
+    version = await service.replace(
+        context.organization.id, file, context.audit(ip=client.ip, request_id=client.request_id)
+    )
+    return LogoVersionOut(logo_version=version)
+
+
+@router.delete(
+    "/logo", status_code=status.HTTP_204_NO_CONTENT, responses={403: {"model": ErrorResponse}}
+)
+async def delete_logo(
+    context: Annotated[AuthContext, ManageLogo], service: LogoServiceDep, client: ClientDep
+) -> None:
+    """Remove the logo. Safe to call when there is none."""
+    await service.remove(
+        context.organization.id, context.audit(ip=client.ip, request_id=client.request_id)
+    )

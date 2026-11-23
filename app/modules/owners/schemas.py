@@ -64,7 +64,10 @@ class _Out(BaseModel):
 
 
 class CustomerFields(_In):
+    salutation: Annotated[str, StringConstraints(max_length=10)] | None = None
     full_name: Name | None = None
+    relation_type: Literal["son_of", "daughter_of", "wife_of", "husband_of"] | None = None
+    relative_name: Name | None = None
     email: (
         Annotated[str, StringConstraints(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
         | None
@@ -73,6 +76,7 @@ class CustomerFields(_In):
     alternate_phone: Annotated[str, StringConstraints(max_length=25)] | None = None
     date_of_birth: date | None = None
     address_line: Annotated[str, StringConstraints(max_length=300)] | None = None
+    landmark: Annotated[str, StringConstraints(max_length=150)] | None = None
     city: Short | None = None
     state: Short | None = None
     postal_code: Annotated[str, StringConstraints(max_length=20)] | None = None
@@ -119,12 +123,16 @@ class CustomerActionRequest(_In):
 
 class CustomerOut(_Out):
     id: uuid.UUID
+    salutation: str | None = None
     full_name: str
+    relation_type: str | None = None
+    relative_name: str | None = None
     email: str | None
     phone: str | None
     alternate_phone: str | None
     date_of_birth: date | None
     address_line: str | None
+    landmark: str | None = None
     city: str | None
     state: str | None
     postal_code: str | None
@@ -273,6 +281,7 @@ class DetailsFields(BaseModel):
     loan_sanctioned_amount: Decimal | None
     corpus_fund: Decimal | None
     maintenance_deposit: Decimal | None
+    caution_deposit: Decimal | None
     relationship_manager_id: uuid.UUID | None
     relationship_manager: str | None
     possession_date: date | None
@@ -299,6 +308,7 @@ class DetailsUpdate(_In):
     ) = None
     corpus_fund: Money | None = None
     maintenance_deposit: Money | None = None
+    caution_deposit: Money | None = None
     relationship_manager_id: uuid.UUID | None = None
     possession_date: date | None = None
 

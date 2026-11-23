@@ -31,6 +31,13 @@ class OrganizationOut(BaseModel):
     id: uuid.UUID
     name: str
     slug: str
+    # The version of the company logo, or null when there is none. Fetch GET /organization/logo
+    # and cache the image by this number.
+    logo_version: int | None
+
+
+class LogoVersionOut(BaseModel):
+    logo_version: int
 
 
 class UserOut(BaseModel):

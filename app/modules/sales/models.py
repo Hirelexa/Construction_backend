@@ -328,6 +328,12 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("token_amount >= 0", name="token_amount"),
         CheckConstraint("agreement_value > 0", name="agreement_positive"),
         CheckConstraint("token_amount <= agreement_value", name="token_within_value"),
+        CheckConstraint("gst_rate >= 0 AND gst_rate <= 100", name="gst_rate"),
+        CheckConstraint("parking_type IN ('open', 'covered')", name="parking_type"),
+        CheckConstraint("parking_slots >= 1 AND parking_slots <= 20", name="parking_slots"),
+        CheckConstraint(
+            "(parking_type IS NULL) = (parking_slots IS NULL)", name="parking_entitlement"
+        ),
         CheckConstraint("(status = 'registered') = (registered_on IS NOT NULL)", name="registered"),
         CheckConstraint(
             "(status = 'cancelled') = (cancelled_at IS NOT NULL) "
@@ -400,8 +406,56 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_by: Mapped[uuid.UUID | None] = _user()
     cancel_reason: Mapped[str | None] = mapped_column(String(300))
+    # The booking form's terms (docs/SALES_REQUIREMENTS.md): the GST rate the server applied, the
+    # parking entitlement (bays are allotted later through Inventory), and what the buyer agreed to.
+    gst_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    parking_type: Mapped[str | None] = mapped_column(String(10))
+    parking_slots: Mapped[int | None] = mapped_column(SmallInteger)
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    terms_accepted_by: Mapped[uuid.UUID | None] = _user()
+    form_signed: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    internal_notes: Mapped[str | None] = mapped_column(String(1000))
+    aos_due_on: Mapped[date | None] = mapped_column(Date)
     created_by: Mapped[uuid.UUID | None] = _user()
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+
+
+class BookingDraft(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A person's unfinished booking form for a project: one per person and project. The unit it
+    names is held for that person while the draft lives. PAN and Aadhaar are never stored here."""
+
+    __tablename__ = "booking_drafts"
+    __table_args__ = (
+        CheckConstraint("octet_length(payload::text) <= 20000", name="payload_size"),
+        UniqueConstraint("project_id", "user_id", name="uq_booking_drafts_project_id_user_id"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_booking_drafts_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["lead_id", "project_id", "organization_id"],
+            ["leads.id", "leads.project_id", "leads.organization_id"],
+            ondelete="CASCADE",
+            name="fk_booking_drafts_lead_id_leads",
+        ),
+        ForeignKeyConstraint(
+            ["unit_id", "project_id", "organization_id"],
+            ["units.id", "units.project_id", "units.organization_id"],
+            ondelete="CASCADE",
+            name="fk_booking_drafts_unit_id_units",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
 
 class ChargeLine(UUIDPrimaryKeyMixin, Base):

@@ -686,10 +686,13 @@ class BillingService(FinanceBase):
         data: PaymentCreate,
         key: str,
         client: ClientInfo,
+        *,
+        commit: bool = True,
     ) -> tuple[PaymentRow, bool]:
         """Record money received from a buyer, as a receipt, with optional allocations. The same
         cheque or UTR cannot be recorded twice for a project, and cash is limited per booking per
-        day."""
+        day. ``commit=False`` leaves the transaction open for the caller (the booking form records
+        the booking amount in the same transaction as the booking)."""
         project = await self.project(auth, project_id)
         org = auth.organization.id
         fingerprint = request_hash(str(project_id), data.model_dump(mode="json"))
@@ -729,6 +732,7 @@ class BillingService(FinanceBase):
             reference=data.reference,
             instrument_date=data.instrument_date,
             received_on=data.received_on,
+            drawee_bank=data.drawee_bank,
             bank_account_id=data.bank_account_id,
             note=data.note,
             idempotency_key=key,
@@ -751,7 +755,8 @@ class BillingService(FinanceBase):
                 target_type="payment",
                 target_id=payment.id,
             )
-        await self.commit()
+        if commit:
+            await self.commit()
         return await self._payment_row(auth, project_id, payment.id), created
 
     async def _allocate(

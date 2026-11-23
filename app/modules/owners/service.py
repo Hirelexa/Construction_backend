@@ -224,6 +224,20 @@ class CustomerService:
                     stored = json.loads(stored)
                 return int(previous.response_code), dict(stored)
 
+        customer = await self.create_in_transaction(ctx, client, data)
+        body = customer_out(customer).model_dump(mode="json")
+        if stored_key:
+            await self.repo.put_idempotent(stored_key, request_hash, 201, body)
+        await self.session.commit()
+        return 201, body
+
+    async def create_in_transaction(
+        self, ctx: AuthContext, client: ClientInfo, data: CustomerCreate
+    ) -> Customer:
+        """Check and add the customer and write the audit entry, without committing. ``create``
+        commits after it; the booking form calls it inside its own transaction, so the booking, its
+        buyers and its payment are saved together or not at all."""
+        org = ctx.organization.id
         if not data.phone and not data.email:
             raise UnprocessableError("Give a phone number or an email address.")
         sealed = None
@@ -243,12 +257,16 @@ class CustomerService:
 
         customer = Customer(
             organization_id=org,
+            salutation=data.salutation,
             full_name=data.full_name,
+            relation_type=data.relation_type,
+            relative_name=data.relative_name,
             email=data.email,
             phone_e164=data.phone,
             alternate_phone=data.alternate_phone,
             date_of_birth=data.date_of_birth,
             address_line=data.address_line,
+            landmark=data.landmark,
             city=data.city,
             state=data.state,
             postal_code=data.postal_code,
@@ -282,11 +300,7 @@ class CustomerService:
             target_id=customer.id,
             detail="Customer created",
         )
-        body = customer_out(customer).model_dump(mode="json")
-        if stored_key:
-            await self.repo.put_idempotent(stored_key, request_hash, 201, body)
-        await self.session.commit()
-        return 201, body
+        return customer
 
     # --- edit -------------------------------------------------------------------------------
 
@@ -311,12 +325,16 @@ class CustomerService:
                 changed.append(field_name)
 
         simple = {
+            "salutation": "salutation",
             "full_name": "full_name",
+            "relation_type": "relation_type",
+            "relative_name": "relative_name",
             "email": "email",
             "phone": "phone_e164",
             "alternate_phone": "alternate_phone",
             "date_of_birth": "date_of_birth",
             "address_line": "address_line",
+            "landmark": "landmark",
             "city": "city",
             "state": "state",
             "postal_code": "postal_code",
