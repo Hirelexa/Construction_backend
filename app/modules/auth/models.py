@@ -36,6 +36,7 @@ AUDIT_CATEGORIES = (
     "Leads",
     "Sales",
     "Finance",
+    "Organization",
 )
 
 
@@ -43,11 +44,24 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """A customer account. Created only by support; everything else belongs to one organization."""
 
     __tablename__ = "organizations"
-    __table_args__ = (CheckConstraint("status in ('active', 'suspended')", name="status"),)
+    __table_args__ = (
+        CheckConstraint("status in ('active', 'suspended')", name="status"),
+        CheckConstraint(
+            "logo_content_type in ('image/png', 'image/jpeg')", name="logo_content_type"
+        ),
+        CheckConstraint("logo_version >= 0", name="logo_version"),
+        CheckConstraint("(logo_key IS NULL) = (logo_content_type IS NULL)", name="logo_pair"),
+    )
 
     name: Mapped[str] = mapped_column(String(200))
     slug: Mapped[str] = mapped_column(String(80), unique=True)
     status: Mapped[str] = mapped_column(String(20), server_default="active")
+    # The company logo (one per organization). The file lives in the file storage under
+    # ``logo_key``; ``logo_version`` only ever goes up, so clients can cache by it.
+    logo_key: Mapped[str | None] = mapped_column(String(80))
+    logo_content_type: Mapped[str | None] = mapped_column(String(20))
+    logo_version: Mapped[int] = mapped_column(server_default=text("0"))
+    logo_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Role(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -108,7 +122,7 @@ class AuditLog(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         CheckConstraint(
             "category in ('Roles', 'Users', 'Security', 'Inventory', 'Marketing', 'Partners', "
-            "'Owners', 'Leads', 'Sales', 'Finance')",
+            "'Owners', 'Leads', 'Sales', 'Finance', 'Organization')",
             name="category",
         ),
         Index("ix_audit_log_org_created", "organization_id", text("created_at DESC")),

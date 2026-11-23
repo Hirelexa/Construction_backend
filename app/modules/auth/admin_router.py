@@ -265,6 +265,7 @@ Category = Literal[
     "Leads",
     "Sales",
     "Finance",
+    "Organization",
 ]
 
 
