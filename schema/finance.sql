@@ -13,6 +13,15 @@
 -- received, pending, overdue, cash in hand, P&L) are NOT stored: they are worked out when read. The only stored
 -- running figures are invoices.received_amount and payments.allocated_amount, and the database keeps those exact.
 -- These are customer invoices and the project's own books. They are not vendor invoices and not a GST return.
+--
+-- Built in migration 0015 (see app/modules/finance/models.py). Where the migration differs from this first
+-- design, the difference is marked "built:" below. In short: invoices, payments, expenses and investments carry
+-- an idempotency key and request hash (one key per organization) instead of using the shared idempotency_keys
+-- table, which is not tenant scoped; the digits and hashes are varchar with checks; keyset indexes are ascending
+-- (Postgres reads them backwards); every id defaults to gen_random_uuid(); the link on commission_installments is
+-- not added yet, because the partner commission installments are not built; and the audit_log category list also
+-- keeps Partners and Owners. A booking's schedule is locked at its first invoice, even a void one: an invoice is
+-- a record and keeps pointing at its milestone (a service rule, not a database one).
 
 -- ---------------------------------------------------------------------------
 -- Numbering
@@ -177,6 +186,9 @@ CREATE TABLE invoices (
   series            varchar(10)  NOT NULL,
   seq               bigint       NOT NULL CHECK (seq > 0),
   invoice_number    varchar(40)  NOT NULL,
+  -- built: a repeated Idempotency-Key returns this invoice; the same key with another body is a 409.
+  idempotency_key   varchar(100),
+  request_hash      varchar(64),
   billed_to_name    varchar(200) NOT NULL,                  -- copied from the booking, so the paper never changes
   billed_to_address varchar(500),
   agreement_value   numeric(14,2) NOT NULL CHECK (agreement_value > 0),
@@ -211,7 +223,10 @@ CREATE TABLE invoices (
 CREATE UNIQUE INDEX uq_invoices_one_live_per_milestone ON invoices (milestone_id)
   WHERE milestone_id IS NOT NULL AND voided_at IS NULL;
 CREATE INDEX ix_invoices_booking ON invoices (booking_id, due_date);
-CREATE INDEX ix_invoices_keyset ON invoices (project_id, issued_on DESC, id DESC);
+CREATE UNIQUE INDEX uq_invoices_idempotency ON invoices (organization_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;                       -- built
+-- built: ascending, read backwards for ORDER BY issued_on DESC, id DESC.
+CREATE INDEX ix_invoices_keyset ON invoices (project_id, issued_on, id);
 -- Open and overdue lists look only at what is not fully paid.
 CREATE INDEX ix_invoices_open ON invoices (project_id, due_date) WHERE voided_at IS NULL AND received_amount < total_amount;
 
@@ -242,7 +257,7 @@ CREATE TABLE bank_accounts (
   project_id       uuid         NOT NULL,
   name             varchar(100) NOT NULL,                   -- 'Collections', 'RERA escrow'
   bank_name        varchar(100) NOT NULL,
-  account_last4    char(4)      NOT NULL,                   -- the number itself is never stored
+  account_last4    varchar(4)   NOT NULL CHECK (account_last4 ~ '^[0-9]{4}$'),   -- built: the number itself is never stored
   account_type     varchar(10)  NOT NULL CHECK (account_type IN ('current', 'escrow', 'savings')),
   opening_balance  numeric(14,2) NOT NULL DEFAULT 0,        -- may be negative for an overdraft
   opening_date     date         NOT NULL,
@@ -269,6 +284,8 @@ CREATE TABLE payments (
   receipt_series    varchar(10)  NOT NULL,
   receipt_seq       bigint       NOT NULL CHECK (receipt_seq > 0),
   receipt_number    varchar(40)  NOT NULL,
+  idempotency_key   varchar(100),                           -- built, as on invoices
+  request_hash      varchar(64),
   payer_name        varchar(200) NOT NULL,
   amount            numeric(14,2) NOT NULL CHECK (amount > 0),
   mode              varchar(15)  NOT NULL
@@ -303,7 +320,9 @@ CREATE TABLE payments (
 CREATE UNIQUE INDEX uq_payments_reference ON payments (project_id, mode, reference, amount)
   WHERE reference IS NOT NULL AND status = 'recorded';
 CREATE INDEX ix_payments_booking ON payments (booking_id, received_on DESC);
-CREATE INDEX ix_payments_keyset ON payments (project_id, received_on DESC, id DESC);
+CREATE UNIQUE INDEX uq_payments_idempotency ON payments (organization_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;                       -- built
+CREATE INDEX ix_payments_keyset ON payments (project_id, received_on, id);   -- built: ascending
 CREATE INDEX ix_payments_unallocated ON payments (booking_id) WHERE status = 'recorded' AND allocated_amount < amount;
 CREATE INDEX ix_payments_bank_date ON payments (bank_account_id, received_on) WHERE bank_account_id IS NOT NULL;
 
@@ -427,6 +446,8 @@ CREATE TABLE investments (
   invested_on      date         NOT NULL,
   interest_rate    numeric(5,2) CHECK (interest_rate >= 0 AND interest_rate <= 100),   -- loans only
   note             varchar(300),
+  idempotency_key  varchar(100),                            -- built, as on invoices
+  request_hash     varchar(64),
   created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
   voided_at        timestamptz,
   voided_by        uuid REFERENCES users (id) ON DELETE SET NULL,
@@ -439,6 +460,8 @@ CREATE TABLE investments (
   FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
 );
 CREATE INDEX ix_investments_project_date ON investments (project_id, invested_on) WHERE voided_at IS NULL;
+CREATE UNIQUE INDEX uq_investments_idempotency ON investments (organization_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;                       -- built
 CREATE TRIGGER investments_frozen BEFORE UPDATE ON investments
   FOR EACH ROW EXECUTE FUNCTION finance_record_frozen('voided_at', 'voided_by', 'void_reason', 'note', 'updated_at');
 
@@ -472,7 +495,9 @@ CREATE TABLE expenses (
   bank_account_id  uuid,                                    -- the account it was paid from; NULL for cash
   reference        varchar(100),
   note             varchar(300),
-  proof_document_id uuid,
+  proof_document_id uuid,                                   -- built: the column exists; the API takes no scan yet
+  idempotency_key  varchar(100),                            -- built, as on invoices
+  request_hash     varchar(64),
   created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
   voided_at        timestamptz,
   voided_by        uuid REFERENCES users (id) ON DELETE SET NULL,
@@ -490,7 +515,9 @@ CREATE TABLE expenses (
 );
 CREATE INDEX ix_expenses_project_date ON expenses (project_id, expense_date) WHERE voided_at IS NULL;
 CREATE INDEX ix_expenses_head ON expenses (project_id, head_id, expense_date) WHERE voided_at IS NULL;
-CREATE INDEX ix_expenses_keyset ON expenses (project_id, expense_date DESC, id DESC);
+CREATE INDEX ix_expenses_keyset ON expenses (project_id, expense_date, id);   -- built: ascending
+CREATE UNIQUE INDEX uq_expenses_idempotency ON expenses (organization_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;                       -- built
 CREATE INDEX ix_expenses_settlement ON expenses (settlement_id) WHERE settlement_id IS NOT NULL AND voided_at IS NULL;
 CREATE TRIGGER expenses_frozen BEFORE UPDATE ON expenses
   FOR EACH ROW EXECUTE FUNCTION finance_record_frozen('voided_at', 'voided_by', 'void_reason', 'note', 'proof_document_id', 'updated_at');
@@ -525,6 +552,9 @@ CREATE CONSTRAINT TRIGGER expenses_refund_total AFTER INSERT OR UPDATE OR DELETE
 
 -- A commission payment (schema/partners.sql) is also an outflow. Paying an installment creates its expense in the
 -- same transaction, and the installment points at it. Existing paid installments are backfilled in the migration.
+-- built: NOT APPLIED YET. The partner commission installments are not built, so there is no table to alter. The
+-- "Partner commission" expense head exists (kind commission) and the P&L already counts it; this statement and the
+-- payout service are added by the migration that builds the installments.
 ALTER TABLE commission_installments ADD COLUMN expense_id uuid;
 ALTER TABLE commission_installments
   ADD CONSTRAINT fk_installments_expense FOREIGN KEY (expense_id, organization_id) REFERENCES expenses (id, organization_id),
@@ -557,7 +587,7 @@ CREATE TABLE bank_statements (
   period_start     date         NOT NULL,
   period_end       date         NOT NULL,
   file_name        varchar(255) NOT NULL,                   -- for display only
-  sha256           char(64)     NOT NULL,
+  sha256           varchar(64)  NOT NULL,                   -- built: varchar, not char
   line_count       integer      NOT NULL CHECK (line_count >= 0),
   uploaded_by      uuid REFERENCES users (id) ON DELETE SET NULL,
   created_at       timestamptz  NOT NULL DEFAULT now(),
@@ -580,7 +610,7 @@ CREATE TABLE bank_statement_lines (
   debit            numeric(14,2) NOT NULL DEFAULT 0 CHECK (debit >= 0),    -- money out of the account
   credit           numeric(14,2) NOT NULL DEFAULT 0 CHECK (credit >= 0),   -- money into the account
   balance          numeric(14,2),
-  line_hash        char(64)     NOT NULL,
+  line_hash        varchar(64)  NOT NULL,                   -- built: varchar, not char
   CONSTRAINT ck_bank_lines_one_side CHECK ((debit > 0) <> (credit > 0)),
   UNIQUE (bank_account_id, line_hash),
   UNIQUE (id, organization_id),
@@ -780,6 +810,8 @@ CREATE TRIGGER reconciliation_matches_period_guard BEFORE INSERT OR UPDATE OR DE
 -- completion_snapshots, bank_statements, bank_statement_lines, bank_adjustments, reconciliation_matches,
 -- reconciliation_periods.
 --
--- Also needed in the auth schema: add 'Finance' to audit_log.category's CHECK list.
--- Idempotency for raising an invoice, recording a payment and recording an expense reuses idempotency_keys from
--- schema/auth.sql.
+-- Also done in migration 0015: 'Finance' added to audit_log.category's CHECK list (see schema/auth.sql), and the
+-- finance permission keys renamed on existing roles (record becomes payments, reports is dropped; expenses,
+-- manage and close_period are new).
+-- Idempotency for raising an invoice, recording a payment, an expense and an investment is the idempotency_key and
+-- request_hash columns above (not the auth idempotency_keys table).

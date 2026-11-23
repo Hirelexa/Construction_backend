@@ -1,6 +1,7 @@
 # Leads and lead sources: requirements
 
-Status: proposal for review. Nothing here is implemented yet. Schema: `schema/leads.sql`.
+Status: implemented in `app/modules/leads/` (migration `0009`). Schema: `schema/leads.sql`. Section 17 lists
+what was built differently from this document and what is left.
 
 ## 1. Purpose and dependencies
 
@@ -314,3 +315,23 @@ Module `app/modules/leads/`, same layout as the other modules, with:
 - Sources and sub-sources are shared by the organization. Round robin and intake keys are per project.
 - Archive replaces delete, and anonymise handles erasure requests.
 - Round robin is optional per source and off by default.
+
+## 17. As built: differences and what is left
+
+- **Import is CSV only.** XLSX needs a spreadsheet reader (a new dependency) and was left out. Columns are matched by
+  common header names (`name`, `mobile`, `email`, `source`, `campaign`, ...) instead of a user-drawn mapping.
+  A row whose phone is present but invalid is an error, unlike intake, which keeps the lead if the email is good.
+- **Intake does not write `audit_log` rows.** There is no signed-in user to attribute them to. The lead's
+  activity log records `intake:<source>` and `lead_intake_events` records every call.
+- **Merge leaves the merged lead's activities where they are.** `lead_activities` is append-only (a trigger), so
+  they cannot be moved. The survivor's detail reads them through the merge link. Duplicates log rows are moved.
+- **The trigram name index exists only in the migration.** Alembic cannot compare an operator-class expression
+  index, so `migrations/env.py` skips `ix_leads_name_trgm` in `alembic check`.
+- **Permissions.** `sales:view_all`, `sales:assign`, `sales:import`, `sales:export` and `sales:sources` are in the
+  catalogue (keys use `:`). The Sales executive default role no longer holds every `sales:` key: it keeps view,
+  edit, convert and book, so a sales executive sees only the leads they own or created. Migration `0009` adds the
+  new keys to existing "Project manager" roles. The frontend's permission list must gain the same five keys.
+- **Operations.** `python -m app.cli purge-expired` also clears intake payloads older than
+  `INTAKE_PAYLOAD_RETENTION_DAYS` (90). Other settings: `DEFAULT_PHONE_REGION` (`IN`),
+  `INTAKE_RATE_PER_MINUTE` (120 per key). A wrong key counts against the caller's address (20 per minute).
+- **Not built:** the frontend screens (build order step 7), XLSX import, a platform-signature adapter.

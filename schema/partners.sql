@@ -10,8 +10,9 @@
 --
 -- Personal and bank data: the PAN and the bank account number are stored encrypted by the application, with the
 -- last characters kept for display. Money is numeric(14,2) and percentages numeric(5,2), never floating point.
-
-CREATE EXTENSION IF NOT EXISTS btree_gist;
+--
+-- Implemented so far (migration 0010): partner_counters, partners, commission_rules, commission_rule_tranches,
+-- partner_projects. The rest of this file waits for leads, sales, owners and finance.
 
 -- ---------------------------------------------------------------------------
 -- Partners
@@ -70,9 +71,11 @@ CREATE TABLE partners (
   CONSTRAINT ck_partners_bank_all_or_none CHECK (
     num_nonnulls(bank_account_encrypted, bank_key_id, bank_account_last4, bank_ifsc, bank_account_holder) IN (0, 5)
   ),
-  -- A partner cannot be made active without what is needed to pay and to report them.
+  -- A partner cannot be made active without what is needed to pay and to report them. A pending partner can be
+  -- terminated without them (a duplicate or abandoned entry).
   CONSTRAINT ck_partners_active_complete CHECK (
-    status = 'pending' OR (pan_hash IS NOT NULL AND bank_ifsc IS NOT NULL AND approved_at IS NOT NULL)
+    status IN ('pending', 'terminated')
+    OR (pan_hash IS NOT NULL AND bank_ifsc IS NOT NULL AND approved_at IS NOT NULL)
   ),
   CONSTRAINT ck_partners_status_reason CHECK (status NOT IN ('suspended', 'terminated') OR status_reason IS NOT NULL),
   CONSTRAINT ck_partners_has_contact CHECK (phone_e164 IS NOT NULL OR email IS NOT NULL),
@@ -82,9 +85,10 @@ CREATE TABLE partners (
 CREATE UNIQUE INDEX uq_partners_pan ON partners (organization_id, pan_hash) WHERE pan_hash IS NOT NULL;
 CREATE UNIQUE INDEX uq_partners_rera ON partners (organization_id, rera_number) WHERE rera_number IS NOT NULL;
 CREATE INDEX ix_partners_status ON partners (organization_id, status);
--- The search box on the list: name, company, partner code.
-CREATE INDEX ix_partners_search_trgm ON partners USING gin
-  ((name || ' ' || COALESCE(company_name, '') || ' ' || partner_code) gin_trgm_ops);
+-- The search box on the list: name, company, partner code. Not created yet (see the requirements): the list is
+-- small and the search is a bounded ILIKE per organization.
+-- CREATE INDEX ix_partners_search_trgm ON partners USING gin
+--   ((name || ' ' || COALESCE(company_name, '') || ' ' || partner_code) gin_trgm_ops);
 CREATE INDEX ix_partners_labels ON partners USING gin (labels);
 CREATE INDEX ix_partners_source_manager ON partners (organization_id, source_manager_id) WHERE source_manager_id IS NOT NULL;
 CREATE INDEX ix_partners_locality ON partners (organization_id, locality) WHERE locality IS NOT NULL;
@@ -113,12 +117,31 @@ CREATE TABLE commission_rules (
   CONSTRAINT ck_commission_rules_period CHECK (effective_to IS NULL OR effective_to > effective_from),
   UNIQUE (project_id, name),
   UNIQUE (id, organization_id),
-  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE,
-  -- Two default rules of one project never apply on the same day.
-  CONSTRAINT ex_commission_rules_default_overlap EXCLUDE USING gist (
-    project_id WITH =, daterange(effective_from, effective_to, '[)') WITH &&
-  ) WHERE (is_default)
+  UNIQUE (id, project_id, organization_id),                 -- lets empanelment pin a rule to its own project
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
 );
+
+-- Two default rules of one project never apply on the same day. A trigger instead of an exclusion constraint, so
+-- no btree_gist extension is needed; the advisory lock serialises writers of one project.
+CREATE FUNCTION commission_rules_one_default() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT NEW.is_default THEN
+    RETURN NEW;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('commission_rules:' || NEW.project_id, 0));
+  IF EXISTS (
+    SELECT 1 FROM commission_rules r
+    WHERE r.project_id = NEW.project_id AND r.is_default AND r.id <> NEW.id
+      AND daterange(r.effective_from, r.effective_to, '[)') && daterange(NEW.effective_from, NEW.effective_to, '[)')
+  ) THEN
+    RAISE EXCEPTION 'ex_commission_rules_default_overlap: project % already has a default rule in this period',
+      NEW.project_id USING ERRCODE = '23P01';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER commission_rules_one_default BEFORE INSERT OR UPDATE ON commission_rules
+  FOR EACH ROW EXECUTE FUNCTION commission_rules_one_default();
 
 -- When the commission is paid, in parts. A rule's tranches add up to exactly 100 percent.
 CREATE TABLE commission_rule_tranches (
@@ -153,7 +176,8 @@ BEGIN
   END IF;
   SELECT COALESCE(sum(share_percent), 0) INTO total FROM commission_rule_tranches WHERE rule_id = target;
   IF total <> 100 THEN
-    RAISE EXCEPTION 'commission rule % tranches add up to % instead of 100', target, total;
+    RAISE EXCEPTION 'ck_commission_rule_tranches_total: commission rule % tranches add up to % instead of 100',
+      target, total USING ERRCODE = '23514';
   END IF;
   RETURN NULL;
 END;
@@ -181,7 +205,9 @@ CREATE TABLE partner_projects (
   UNIQUE (partner_id, project_id, organization_id),
   FOREIGN KEY (partner_id, organization_id)         REFERENCES partners (id, organization_id) ON DELETE CASCADE,
   FOREIGN KEY (project_id, organization_id)         REFERENCES projects (id, organization_id) ON DELETE CASCADE,
-  FOREIGN KEY (commission_rule_id, organization_id) REFERENCES commission_rules (id, organization_id)
+  -- The rule must be one of this project's rules.
+  FOREIGN KEY (commission_rule_id, project_id, organization_id)
+    REFERENCES commission_rules (id, project_id, organization_id)
 );
 CREATE INDEX ix_partner_projects_project ON partner_projects (project_id) WHERE is_active;
 

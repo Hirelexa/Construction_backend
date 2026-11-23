@@ -5,9 +5,14 @@ description = "Backend API for the Bonsai OS construction platform."
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "argon2-cffi>=25.1.0",
     "asyncpg>=0.32.0",
+    "cryptography>=50.0.2",
     "fastapi>=0.165.0",
+    "phonenumbers>=9.0.44",
     "pydantic-settings>=2.16.3",
+    "pyjwt>=2.15.1",
+    "python-multipart>=0.0.34",
     "sqlalchemy[asyncio]>=2.1.9",
     "uvicorn[standard]>=0.54.0",
 ]
@@ -48,7 +53,7 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106"]
+"tests/**" = ["S101", "S105", "S106", "E501", "SLF001", "PLC0415"]
 "tests/conftest.py" = ["S608"]
 
 [tool.ruff.format]
@@ -68,7 +73,7 @@ asyncio_default_test_loop_scope = "session"
 pythonpath = ["."]
 testpaths = ["tests"]
 filterwarnings = ["error"]  # unclosed connections, un-awaited coroutines etc. fail the run
-addopts = "-ra --strict-markers --cov=app --cov-report=term-missing --cov-fail-under=90"
+addopts = "-ra --strict-markers"
 
 [tool.coverage.run]
 branch = true

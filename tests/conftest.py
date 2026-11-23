@@ -13,6 +13,12 @@ TEST_DATABASE_URL = (
 )
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["ENVIRONMENT"] = "test"
+# A developer's .env may hold real SMTP settings; tests must never send real email.
+os.environ["SMTP_HOST"] = ""
+# Cheap argon2 parameters keep the suite fast; production-grade ones are checked in test_config.
+os.environ.setdefault("ARGON2_TIME_COST", "1")
+os.environ.setdefault("ARGON2_MEMORY_KIB", "1024")
+os.environ.setdefault("ARGON2_PARALLELISM", "1")
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
@@ -24,8 +30,10 @@ from sqlalchemy.engine import make_url  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
+from app.core.security.passwords import PasswordService  # noqa: E402
 from app.db.session import get_session  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.modules.auth.service import IdentityService  # noqa: E402
 
 
 def _alembic_config() -> Config:
@@ -57,12 +65,39 @@ def _ensure_database() -> None:
     asyncio.run(create())
 
 
+RLS_TESTER = "construction_rls_tester"
+
+
+def _ensure_rls_tester_role() -> None:
+    """A role that is NOT a superuser, so row level security really applies to it.
+
+    The test database user is a superuser, and superusers bypass RLS. Tests switch to this role
+    (``app_role`` fixture) to prove the policies work.
+    """
+    import asyncio
+
+    async def create() -> None:
+        engine = create_async_engine(get_settings().database_url, isolation_level="AUTOCOMMIT")
+        try:
+            async with engine.connect() as conn:
+                exists = await conn.scalar(
+                    text("select 1 from pg_roles where rolname = :n"), {"n": RLS_TESTER}
+                )
+                if not exists:
+                    await conn.execute(text(f"create role {RLS_TESTER} nologin"))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(create())
+
+
 @pytest.fixture(scope="session", autouse=True)
 def migrated_database() -> None:
     """Apply every migration once per run, so migrations are exercised by the whole suite."""
     get_settings.cache_clear()
     _ensure_database()
     command.upgrade(_alembic_config(), "head")
+    _ensure_rls_tester_role()
 
 
 @pytest_asyncio.fixture(scope="session")
@@ -95,3 +130,38 @@ async def client(session: AsyncSession) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as http:
         yield http
+
+
+class AppRole:
+    """Switch the current transaction to a non-superuser role so row level security applies."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def on(self) -> None:
+        # Grants are re-issued each time: the round-trip migration test recreates the tables.
+        for statement in (
+            f"grant usage on schema public to {RLS_TESTER}",
+            f"grant select, insert, update, delete on all tables in schema public to {RLS_TESTER}",
+            f"grant execute on all functions in schema public to {RLS_TESTER}",
+            f"set local role {RLS_TESTER}",
+        ):
+            await self.session.execute(text(statement))
+
+    async def off(self) -> None:
+        await self.session.execute(text("reset role"))
+
+
+@pytest_asyncio.fixture
+async def app_role(session: AsyncSession) -> AppRole:
+    return AppRole(session)
+
+
+@pytest.fixture(scope="session")
+def passwords() -> PasswordService:
+    return PasswordService(time_cost=1, memory_kib=1024, parallelism=1)
+
+
+@pytest_asyncio.fixture
+async def identity(session: AsyncSession, passwords: PasswordService) -> IdentityService:
+    return IdentityService(session, passwords)

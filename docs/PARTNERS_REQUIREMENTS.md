@@ -1,6 +1,26 @@
 # Partners: requirements
 
-Status: proposal for review. Nothing here is implemented yet. Schema: `schema/partners.sql`.
+Status: **partly implemented** (migration 0010, `app/modules/partners`). Schema: `schema/partners.sql`.
+
+| Part | Status |
+|---|---|
+| Partners, codes, onboarding, status actions, encrypted PAN and bank, reveal (sections 2, 3) | Done |
+| Partner List, facets, CSV download, bulk actions, profile without the summary (section 7) | Done |
+| Empanelment and commission rules with tranches (section 5, `PUT .../projects`, rule endpoints) | Done |
+| Attribution, commissions, installments, payouts, statement, report, summary, partner documents | Waits for leads, sales (bookings), owners (documents) and finance |
+
+Choices made while building the first part (change here if wrong):
+- `partners.code_prefix` and `partners.require_rera` are environment settings (`PARTNER_CODE_PREFIX`,
+  `PARTNER_REQUIRE_RERA`) until organization settings exist, so they apply to every organization.
+- Download is CSV only; XLSX would need a spreadsheet library. The rows are capped at 50,000 and read
+  in one bounded query, then encoded in batches.
+- The trigram search index is left out: the list is small and the search is a bounded `ILIKE` per
+  organization. Add it with the statement or report endpoints if search gets slow.
+- Setting `tds_percent` needs `finance:payments` as well as `partners:manage` ("set by the finance team").
+- The Project manager role gets `partners:view`, `partners:manage` and `partners:approve`; the Viewer
+  gets `partners:view`. Commission approval, payment and bank reveal stay with the Administrator.
+- A `collection_percent` tranche is refused (422) until finance records payments.
+- Partner create does not take an `Idempotency-Key` yet; the payout `pay` call will.
 
 Partners are the channel partners and brokers who bring buyers. This feature covers who they are, which projects they
 may work on, which leads and bookings came from them, and the commission they earn and are paid.

@@ -5,7 +5,7 @@ Raise an ``AppError`` subclass from services; handlers translate everything else
 """
 
 import logging
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -33,11 +33,47 @@ class AppError(Exception):
     status_code = 500
     code = "internal_error"
     message = "Something went wrong."
+    # Headers every response of this error type carries, e.g. WWW-Authenticate on a 401.
+    default_headers: ClassVar[dict[str, str]] = {}
 
-    def __init__(self, message: str | None = None, *, details: list[dict[str, Any]] | None = None):
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        details: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
+    ):
         super().__init__(message or self.message)
         self.message = message or self.message
         self.details = details
+        self.headers = {**self.default_headers, **(headers or {})}
+
+
+class UnauthorizedError(AppError):
+    """Not authenticated (no, bad or expired credentials)."""
+
+    status_code = 401
+    code = "unauthorized"
+    message = "Authentication is required."
+    default_headers: ClassVar[dict[str, str]] = {"WWW-Authenticate": "Bearer"}
+
+
+class ForbiddenError(AppError):
+    """Authenticated, but not allowed to do this."""
+
+    status_code = 403
+    code = "forbidden"
+    message = "You do not have permission to do this."
+
+
+class RateLimitedError(AppError):
+    status_code = 429
+    code = "rate_limited"
+    message = "Too many requests. Try again later."
+
+    def __init__(self, retry_after: int, message: str | None = None):
+        super().__init__(message, headers={"Retry-After": str(max(1, retry_after))})
+        self.retry_after = max(1, retry_after)
 
 
 class NotFoundError(AppError):
@@ -64,6 +100,7 @@ def _response(
     code: str,
     message: str,
     details: list[dict[str, Any]] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "-")
     body = ErrorResponse(
@@ -72,13 +109,13 @@ def _response(
     return JSONResponse(
         status_code=status_code,
         content=body.model_dump(),
-        headers={"X-Request-ID": request_id},
+        headers={**(headers or {}), "X-Request-ID": request_id},
     )
 
 
 async def _handle_app_error(request: Request, exc: Exception) -> JSONResponse:
     err = cast(AppError, exc)
-    return _response(request, err.status_code, err.code, err.message, err.details)
+    return _response(request, err.status_code, err.code, err.message, err.details, err.headers)
 
 
 async def _handle_validation_error(request: Request, exc: Exception) -> JSONResponse:

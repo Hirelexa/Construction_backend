@@ -6,14 +6,19 @@ from fastapi import APIRouter, Depends, Response, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
+from app.modules.auth.dependencies import CurrentAuth, require_permission
 from app.modules.projects.schemas import ProjectCreate, ProjectRead, ProjectUpdate
 from app.modules.projects.service import ProjectService
 
+# Reading needs only a signed-in member: everyone sees all projects of their organization
+# (docs/AUTH_REQUIREMENTS.md section 13). The catalogue has no projects permission yet, so changing
+# projects needs site configuration rights until one is defined.
 router = APIRouter(
     prefix="/projects",
     tags=["projects"],
-    responses={422: {"model": ErrorResponse}},
+    responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
 )
+Writer = require_permission("roles:manage")
 
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
 
@@ -29,15 +34,20 @@ ServiceDep = Annotated[ProjectService, Depends(get_service)]
     "",
     response_model=ProjectRead,
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"model": ErrorResponse}},
+    dependencies=[Writer],
+    responses={403: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
 )
-async def create_project(data: ProjectCreate, service: ServiceDep) -> ProjectRead:
-    return ProjectRead.model_validate(await service.create(data))
+async def create_project(
+    data: ProjectCreate, service: ServiceDep, auth: CurrentAuth
+) -> ProjectRead:
+    return ProjectRead.model_validate(await service.create(data, auth.organization.id))
 
 
 @router.get("", response_model=Page[ProjectRead])
-async def list_projects(page: PageQuery, service: ServiceDep) -> Page[ProjectRead]:
-    projects, total = await service.list(limit=page.limit, offset=page.offset)
+async def list_projects(
+    page: PageQuery, service: ServiceDep, auth: CurrentAuth
+) -> Page[ProjectRead]:
+    projects, total = await service.list(auth.organization.id, limit=page.limit, offset=page.offset)
     return Page[ProjectRead](
         items=[ProjectRead.model_validate(p) for p in projects],
         total=total,
@@ -47,18 +57,25 @@ async def list_projects(page: PageQuery, service: ServiceDep) -> Page[ProjectRea
 
 
 @router.get("/{project_id}", response_model=ProjectRead, responses=NOT_FOUND)
-async def get_project(project_id: uuid.UUID, service: ServiceDep) -> ProjectRead:
-    return ProjectRead.model_validate(await service.get(project_id))
+async def get_project(project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth) -> ProjectRead:
+    return ProjectRead.model_validate(await service.get(auth.organization.id, project_id))
 
 
-@router.patch("/{project_id}", response_model=ProjectRead, responses=NOT_FOUND)
+@router.patch(
+    "/{project_id}", response_model=ProjectRead, dependencies=[Writer], responses=NOT_FOUND
+)
 async def update_project(
-    project_id: uuid.UUID, data: ProjectUpdate, service: ServiceDep
+    project_id: uuid.UUID, data: ProjectUpdate, service: ServiceDep, auth: CurrentAuth
 ) -> ProjectRead:
-    return ProjectRead.model_validate(await service.update(project_id, data))
+    return ProjectRead.model_validate(await service.update(auth.organization.id, project_id, data))
 
 
-@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT, responses=NOT_FOUND)
-async def delete_project(project_id: uuid.UUID, service: ServiceDep) -> Response:
-    await service.delete(project_id)
+@router.delete(
+    "/{project_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Writer],
+    responses=NOT_FOUND,
+)
+async def delete_project(project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth) -> Response:
+    await service.delete(auth.organization.id, project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

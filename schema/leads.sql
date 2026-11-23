@@ -4,6 +4,13 @@
 -- The source of truth is the Alembic migrations in migrations/versions; when a migration changes
 -- this design, update this file in the same commit.
 --
+-- Built so far (migration 0009, for marketing): lead_sources, intake_keys and a SUBSET of leads (first and
+-- last name, phone_e164, source_id, campaign and its generated campaign_key, created_via, status,
+-- qualification_status, rating, site_visit_count, merged_into_id, archived_at, anonymized_at, version;
+-- lead_number is a plain bigint for now). Everything else below is still to build, by migrations that
+-- ALTER those tables (email, sub-sources, imports, activity, assignment, the remaining lead columns).
+-- Migration 0011 (owners) adds the UNIQUE (id, project_id, organization_id) that bookings link to (schema/sales.sql).
+--
 -- Depends on schema/auth.sql (organizations, users) and the `projects` table, which needs the tenant link
 -- described in schema/inventory.sql (projects.organization_id and UNIQUE (id, organization_id)).
 --
@@ -81,7 +88,7 @@ CREATE TABLE intake_keys (
   source_id        uuid         NOT NULL,
   name             varchar(80)  NOT NULL,                  -- 'Instagram production'
   key_prefix       varchar(12)  NOT NULL,                  -- visible part, to identify a key
-  key_hash         char(64)     NOT NULL UNIQUE,           -- sha256 of the 32 random byte key
+  key_hash         varchar(64)  NOT NULL UNIQUE,           -- sha256 of the 32 random byte key
   created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
   last_used_at     timestamptz,
   revoked_at       timestamptz,
@@ -313,3 +320,10 @@ CREATE TRIGGER lead_activities_no_update_delete
 -- above that has an organization_id column. lead_import_errors follows its import.
 --
 -- Also needed in the auth schema: add 'Leads' to audit_log.category's CHECK list.
+--
+-- Also in migration 0009, beyond the tables above:
+--   * the intake endpoint knows only the key it was sent, so intake_keys has a second policy,
+--     intake_keys_hash_lookup, that exposes exactly the key whose hash is in `app.intake_hash`;
+--   * lead_import_errors has no organization_id, so its policy follows its import;
+--   * lead_intake_events.payload is stored with SQL NULL (not JSON null) once purged;
+--   * existing "Project manager" roles get sales:view_all, assign, import, export and sources.
