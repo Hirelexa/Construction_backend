@@ -79,6 +79,35 @@ The call needs an `Idempotency-Key`. A double click or a retry returns the first
 booking. If it were missed, the database still refuses a second live booking for a unit (unique index), so the
 worst case is a 409.
 
+### The booking form (optional sections)
+
+`POST /bookings` also takes the sections of the "New booking" form. All are optional: a request without them behaves as
+described above. Each section is saved in **the same transaction** as the booking, through the other module's public
+interface (`owners/interface.py`, `finance/interface.py`; neither commits), so a refusal anywhere undoes the whole
+booking, the new customers and the receipt.
+
+| Section | What the server does | Needs |
+|---|---|---|
+| `applicants` (up to 4) | Creates a customer for each (same PAN and duplicate rules as the customer API; a match by phone or email is a `possible_duplicates` 409 and the caller sends that customer's `customer_id` instead), or uses the `customer_id` given. The first is the primary buyer, the rest co-owners, with equal shares that add up to exactly 100. Salutation, relation ("son of ...") and relative's name, and landmark are kept on the customer. Only the last four Aadhaar digits are accepted. | `owners:edit` |
+| `cost` | `unit_cost` becomes a discount on the unit's listed price (it can only be lowered, and cannot be combined with a cost sheet or `discount_amount`). `parking` (type, slots, amount) becomes a charge line and the entitlement is kept on the booking (bays are allotted later through Inventory; it cannot be combined with `parking_slot_ids`). `gst_rate` is applied by the server to the total and added as a charge line. `corpus_fund` and `caution_deposit` are payable apart from the agreement value and go to the booking's details. | `owners:edit` for the deposits |
+| `payment` | The booking amount, recorded as a real receipt (receipt number, audit entry, same duplicate-cheque and cash-limit rules as `POST /payments`, with the bank the cheque is drawn on). It also becomes the booking's `token_amount`. | `finance:payments` |
+| `terms` | When the buyer accepted the terms and who recorded it, whether the form was signed, and internal notes. | none |
+
+A request for a section the caller's role cannot save is refused as a whole (403); nothing is silently skipped. Every
+new booking also gets `aos_due_on`, 15 days after `booked_on`. The retry key is the booking's `Idempotency-Key`; the
+receipt's own key is derived from it, and a PAN is never written to the key table, not even hashed.
+
+Re-pricing (`reprice`) replaces the discount and charge lines with exactly what is sent, so it also replaces the GST and
+parking lines the form added; `gst_rate` and the parking entitlement stay as recorded.
+
+### Booking drafts
+
+One unfinished form per person and project: `GET`, `PUT` and `DELETE /booking-drafts/mine` (needs the booking
+permission). Saving a draft that names a unit **holds** that unit for the person (inventory rules and hold limit, 409 if
+it cannot be held, nothing changes); choosing another unit gives the first back; discarding gives it back; making the
+booking converts the hold and removes the draft. The form is stored as sent (at most 20 KB) with every PAN and Aadhaar
+value removed at any depth. A draft reports whether its unit is still held, because holds expire.
+
 ### Rules
 
 - One live booking per unit, enforced by a partial unique index. A cancelled booking does not count, so a unit can be

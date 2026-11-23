@@ -259,6 +259,7 @@ class PaymentCreate(Strict):
     reference: Reference | None = None
     instrument_date: date | None = None
     received_on: date
+    drawee_bank: Name100 | None = None  # the bank a cheque or draft is drawn on
     bank_account_id: uuid.UUID | None = None
     note: Note300 | None = None
     allocations: Annotated[list[AllocationIn], Field(max_length=50)] = Field(default_factory=list)
@@ -307,6 +308,7 @@ class PaymentRow(BaseModel):
     reference: str | None
     instrument_date: date | None
     received_on: date
+    drawee_bank: str | None = None
     bank_account_id: uuid.UUID | None
     status: PaymentStatus
     status_reason: str | None

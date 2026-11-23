@@ -2,6 +2,7 @@
 server builds every price. Outputs are explicit schemas. Buyer phone and email are returned only
 to users who can view the booking."""
 
+import json
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -281,6 +282,75 @@ class CostSheetPage(BaseModel):
 # --- bookings ---------------------------------------------------------------------------------
 
 
+class ApplicantIn(Strict):
+    """One applicant of the booking form. The first is the primary buyer. Give ``customer_id`` to
+    use an existing customer (nothing on it is changed); otherwise a customer is created."""
+
+    full_name: Annotated[str, Field(min_length=1, max_length=200)]
+    customer_id: uuid.UUID | None = None
+    salutation: Annotated[str, Field(max_length=10)] | None = None
+    relation_type: Literal["son_of", "daughter_of", "wife_of", "husband_of"] | None = None
+    relative_name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    date_of_birth: date | None = None
+    pan: Annotated[str, Field(min_length=10, max_length=10)] | None = None
+    # Only the last four digits of the Aadhaar number are ever sent or kept.
+    aadhaar_last4: Annotated[str, Field(pattern=r"^[0-9]{4}$")] | None = None
+    phone: Annotated[str, Field(max_length=25)] | None = None
+    email: Annotated[str, Field(max_length=254)] | None = None
+    address_line: Annotated[str, Field(max_length=300)] | None = None
+    landmark: Annotated[str, Field(max_length=150)] | None = None
+    city: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    state: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    postal_code: Annotated[str, Field(max_length=20)] | None = None
+
+
+class ParkingIn(Strict):
+    """A parking entitlement sold with the flat: its price is added to the agreement value. The
+    bays themselves are allotted later through Inventory."""
+
+    type: Literal["open", "covered"]
+    slots: Annotated[int, Field(ge=1, le=20)] = 1
+    amount: PositiveMoney
+
+
+class CostIn(Strict):
+    """The booking form's cost sheet. The server works out the totals: ``unit_cost`` becomes a
+    discount on the unit's listed price (it can only be lowered), the parking amount and the GST
+    become charge lines. The corpus fund and caution deposit are payable apart from the agreement
+    value and go to the booking's details."""
+
+    unit_cost: Money | None = None
+    gst_rate: Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)] | None = None
+    parking: ParkingIn | None = None
+    corpus_fund: Money | None = None
+    caution_deposit: Money | None = None
+
+
+class PaymentIn(Strict):
+    """The booking amount, recorded as a receipt in the same transaction as the booking."""
+
+    amount: PositiveMoney
+    mode: Literal["cash", "cheque", "bank_transfer", "upi", "card", "demand_draft"]
+    reference: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+    instrument_date: date | None = None
+    received_on: date
+    drawee_bank: Annotated[str, Field(min_length=1, max_length=100)] | None = None
+
+    @model_validator(mode="after")
+    def _instrument(self) -> Self:
+        if self.mode != "cash" and self.reference is None:
+            raise ValueError("A reference (cheque number, UTR or transaction id) is required")
+        if self.mode in ("cheque", "demand_draft") and self.instrument_date is None:
+            raise ValueError("The date on the cheque or draft is required")
+        return self
+
+
+class TermsIn(Strict):
+    accepted: bool = False  # the customer accepted the terms and conditions
+    signed: bool = False  # the form is signed by the applicant(s)
+    notes: Annotated[str, Field(min_length=1, max_length=1000)] | None = None
+
+
 class BookingCreate(Strict):
     unit_id: uuid.UUID
     lead_id: uuid.UUID
@@ -291,6 +361,11 @@ class BookingCreate(Strict):
     token_amount: Money = Decimal(0)
     sales_executive_id: uuid.UUID | None = None
     booked_on: date | None = None
+    # The booking form's sections. All optional: a request without them behaves as it always did.
+    applicants: Annotated[list[ApplicantIn], Field(max_length=4)] = []
+    cost: CostIn | None = None
+    payment: PaymentIn | None = None
+    terms: TermsIn | None = None
 
 
 class BookingEventOut(BaseModel):
@@ -317,12 +392,49 @@ class BookingDetail(BookingRow):
     charge_lines: list[ChargeLineOut]
     cancelled_at: datetime | None
     cancel_reason: str | None
+    gst_rate: Decimal | None = None
+    parking_type: str | None = None
+    parking_slots: int | None = None
+    terms_accepted_at: datetime | None = None
+    form_signed: bool = False
+    internal_notes: str | None = None
+    aos_due_on: date | None = None
     events: list[BookingEventOut]
 
 
 class BookingPage(BaseModel):
     items: list[BookingRow]
     next_cursor: str | None
+
+
+# --- booking drafts ----------------------------------------------------------------------------
+
+DRAFT_MAX_BYTES = 20_000
+
+
+class DraftIn(Strict):
+    """An unfinished booking form. ``form`` is whatever the screen keeps (the server only stores
+    it); PAN and Aadhaar numbers are removed before it is stored. Naming a unit holds it."""
+
+    lead_id: uuid.UUID | None = None
+    unit_id: uuid.UUID | None = None
+    form: dict[str, Any] = {}
+
+    @model_validator(mode="after")
+    def _small(self) -> Self:
+        if len(json.dumps(self.form, default=str)) > DRAFT_MAX_BYTES:
+            raise ValueError("The draft is too large")
+        return self
+
+
+class DraftOut(BaseModel):
+    lead_id: uuid.UUID | None
+    unit_id: uuid.UUID | None
+    form: dict[str, Any]
+    # Whether the unit is still held for the person: a hold expires, and then the unit may be taken.
+    unit_held: bool
+    hold_expires_at: datetime | None
+    updated_at: datetime
 
 
 class BookingActionRequest(Strict):

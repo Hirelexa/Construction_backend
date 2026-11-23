@@ -70,6 +70,10 @@ class Customer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("aadhaar_last4 ~ '^[0-9]{4}$'", name="aadhaar_last4"),
         CheckConstraint(
+            "relation_type IN ('son_of', 'daughter_of', 'wife_of', 'husband_of')",
+            name="relation_type",
+        ),
+        CheckConstraint(
             "kyc_status IN ('pending', 'submitted', 'verified', 'rejected')", name="kyc_status"
         ),
         CheckConstraint(
@@ -125,12 +129,17 @@ class Customer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
+    salutation: Mapped[str | None] = mapped_column(String(10))
     full_name: Mapped[str] = mapped_column(String(200))
+    # "Son of", "Daughter of", "Wife of" or "Husband of", and the name of that person.
+    relation_type: Mapped[str | None] = mapped_column(String(12))
+    relative_name: Mapped[str | None] = mapped_column(String(200))
     email: Mapped[str | None] = mapped_column(CITEXT)
     phone_e164: Mapped[str | None] = mapped_column(String(20))
     alternate_phone: Mapped[str | None] = mapped_column(String(20))
     date_of_birth: Mapped[date | None] = mapped_column(Date)
     address_line: Mapped[str | None] = mapped_column(String(300))
+    landmark: Mapped[str | None] = mapped_column(String(150))
     city: Mapped[str | None] = mapped_column(String(100))
     state: Mapped[str | None] = mapped_column(String(100))
     postal_code: Mapped[str | None] = mapped_column(String(20))
@@ -204,6 +213,7 @@ class BookingDetails(Base):
         CheckConstraint("loan_sanctioned_amount > 0", name="loan_sanctioned_amount"),
         CheckConstraint("corpus_fund >= 0", name="corpus_fund"),
         CheckConstraint("maintenance_deposit >= 0", name="maintenance_deposit"),
+        CheckConstraint("caution_deposit >= 0", name="caution_deposit"),
         CheckConstraint("loan_status = 'not_applied' OR loan_bank IS NOT NULL", name="loan_bank"),
         CheckConstraint(
             "(loan_status IN ('sanctioned', 'disbursed')) = (loan_sanctioned_amount IS NOT NULL)",
@@ -251,6 +261,7 @@ class BookingDetails(Base):
     loan_sanctioned_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     corpus_fund: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     maintenance_deposit: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    caution_deposit: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     relationship_manager_id: Mapped[uuid.UUID | None] = _user()
     possession_date: Mapped[date | None] = mapped_column(Date)
     updated_by: Mapped[uuid.UUID | None] = _user()

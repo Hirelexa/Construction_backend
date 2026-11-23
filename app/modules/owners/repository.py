@@ -612,6 +612,7 @@ class OwnersRepository:
                 BookingDetails.loan_sanctioned_amount,
                 BookingDetails.corpus_fund,
                 BookingDetails.maintenance_deposit,
+                BookingDetails.caution_deposit,
                 BookingDetails.relationship_manager_id,
                 literal_column(
                     "(SELECT u.name FROM users u"

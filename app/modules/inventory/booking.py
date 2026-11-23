@@ -9,6 +9,7 @@ caller's transaction decides, so a booking either happens completely or not at a
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -188,6 +189,115 @@ async def allot_parking(
     return amount
 
 
+@dataclass(frozen=True)
+class HoldInfo:
+    unit_id: uuid.UUID
+    held_by: uuid.UUID | None
+    expires_at: datetime
+
+
+async def live_hold(session: AsyncSession, unit_id: uuid.UUID) -> HoldInfo | None:
+    """The unit's hold if it is still live. Reads only: an expired hold is simply not returned."""
+    hold = await InventoryRepository(session).active_hold(unit_id)
+    return None if hold is None else HoldInfo(unit_id, hold.held_by, hold.expires_at)
+
+
+async def hold_unit(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    unit_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    actor_label: str,
+    hours: int,
+    max_holds: int,
+    note: str,
+) -> HoldInfo:
+    """Hold an open unit for ``actor_id``, the same rules as the inventory ``hold`` action: the unit
+    must be open and the person must be under the hold limit. A unit the person already holds is
+    returned as it is (saving a draft twice holds nothing twice)."""
+    repo = InventoryRepository(session)
+    await repo.release_expired(org=org, project=project, unit_ids=[unit_id])
+    mine = (await repo.active_holds_of([unit_id])).get(unit_id)
+    if mine is not None:
+        if mine.held_by != actor_id:
+            raise ConflictError("The unit is on hold for someone else.")
+        return HoldInfo(unit_id, mine.held_by, mine.expires_at)
+    if await repo.count_active_holds(actor_id) >= max_holds:
+        raise ConflictError(f"Hold limit reached ({max_holds} active holds).")
+    moved = await repo.move_units(org, project, [unit_id], "open", "hold")
+    if not moved:
+        known = await repo.statuses(org, project, [unit_id])
+        if unit_id not in known:
+            raise NotFoundError("Unit not found.")
+        raise ConflictError("The unit is not open for booking.")
+    expires = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=hours)
+    await repo.add_holds(
+        [
+            {
+                "organization_id": org,
+                "unit_id": unit_id,
+                "held_by": actor_id,
+                "held_by_label": actor_label,
+                "note": note,
+                "expires_at": expires,
+            }
+        ]
+    )
+    await repo.add_history(
+        [
+            {
+                "organization_id": org,
+                "unit_id": unit_id,
+                "from_status": "open",
+                "to_status": "hold",
+                "changed_by": actor_id,
+                "changed_by_label": actor_label,
+                "reason": note,
+            }
+        ]
+    )
+    return HoldInfo(unit_id, actor_id, expires)
+
+
+async def release_hold(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    unit_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    actor_label: str,
+    note: str,
+) -> bool:
+    """Give back a hold that ``actor_id`` holds. False when there is nothing of theirs to release
+    (it expired, was converted, or belongs to someone else)."""
+    repo = InventoryRepository(session)
+    await repo.release_expired(org=org, project=project, unit_ids=[unit_id])
+    hold = (await repo.active_holds_of([unit_id])).get(unit_id)
+    if hold is None or hold.held_by != actor_id:
+        return False
+    moved = await repo.move_units(org, project, [unit_id], "hold", "open")
+    if not moved:
+        return False
+    await repo.release_holds([unit_id], "released")
+    await repo.add_history(
+        [
+            {
+                "organization_id": org,
+                "unit_id": unit_id,
+                "from_status": "hold",
+                "to_status": "open",
+                "changed_by": actor_id,
+                "changed_by_label": actor_label,
+                "reason": note,
+            }
+        ]
+    )
+    return True
+
+
 async def register_unit(
     session: AsyncSession,
     *,
@@ -248,12 +358,16 @@ async def release_unit(
 
 
 __all__ = [
+    "HoldInfo",
     "ParkingQuote",
     "UnitPrice",
     "allot_parking",
     "book_unit",
+    "hold_unit",
+    "live_hold",
     "parking_quote",
     "register_unit",
+    "release_hold",
     "release_unit",
     "unit_price",
 ]
