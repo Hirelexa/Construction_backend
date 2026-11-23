@@ -166,7 +166,9 @@ async def test_a_missing_or_wrong_support_key_is_refused(
 
 
 async def test_support_endpoint_is_hidden_from_the_api_docs(api: AsyncClient) -> None:
-    assert "internal" not in (await api.get("/openapi.json")).text
+    # The support endpoints live under /internal/. (Some public fields legitimately contain the
+    # word, for example a booking's internal_notes, so the path is what is checked.)
+    assert "/internal/" not in (await api.get("/openapi.json")).text
 
 
 async def test_guessing_support_keys_is_throttled(api: AsyncClient) -> None:
