@@ -143,6 +143,33 @@ __all__ = [
     "CurrentAuth",
     "SettingsDep",
     "record_audit",
+    "record_system_audit",
     "require_any_permission",
     "require_permission",
 ]
+
+
+async def record_system_audit(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    label: str,
+    category: str,
+    action: str,
+    detail: str = "",
+    target_type: str | None = None,
+    target_id: uuid.UUID | None = None,
+) -> None:
+    """Append an audit entry made by a scheduled job, with no signed-in user and no request."""
+    await AuthRepository(session).add_audit(
+        organization_id=organization_id,
+        actor_id=None,
+        actor_label=label,
+        category=category,
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        detail=detail[:500],
+        ip=None,
+        request_id=None,
+    )

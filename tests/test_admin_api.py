@@ -340,7 +340,7 @@ async def test_you_cannot_grant_permissions_you_do_not_hold(api: AsyncClient) ->
         "POST",
         "/roles",
         "pm@acme.test",
-        json={"name": "Greedy", "permissions": ["finance:record"]},
+        json={"name": "Greedy", "permissions": ["finance:close_period"]},
     )
     assert greedy.status_code == 403
     fine = await call(

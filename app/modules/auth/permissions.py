@@ -27,7 +27,15 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "manage_bookings",
     ),
     "inventory": ("view", "open", "hold", "book", "manage"),
-    "finance": ("view", "record", "invoice", "reports", "reconcile"),
+    "finance": (
+        "view",
+        "invoice",
+        "payments",
+        "expenses",
+        "manage",
+        "reconcile",
+        "close_period",
+    ),
     "owners": (
         "view",
         "view_extended",
@@ -94,7 +102,9 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
     DefaultRole(
         name="Project manager",
         description="Runs a project end to end, without bank reconciliation.",
-        permissions=MODULE_PERMISSIONS - {"finance:reconcile", "sales:delete"} - _PARTNER_FINANCE,
+        permissions=MODULE_PERMISSIONS
+        - {"finance:reconcile", "finance:close_period", "sales:delete"}
+        - _PARTNER_FINANCE,
     ),
     DefaultRole(
         name="Sales executive",

@@ -16,7 +16,7 @@ Choices made while building the first part (change here if wrong):
   in one bounded query, then encoded in batches.
 - The trigram search index is left out: the list is small and the search is a bounded `ILIKE` per
   organization. Add it with the statement or report endpoints if search gets slow.
-- Setting `tds_percent` needs `finance:record` as well as `partners:manage` ("set by the finance team").
+- Setting `tds_percent` needs `finance:payments` as well as `partners:manage` ("set by the finance team").
 - The Project manager role gets `partners:view`, `partners:manage` and `partners:approve`; the Viewer
   gets `partners:view`. Commission approval, payment and bank reveal stay with the Administrator.
 - A `collection_percent` tranche is refused (422) until finance records payments.

@@ -321,7 +321,7 @@ class PartnersService:
     async def create(
         self, ctx: AuthContext, data: PartnerCreate, client: ClientInfo
     ) -> PartnerDetail:
-        if "tds_percent" in data.model_fields_set and "finance:record" not in ctx.permissions:
+        if "tds_percent" in data.model_fields_set and "finance:payments" not in ctx.permissions:
             raise ForbiddenError("Only the finance team sets a partner's TDS percentage.")
         await self._check_manager(ctx, data.source_manager_id)
         org = ctx.organization.id
@@ -351,7 +351,7 @@ class PartnersService:
         self, ctx: AuthContext, partner_id: uuid.UUID, data: PartnerUpdate, client: ClientInfo
     ) -> PartnerDetail:
         fields = data.model_fields_set - {"version"}
-        if "tds_percent" in fields and "finance:record" not in ctx.permissions:
+        if "tds_percent" in fields and "finance:payments" not in ctx.permissions:
             raise ForbiddenError("Only the finance team sets a partner's TDS percentage.")
         partner = await self._partner(ctx, partner_id)
         if partner.status == "terminated":
