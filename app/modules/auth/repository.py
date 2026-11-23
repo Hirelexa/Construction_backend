@@ -50,10 +50,15 @@ class AuthRepository:
         await self.session.flush()
         return organization
 
-    async def get_organization(self, organization_id: uuid.UUID) -> Organization | None:
-        result = await self.session.execute(
-            select(Organization).where(Organization.id == organization_id)
-        )
+    async def get_organization(
+        self, organization_id: uuid.UUID, *, lock: bool = False
+    ) -> Organization | None:
+        """One organization. ``lock`` takes the row for update and re-reads it, so two changes to
+        the same organization (a new logo, say) take turns and each sees the other's result."""
+        query = select(Organization).where(Organization.id == organization_id)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
     # --- roles ---------------------------------------------------------------------------------

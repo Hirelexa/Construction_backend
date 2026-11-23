@@ -9,14 +9,15 @@ import uuid
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Depends, Header, Query, Response, status
 from fastapi.responses import JSONResponse
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
 from app.core.pagination import MAX_LIMIT
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
+from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
 from app.modules.sales.bookings import BookingService
+from app.modules.sales.drafts import DraftService
 from app.modules.sales.repository import BookingFilters, OpportunityFilters
 from app.modules.sales.schemas import (
     ActionResult,
@@ -30,6 +31,8 @@ from app.modules.sales.schemas import (
     CostSheetCreate,
     CostSheetDetail,
     CostSheetPage,
+    DraftIn,
+    DraftOut,
     OpportunityActionRequest,
     OpportunityDetail,
     OpportunityPage,
@@ -73,12 +76,17 @@ def get_service(session: SessionDep) -> SalesService:
     return SalesService(session)
 
 
-def get_booking_service(session: SessionDep) -> BookingService:
-    return BookingService(session)
+def get_booking_service(session: SessionDep, settings: SettingsDep) -> BookingService:
+    return BookingService(session, settings)
+
+
+def get_draft_service(session: SessionDep, settings: SettingsDep) -> DraftService:
+    return DraftService(session, settings)
 
 
 ServiceDep = Annotated[SalesService, Depends(get_service)]
 BookingServiceDep = Annotated[BookingService, Depends(get_booking_service)]
+DraftServiceDep = Annotated[DraftService, Depends(get_draft_service)]
 
 
 def _require_key(key: str | None) -> str:
@@ -332,6 +340,42 @@ async def create_cost_sheet(
 
 
 # --- bookings -----------------------------------------------------------------------------------
+
+
+# --- booking drafts: the person's own unfinished "New booking" form -------------------------
+
+
+@router.get("/booking-drafts/mine", response_model=DraftOut | None, dependencies=[Booker])
+async def get_booking_draft(
+    project_id: uuid.UUID, service: DraftServiceDep, auth: CurrentAuth
+) -> DraftOut | None:
+    """The caller's draft for this project, or null when there is none."""
+    return await service.get(auth, project_id)
+
+
+@router.put(
+    "/booking-drafts/mine", response_model=DraftOut, dependencies=[Booker], responses=CONFLICT
+)
+async def save_booking_draft(
+    project_id: uuid.UUID,
+    data: DraftIn,
+    service: DraftServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> DraftOut:
+    """Save the draft and hold its unit. A unit that cannot be held is a 409 and nothing changes."""
+    return await service.save(auth, client, project_id, data)
+
+
+@router.delete(
+    "/booking-drafts/mine", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Booker]
+)
+async def discard_booking_draft(
+    project_id: uuid.UUID, service: DraftServiceDep, auth: CurrentAuth
+) -> Response:
+    """Discard the draft and give its unit back."""
+    await service.discard(auth, project_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/bookings", response_model=BookingPage, dependencies=[Viewer])

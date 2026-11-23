@@ -56,6 +56,10 @@ through per-project stages, can be quoted with a cost sheet and is finally booke
 `Idempotency-Key` header). A booking moves the unit, its hold, parking bays, the opportunity and the lead together in
 one transaction; registering, cancelling, reassigning and repricing are manager actions (`sales:manage_bookings`).
 
+Organization logo (`docs/ORGANIZATION_LOGO.md`): one PNG or JPEG per organization, set by an Administrator
+(`PUT /api/v1/organization/logo`, `roles:manage`) or by support (`PUT /internal/v1/organizations/{id}/logo`), read by
+every user (`GET /api/v1/organization/logo`) and announced as `organization.logo_version` in the session data.
+
 Projects belong to an organization: every signed-in member can read their organization's projects, and changing them
 needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
 are invisible (404), enforced in the queries and again by row level security.

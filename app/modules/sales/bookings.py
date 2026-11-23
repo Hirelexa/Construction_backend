@@ -12,15 +12,19 @@ Cancellation is one function in one transaction (``_cancel``), so everything a b
 put back together. A registered booking cannot be cancelled here.
 """
 
+import hashlib
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo
+from app.modules.finance.interface import record_booking_receipt
 from app.modules.inventory.booking import (
     allot_parking,
     book_unit,
@@ -30,9 +34,10 @@ from app.modules.inventory.booking import (
     unit_price,
 )
 from app.modules.leads.interface import set_rating
+from app.modules.owners.interface import ApplicantData, save_applicants, save_deposits
 from app.modules.sales.base import SalesBase
 from app.modules.sales.models import Booking, ChargeLine
-from app.modules.sales.pricing import Price, build_price
+from app.modules.sales.pricing import Price, build_price, money
 from app.modules.sales.repository import BookingFilters, decode_cursor, number
 from app.modules.sales.schemas import (
     BookingActionRequest,
@@ -42,12 +47,14 @@ from app.modules.sales.schemas import (
     BookingPage,
     ChargeLineIn,
     ChargeLineOut,
+    ParkingIn,
     StatRow,
     StatsOut,
 )
 from app.modules.sales.service import booking_row
 
 EVENT_LIMIT = 100
+AOS_DUE_DAYS = 15  # the balance of the agreement amount (AOS) is due this many days after booking
 _CONSTRAINTS = {
     "uq_bookings_one_live_per_unit": "This unit already has a live booking.",
     "ck_bookings_token_within_value": "The token amount cannot be more than the agreement value.",
@@ -87,7 +94,32 @@ def _money_detail(**values: Decimal | None) -> dict[str, Any]:
     return {k: (None if v is None else f"{v:.2f}") for k, v in values.items()}
 
 
+def _fingerprint(data: BookingCreate) -> dict[str, Any]:
+    """What identifies a request for its Idempotency-Key. A PAN is reduced to "given or not": it is
+    never written to the key table, not even as a hash."""
+    body = data.model_dump(mode="json")
+    for applicant in body.get("applicants", []):
+        applicant["pan"] = bool(applicant.get("pan"))
+    return body
+
+
+def _receipt_key(booking_key: str) -> str:
+    """The receipt's own idempotency key, derived from the booking's (safe characters only)."""
+    return "bk-" + hashlib.sha256(booking_key.encode()).hexdigest()[:40]
+
+
+def _parking_line(parking: ParkingIn) -> ChargeLineIn:
+    plural = "s" if parking.slots != 1 else ""
+    return ChargeLineIn(
+        name=f"Car parking ({parking.type}, {parking.slots} slot{plural})", amount=parking.amount
+    )
+
+
 class BookingService(SalesBase):
+    def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
+        super().__init__(session)
+        self.settings = settings
+
     # --- reads ---------------------------------------------------------------------------------
 
     async def list_bookings(
@@ -154,6 +186,13 @@ class BookingService(SalesBase):
             charge_lines=[ChargeLineOut(name=ln.name, amount=ln.amount) for ln in lines],
             cancelled_at=booking.cancelled_at,
             cancel_reason=booking.cancel_reason,
+            gst_rate=booking.gst_rate,
+            parking_type=booking.parking_type,
+            parking_slots=booking.parking_slots,
+            terms_accepted_at=booking.terms_accepted_at,
+            form_signed=booking.form_signed,
+            internal_notes=booking.internal_notes,
+            aos_due_on=booking.aos_due_on,
             events=[
                 BookingEventOut(
                     event=e.event,
@@ -176,10 +215,9 @@ class BookingService(SalesBase):
         idempotency_key: str,
     ) -> tuple[int, BookingDetail]:
         org = await self._project(ctx, project_id)
+        self._check_sections(ctx, data)
         key = f"sales:booking:{org}:{idempotency_key}"
-        fresh, stored = await self.repo.claim_key(
-            key, self.repo.request_hash(data.model_dump(mode="json"))
-        )
+        fresh, stored = await self.repo.claim_key(key, self.repo.request_hash(_fingerprint(data)))
         if not fresh:
             if stored and stored.get("reused"):
                 raise ConflictError("This Idempotency-Key was used with a different request.")
@@ -213,29 +251,63 @@ class BookingService(SalesBase):
             else sheet.discount_amount
         )
 
-        def price_from(source: Any, parking_amount: Decimal) -> Price:
-            price = build_price(
-                base_price=source.base_price,
-                floor_rise_amount=source.floor_rise_amount,
-                view_charge_amount=source.view_charge_amount,
-                parking_amount=parking_amount,
-                charge_amounts=[ln.amount for ln in lines],
-                discount_amount=discount,
-            )
-            if data.token_amount > price.total:
-                raise UnprocessableError(
-                    "The token amount cannot be more than the agreement value."
-                )
-            return price
-
-        # Refuse a bad request before anything is written: check the price, the unit and the bays
+        # Refuse a bad request before anything is written: check the unit, the bays and the price
         # as they are now. The price that is stored is worked out again from the booked unit.
         preview = await unit_price(self.session, org, project_id, data.unit_id)
         if preview is None:
             raise NotFoundError("Unit not found.")
         if preview.status in ("booked", "registered"):
             raise ConflictError("The unit is not available for booking.")
+        if data.cost is not None and data.cost.parking is not None and data.parking_slot_ids:
+            raise UnprocessableError("Choose parking bays or a parking amount, not both.")
         quote = await parking_quote(self.session, org, project_id, data.parking_slot_ids)
+
+        # The booking form's cost sheet: the server works out what the screen shows.
+        form = data.cost
+        gst_rate = form.gst_rate if form is not None else None
+        if form is not None and form.unit_cost is not None:
+            if sheet is not None or "discount_amount" in data.model_fields_set:
+                raise UnprocessableError("Give the unit cost or a discount, not both.")
+            listed = preview.base_price + preview.floor_rise_amount + preview.view_charge_amount
+            if form.unit_cost > listed:
+                raise UnprocessableError(
+                    f"The unit cost cannot be more than the unit's listed price ({listed:,.2f})."
+                )
+            discount = listed - form.unit_cost
+        if form is not None and form.parking is not None:
+            lines = [*lines, _parking_line(form.parking)]
+        token = data.token_amount
+        if data.payment is not None:
+            if data.token_amount > 0 and data.token_amount != data.payment.amount:
+                raise UnprocessableError("The token amount and the payment amount must match.")
+            token = data.payment.amount
+
+        def price_from(source: Any, parking_amount: Decimal) -> tuple[Price, list[ChargeLineIn]]:
+            def build(extra: list[ChargeLineIn]) -> Price:
+                return build_price(
+                    base_price=source.base_price,
+                    floor_rise_amount=source.floor_rise_amount,
+                    view_charge_amount=source.view_charge_amount,
+                    parking_amount=parking_amount,
+                    charge_amounts=[ln.amount for ln in [*lines, *extra]],
+                    discount_amount=discount,
+                )
+
+            price = build([])
+            all_lines = list(lines)
+            if gst_rate:
+                gst = money(price.total * gst_rate / 100)
+                if gst > 0:
+                    all_lines.append(
+                        ChargeLineIn(name=f"GST ({gst_rate.normalize():f}%)", amount=gst)
+                    )
+                    price = build(all_lines[len(lines) :])
+            if token > price.total:
+                raise UnprocessableError(
+                    "The token amount cannot be more than the agreement value."
+                )
+            return price, all_lines
+
         price_from(sheet if sheet is not None else preview, quote.amount)
 
         # 1-2. The unit moves to booked and any hold is released as converted. Zero rows is a 409.
@@ -261,9 +333,12 @@ class BookingService(SalesBase):
             slot_ids=data.parking_slot_ids,
         )
         # 4. The price comes from the unit, or from the chosen cost sheet, plus the chosen lines.
-        price = price_from(sheet if sheet is not None else unit, parking_amount)
+        price, final_lines = price_from(sheet if sheet is not None else unit, parking_amount)
 
-        # 6. The buyer's name and contact are copied from the lead.
+        # 6. The buyer's name and contact are copied from the lead; the terms come from the form.
+        booked_on = data.booked_on or datetime.now(UTC).date()
+        terms = data.terms
+        accepted = terms is not None and terms.accepted
         booking = Booking(
             organization_id=org,
             project_id=project_id,
@@ -271,7 +346,7 @@ class BookingService(SalesBase):
             unit_id=data.unit_id,
             lead_id=data.lead_id,
             cost_sheet_id=data.cost_sheet_id,
-            booked_on=data.booked_on or datetime.now(UTC).date(),
+            booked_on=booked_on,
             sales_executive_id=executive,
             buyer_name=lead.name or lead.lead_number,
             buyer_phone_e164=lead.phone,
@@ -282,7 +357,15 @@ class BookingService(SalesBase):
             parking_amount=price.parking_amount,
             other_charges_amount=price.other_charges_amount,
             discount_amount=price.discount_amount,
-            token_amount=data.token_amount,
+            token_amount=token,
+            gst_rate=gst_rate,
+            parking_type=form.parking.type if form is not None and form.parking else None,
+            parking_slots=form.parking.slots if form is not None and form.parking else None,
+            terms_accepted_at=datetime.now(UTC) if accepted else None,
+            terms_accepted_by=ctx.user.id if accepted else None,
+            form_signed=bool(terms is not None and terms.signed),
+            internal_notes=terms.notes if terms is not None else None,
+            aos_due_on=booked_on + timedelta(days=AOS_DUE_DAYS),
             created_by=ctx.user.id,
         )
         if opportunity is not None:
@@ -293,9 +376,9 @@ class BookingService(SalesBase):
                 await self.session.flush()
         except IntegrityError as exc:
             raise _conflict(exc) from exc
-        await self._write_lines(org, booking.id, lines)
+        await self._write_lines(org, booking.id, final_lines)
 
-        # 7. The opportunity moves to the won stage and the lead is rated Booked.
+        # 7. The opportunity moves to won and the lead is rated Booked.
         previous_stage = None
         if opportunity is not None and opportunity.outcome == "open":
             previous_stage = await self._win(ctx, org, project_id, opportunity)
@@ -309,6 +392,12 @@ class BookingService(SalesBase):
             actor_label=ctx.user.name,
             note=f"Rating set to Booked by booking {number('BK', booking.booking_number)}",
         )
+
+        # The form's other sections, in the same transaction: the buyers, the deposits and the
+        # receipt for the booking amount. Any refusal here undoes the whole booking.
+        receipt = await self._form_sections(ctx, client, project_id, booking.id, data, key)
+        await self.repo.delete_draft(org, project_id, ctx.user.id)
+
         # 8. The created event (it keeps what cancellation needs to put things back) and the audit.
         await self.repo.add_event(
             [
@@ -321,9 +410,8 @@ class BookingService(SalesBase):
                         "previous_rating": previous_rating,
                         "previous_stage_id": str(previous_stage) if previous_stage else None,
                         "cost_sheet_id": str(data.cost_sheet_id) if data.cost_sheet_id else None,
-                        **_money_detail(
-                            agreement_value=price.total, token_amount=data.token_amount
-                        ),
+                        "receipt_number": receipt,
+                        **_money_detail(agreement_value=price.total, token_amount=token),
                     },
                 )
             ]
@@ -339,6 +427,78 @@ class BookingService(SalesBase):
         await self.repo.finish_key(key, 201, {"id": str(booking.id)})
         await self.session.commit()
         return 201, await self.detail(ctx, project_id, booking.id)
+
+    @staticmethod
+    def _check_sections(ctx: AuthContext, data: BookingCreate) -> None:
+        """The form's sections write to other modules, so each needs that module's permission. A
+        request that asks for one the caller lacks is refused as a whole; nothing is skipped."""
+        cost = data.cost
+        deposits = cost is not None and (
+            cost.corpus_fund is not None or cost.caution_deposit is not None
+        )
+        if (data.applicants or deposits) and "owners:edit" not in ctx.permissions:
+            raise ForbiddenError(
+                "Saving the applicants and deposits needs permission to edit owners."
+            )
+        if data.payment is not None and "finance:payments" not in ctx.permissions:
+            raise ForbiddenError(
+                "Recording the booking amount needs permission to record payments."
+            )
+
+    async def _form_sections(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        booking_id: uuid.UUID,
+        data: BookingCreate,
+        idempotency_key: str,
+    ) -> str | None:
+        """Save the applicants, the deposits and the payment through the other modules' public
+        interfaces (none of them commits). Returns the receipt number when a payment was made."""
+        if self.settings is None:  # pragma: no cover - the router always passes the settings
+            raise RuntimeError("BookingService needs the settings to save the booking form.")
+        if data.applicants:
+            await save_applicants(
+                self.session,
+                self.settings,
+                ctx,
+                client,
+                project_id=project_id,
+                booking_id=booking_id,
+                lead_id=data.lead_id,
+                applicants=[ApplicantData(**a.model_dump()) for a in data.applicants],
+            )
+        cost = data.cost
+        if cost is not None:
+            await save_deposits(
+                self.session,
+                ctx,
+                client,
+                project_id=project_id,
+                booking_id=booking_id,
+                corpus_fund=cost.corpus_fund,
+                caution_deposit=cost.caution_deposit,
+            )
+        if data.payment is None:
+            return None
+        pay = data.payment
+        receipt = await record_booking_receipt(
+            self.session,
+            self.settings,
+            ctx,
+            client,
+            project_id=project_id,
+            booking_id=booking_id,
+            amount=pay.amount,
+            mode=pay.mode,
+            reference=pay.reference,
+            instrument_date=pay.instrument_date,
+            received_on=pay.received_on,
+            drawee_bank=pay.drawee_bank,
+            key=_receipt_key(idempotency_key),
+        )
+        return receipt.receipt_number
 
     async def _write_lines(
         self, org: uuid.UUID, booking_id: uuid.UUID, lines: list[ChargeLineIn]

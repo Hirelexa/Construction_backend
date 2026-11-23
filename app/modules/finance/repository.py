@@ -652,7 +652,7 @@ class FinanceRepository:
         sql = f"""
             SELECT p.id, p.receipt_number, p.booking_id, b.booking_number, p.payer_name, p.amount,
                    p.allocated_amount, p.amount - p.allocated_amount AS unallocated, p.mode,
-                   p.reference, p.instrument_date, p.received_on, p.bank_account_id, p.status,
+                   p.reference, p.instrument_date, p.received_on, p.drawee_bank, p.bank_account_id, p.status,
                    p.status_reason, p.note, {RECON_STATE} AS recon_state
               FROM payments p
               JOIN bookings b ON b.id = p.booking_id AND b.organization_id = p.organization_id
@@ -669,7 +669,7 @@ class FinanceRepository:
         sql = f"""
             SELECT p.id, p.receipt_number, p.booking_id, b.booking_number, p.payer_name, p.amount,
                    p.allocated_amount, p.amount - p.allocated_amount AS unallocated, p.mode,
-                   p.reference, p.instrument_date, p.received_on, p.bank_account_id, p.status,
+                   p.reference, p.instrument_date, p.received_on, p.drawee_bank, p.bank_account_id, p.status,
                    p.status_reason, p.note, {RECON_STATE} AS recon_state
               FROM payments p
               JOIN bookings b ON b.id = p.booking_id AND b.organization_id = p.organization_id
@@ -685,7 +685,7 @@ class FinanceRepository:
         sql = f"""
             SELECT p.id, p.receipt_number, p.booking_id, b.booking_number, p.payer_name, p.amount,
                    p.allocated_amount, p.amount - p.allocated_amount AS unallocated, p.mode,
-                   p.reference, p.instrument_date, p.received_on, p.bank_account_id, p.status,
+                   p.reference, p.instrument_date, p.received_on, p.drawee_bank, p.bank_account_id, p.status,
                    p.status_reason, p.note, {RECON_STATE} AS recon_state
               FROM payments p
               JOIN bookings b ON b.id = p.booking_id AND b.organization_id = p.organization_id

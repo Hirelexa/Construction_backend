@@ -89,7 +89,10 @@ def user_out(context: AuthContext) -> UserOut:
         status=user.status,
         role=RoleOut(id=user.role.id, name=user.role.name, is_system=user.role.is_system),
         organization=OrganizationOut(
-            id=organization.id, name=organization.name, slug=organization.slug
+            id=organization.id,
+            name=organization.name,
+            slug=organization.slug,
+            logo_version=organization.logo_version if organization.logo_key else None,
         ),
         permissions=sorted(context.permissions),
         last_login_at=user.last_login_at,
