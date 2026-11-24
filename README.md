@@ -74,6 +74,10 @@ Project setup (`docs/PROJECT_SETUP.md`): a new company has no project, so its Ad
 (`POST /api/v1/projects`, the code is optional), sees what is still missing (`GET /api/v1/projects/{id}/setup`) and
 generates towers and all their flats in one request (`POST /api/v1/projects/{id}/structure/generate`).
 
+Global search (`docs/SEARCH.md`): one box over leads, opportunities, buyers, bookings, units, partners and invoices
+(`GET /api/v1/search?q=...`), each group only for a member who may read that kind of record, with phone numbers and
+emails masked.
+
 API docs: http://localhost:8000/docs (disabled when `ENVIRONMENT=production`).
 Probes: `/health/live`, `/health/ready` (checks the database).
 
