@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.tenancy import clear_bindings
@@ -89,13 +90,16 @@ async def test_duplicate_code_is_conflict(client: AsyncClient) -> None:
 @pytest.mark.parametrize(
     ("payload", "field"),
     [
-        ({"name": "No code"}, "body.code"),
         ({"code": "x", "name": "Too short code"}, "body.code"),
         ({"code": "Has Caps", "name": "Bad code"}, "body.code"),
         ({"code": "-leading", "name": "Bad code"}, "body.code"),
         ({"code": "ok-code", "name": "   "}, "body.name"),
         ({"code": "ok-code", "name": "x" * 121}, "body.name"),
-        ({"code": "ok-code", "name": "Fine", "status": "archived"}, "body.status"),
+        ({"code": "ok-code", "name": "Fine", "status": "deleted"}, "body.status"),
+        ({"code": "ok-code", "name": "Fine", "address": "x" * 301}, "body.address"),
+        ({"code": "ok-code", "name": "Fine", "rera_number": "x" * 61}, "body.rera_number"),
+        ({"code": "ok-code", "name": "Fine", "launch_date": "not-a-date"}, "body.launch_date"),
+        ({"name": "Fine", "code": None, "possession_date": "2027-13-40"}, "body.possession_date"),
         ({"code": "ok-code", "name": "Fine", "surprise": 1}, "body.surprise"),
     ],
 )
@@ -170,7 +174,7 @@ async def test_patch_can_clear_city(client: AsyncClient) -> None:
 
 @pytest.mark.parametrize(
     "payload",
-    [{}, {"name": None}, {"status": None}, {"code": "renamed"}, {"status": "archived"}],
+    [{}, {"name": None}, {"status": None}, {"code": "renamed"}, {"status": "deleted"}],
 )
 async def test_patch_validation(client: AsyncClient, payload: dict[str, Any]) -> None:
     project = await make(client)
@@ -264,3 +268,240 @@ async def test_the_database_itself_hides_other_organizations(
     )
     # A superuser bypasses the policy (hence the filter in the repository); a plain role does not.
     assert sorted(visible) == (["beta-tower", "cedar"] if superuser else ["beta-tower"])
+
+
+# --- the code is optional: the server makes it from the name -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        ("Cedar Heights", "cedar-heights"),
+        ("  Cedar   Heights Phase 2 ", "cedar-heights-phase-2"),
+        ("Café & Co. -- Tower #5", "cafe-co-tower-5"),
+        ("X", "x-project"),
+        ("!!!", "project"),
+        ("A" * 60, "a" * 40),
+        ("word " * 12, "-".join(["word"] * 8)),
+    ],
+)
+async def test_the_code_is_made_from_the_name(client: AsyncClient, name: str, code: str) -> None:
+    response = await client.post(URL, json={"name": name})
+    assert response.status_code == 201, response.text
+    assert response.json()["code"] == code
+    assert 2 <= len(code) <= 40
+
+
+async def test_a_generated_code_that_is_taken_gets_a_number(client: AsyncClient) -> None:
+    codes = []
+    for _ in range(4):
+        response = await client.post(URL, json={"name": "Cedar Heights"})
+        assert response.status_code == 201, response.text
+        codes.append(response.json()["code"])
+    assert codes == ["cedar-heights", "cedar-heights-2", "cedar-heights-3", "cedar-heights-4"]
+
+
+async def test_a_number_never_pushes_a_generated_code_past_40_characters(
+    client: AsyncClient,
+) -> None:
+    first = (await client.post(URL, json={"name": "B" * 50})).json()["code"]
+    second = (await client.post(URL, json={"name": "B" * 50})).json()["code"]
+    assert (first, second) == ("b" * 40, "b" * 38 + "-2")
+
+
+async def test_a_generated_code_skips_a_code_given_by_hand(client: AsyncClient) -> None:
+    await make(client, code="cedar-heights-2", name="By hand")
+    await make(client, code="cedar-heights", name="First")
+    response = await client.post(URL, json={"name": "Cedar Heights"})
+    assert response.json()["code"] == "cedar-heights-3"
+
+
+async def test_a_code_given_by_hand_is_still_a_conflict_when_taken(client: AsyncClient) -> None:
+    await client.post(URL, json={"name": "Cedar Heights"})
+    response = await client.post(URL, json={"code": "cedar-heights", "name": "Cedar Heights"})
+    assert response.status_code == 409
+
+
+async def test_the_same_name_in_two_organizations_gets_the_same_code(client: AsyncClient) -> None:
+    assert (await client.post(URL, json={"name": "Cedar"})).json()["code"] == "cedar"
+    client.headers.update(await sign_in(client, "admin@beta.test"))
+    assert (await client.post(URL, json={"name": "Cedar"})).json()["code"] == "cedar"
+
+
+async def test_a_generated_code_that_loses_a_race_is_retried(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both creates see cedar free; the unique constraint refuses one, which then takes cedar-2."""
+    await make(client, code="cedar", name="Winner")
+    real = ProjectRepository.codes_like
+    calls = 0
+
+    async def stale(self: ProjectRepository, organization_id: uuid.UUID, base: str) -> set[str]:
+        nonlocal calls
+        calls += 1
+        return set() if calls == 1 else await real(self, organization_id, base)
+
+    async def not_found(self: object, organization_id: uuid.UUID, code: str) -> None:
+        return None
+
+    monkeypatch.setattr(ProjectRepository, "codes_like", stale)
+    monkeypatch.setattr(ProjectRepository, "get_by_code", not_found)
+    response = await client.post(URL, json={"name": "Cedar"})
+    assert response.status_code == 201, response.text
+    assert response.json()["code"] == "cedar-2"
+    assert calls == 2
+
+
+# --- the new details ---------------------------------------------------------------------------
+
+DETAILS = {
+    "address": "Plot 12, Gachibowli, Hyderabad 500032",
+    "rera_number": "P02400001234",
+    "launch_date": "2026-01-15",
+    "possession_date": "2028-12-31",
+}
+
+
+async def test_the_new_details_round_trip(client: AsyncClient) -> None:
+    project = await make(client, **DETAILS)
+    for key, value in DETAILS.items():
+        assert project[key] == value
+    found = await client.get(f"{URL}/{project['id']}")
+    assert found.json() == project
+    assert (await client.get(URL)).json()["items"][0] == project
+
+
+async def test_the_new_details_are_empty_by_default(client: AsyncClient) -> None:
+    project = await make(client)
+    for key in DETAILS:
+        assert project[key] is None
+
+
+async def test_patch_sets_and_clears_the_new_details(client: AsyncClient) -> None:
+    project = await make(client)
+    response = await client.patch(f"{URL}/{project['id']}", json=DETAILS)
+    assert response.status_code == 200, response.text
+    assert {k: response.json()[k] for k in DETAILS} == DETAILS
+    cleared = await client.patch(
+        f"{URL}/{project['id']}", json={"address": None, "launch_date": None}
+    )
+    body = cleared.json()
+    assert (body["address"], body["launch_date"]) == (None, None)
+    assert body["rera_number"] == DETAILS["rera_number"]
+    assert body["possession_date"] == DETAILS["possession_date"]
+
+
+async def test_an_empty_text_box_means_no_value(client: AsyncClient) -> None:
+    project = await make(client, address="   ", rera_number="")
+    assert (project["address"], project["rera_number"]) == (None, None)
+    await client.patch(f"{URL}/{project['id']}", json=DETAILS)
+    cleared = await client.patch(f"{URL}/{project['id']}", json={"address": ""})
+    assert cleared.json()["address"] is None
+
+
+async def test_a_project_is_archived_through_patch_and_stays_listed(client: AsyncClient) -> None:
+    project = await make(client)
+    response = await client.patch(f"{URL}/{project['id']}", json={"status": "archived"})
+    assert response.status_code == 200
+    assert response.json()["status"] == "archived"
+    listed = (await client.get(URL)).json()
+    assert [p["status"] for p in listed["items"]] == ["archived"]
+    back = await client.patch(f"{URL}/{project['id']}", json={"status": "active"})
+    assert back.json()["status"] == "active"
+
+
+async def test_a_project_can_be_created_with_every_status(client: AsyncClient) -> None:
+    for status in ("planning", "active", "completed", "archived"):
+        assert (await make(client, code=f"p-{status}", status=status))["status"] == status
+
+
+async def test_the_database_refuses_an_unknown_status(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    project = await make(client)
+    with pytest.raises(IntegrityError):
+        await session.execute(
+            text("update projects set status = 'deleted' where id = :id"), {"id": project["id"]}
+        )
+    await session.rollback()
+
+
+# --- who may change projects -------------------------------------------------------------------
+
+
+async def test_a_member_without_rights_cannot_create_patch_or_delete_but_can_read(
+    client: AsyncClient,
+) -> None:
+    project = await make(client)
+    client.headers.update(await sign_in(client, "viewer@acme.test"))
+    assert (await client.post(URL, json={"name": "No code needed"})).status_code == 403
+    for body in ({"status": "archived"}, {"address": "Somewhere"}):
+        assert (await client.patch(f"{URL}/{project['id']}", json=body)).status_code == 403
+    assert (await client.delete(f"{URL}/{project['id']}")).status_code == 403
+    assert (await client.get(f"{URL}/{project['id']}")).json()["name"] == "Cedar Heights"
+    assert (await client.get(URL)).json()["total"] == 1
+
+
+# --- deleting: only a project that holds nothing -----------------------------------------------
+
+HAS_DATA = "This project has data (towers, flats, leads or bookings). Archive it instead."
+
+
+async def test_an_empty_project_can_be_deleted_even_when_it_was_set_up(
+    client: AsyncClient,
+) -> None:
+    project = await make(client, **DETAILS)
+    await client.patch(f"{URL}/{project['id']}", json={"status": "archived"})
+    assert (await client.delete(f"{URL}/{project['id']}")).status_code == 204
+    assert (await client.get(f"{URL}/{project['id']}")).status_code == 404
+
+
+async def test_a_project_with_a_tower_cannot_be_deleted(client: AsyncClient) -> None:
+    project = await make(client)
+    tower = await client.post(f"{URL}/{project['id']}/towers", json={"name": "A", "floors": 5})
+    assert tower.status_code == 201, tower.text
+    response = await client.delete(f"{URL}/{project['id']}")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "conflict"
+    assert response.json()["error"]["message"] == HAS_DATA
+    assert (await client.get(f"{URL}/{project['id']}")).status_code == 200
+
+
+async def test_a_project_with_a_lead_cannot_be_deleted(client: AsyncClient) -> None:
+    project = await make(client)
+    source = await client.post("/api/v1/lead-sources", json={"name": "Walk-in", "kind": "offline"})
+    assert source.status_code == 201, source.text
+    lead = await client.post(
+        f"{URL}/{project['id']}/leads",
+        json={"source_id": source.json()["id"], "first_name": "Asha", "phone": "+919876543210"},
+    )
+    assert lead.status_code == 201, lead.text
+    response = await client.delete(f"{URL}/{project['id']}")
+    assert response.status_code == 409
+    assert response.json()["error"]["message"] == HAS_DATA
+
+
+async def test_a_parking_area_or_a_payment_plan_alone_is_data(client: AsyncClient) -> None:
+    """Each kind of data is enough by itself: the check is one EXISTS per table."""
+    parking = f"{URL}/{(await make(client, code='one'))['id']}"
+    planned = f"{URL}/{(await make(client, code='two'))['id']}"
+    area = await client.post(f"{parking}/parking-areas", json={"name": "Basement"})
+    assert area.status_code == 201, area.text
+    milestone = {"name": "Booking", "percent": "100", "trigger": "on_booking", "due_in_days": 7}
+    plan = await client.post(
+        f"{planned}/payment-plans",
+        json={"name": "Standard", "is_default": True, "milestones": [milestone]},
+    )
+    assert plan.status_code == 201, plan.text
+    for path in (parking, planned):
+        response = await client.delete(path)
+        assert response.status_code == 409, path
+        assert response.json()["error"]["message"] == HAS_DATA
+
+
+async def test_data_in_another_project_does_not_block_a_delete(client: AsyncClient) -> None:
+    busy = await make(client, code="busy")
+    empty = await make(client, code="empty")
+    await client.post(f"{URL}/{busy['id']}/towers", json={"name": "A", "floors": 5})
+    assert (await client.delete(f"{URL}/{empty['id']}")).status_code == 204
+    assert (await client.delete(f"{URL}/{busy['id']}")).status_code == 409

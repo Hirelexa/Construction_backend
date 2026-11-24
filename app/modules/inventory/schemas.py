@@ -120,6 +120,54 @@ class StructureOut(BaseModel):
     parking_areas: list[ParkingAreaOut]
 
 
+# --- generate towers and flats -----------------------------------------------------------------
+
+MAX_GENERATED_TOWERS = 20
+MAX_GENERATED_FLATS = 3000
+# A flat number is "<tower>-<floor 2+ digits><position 2 digits>" and must fit the 30 characters of
+# units.number: a 24 character tower name leaves room for floor 100 and position 20.
+GeneratedTowerName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)
+]
+
+
+class TowerPlan(Strict):
+    """One tower and the flats on each of its floors (every floor has the same number)."""
+
+    name: GeneratedTowerName
+    floors: Annotated[int, Field(ge=1, le=100)]
+    flats_per_floor: Annotated[int, Field(ge=1, le=20)]
+    unit_type_id: uuid.UUID
+    carpet_area: Area
+    saleable_area: Area
+    base_rate: Money
+
+    @model_validator(mode="after")
+    def _saleable_covers_carpet(self) -> Self:
+        if self.saleable_area < self.carpet_area:
+            raise ValueError("saleable_area cannot be smaller than carpet_area")
+        return self
+
+
+class StructureGenerate(Strict):
+    towers: Annotated[list[TowerPlan], Field(min_length=1, max_length=MAX_GENERATED_TOWERS)]
+
+    @model_validator(mode="after")
+    def _not_too_many_flats(self) -> Self:
+        total = sum(t.floors * t.flats_per_floor for t in self.towers)
+        if total > MAX_GENERATED_FLATS:
+            raise ValueError(
+                f"At most {MAX_GENERATED_FLATS} flats can be generated in one request "
+                f"(this one would create {total})."
+            )
+        return self
+
+
+class StructureGenerated(BaseModel):
+    towers: int
+    flats: int
+
+
 # --- units -----------------------------------------------------------------------------------
 
 

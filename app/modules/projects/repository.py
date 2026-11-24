@@ -7,10 +7,29 @@ second wall behind this one, not a substitute for it.
 import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import func, select
+from sqlalchemy import Uuid, column, func, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.projects.models import Project
+
+# The tables whose rows mean "this project holds data". They belong to other modules, so they are
+# read through thin constructs, never through those modules' models or repositories. Parking bays
+# always sit in a parking area, so the areas cover them.
+DATA_TABLES = (
+    "towers",
+    "units",
+    "parking_areas",
+    "leads",
+    "opportunities",
+    "site_visits",
+    "cost_sheets",
+    "bookings",
+    "payment_plans",
+    "bank_accounts",
+    "invoices",
+    "payments",
+    "spend_entries",
+)
 
 
 class ProjectRepository:
@@ -30,6 +49,34 @@ class ProjectRepository:
             select(Project).where(Project.organization_id == organization_id, Project.code == code)
         )
         return result.scalar_one_or_none()
+
+    async def codes_like(self, organization_id: uuid.UUID, base: str) -> set[str]:
+        """The codes in use that are ``base`` or ``base-<more>`` (``base`` holds no LIKE marks)."""
+        result = await self.session.scalars(
+            select(Project.code)
+            .where(
+                Project.organization_id == organization_id,
+                or_(Project.code == base, Project.code.like(f"{base}-%")),
+            )
+            .limit(10_000)
+        )
+        return set(result.all())
+
+    async def has_data(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> bool:
+        """True when any tenant table holds a row for the project (one EXISTS per table)."""
+        found = []
+        for name in DATA_TABLES:
+            rows = table(
+                name,
+                column("organization_id", Uuid),
+                column("project_id", Uuid),
+            )
+            found.append(
+                select(rows.c.project_id)
+                .where(rows.c.organization_id == organization_id, rows.c.project_id == project_id)
+                .exists()
+            )
+        return bool(await self.session.scalar(select(or_(*found))))
 
     async def list(
         self, organization_id: uuid.UUID, *, limit: int, offset: int
