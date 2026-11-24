@@ -7,7 +7,9 @@ writes the lead's activity log in the same transaction, and visibility follows t
 """
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -186,3 +188,68 @@ async def set_rating(
         actor_id=actor_id,
         actor_label=actor_label,
     )
+
+
+@dataclass(frozen=True)
+class DueFollowUp:
+    organization_id: uuid.UUID
+    project_id: uuid.UUID
+    lead_id: uuid.UUID
+    owner_id: uuid.UUID
+    lead_name: str
+    due_at: datetime
+
+
+async def follow_ups_due(
+    session: AsyncSession, *, within_days: int = 7, limit: int = 500, offset: int = 0
+) -> list[DueFollowUp]:
+    """Leads with an owner whose follow-up time has arrived (in the last ``within_days`` days), for
+    the reminder job. Runs outside any organization (the job's role sees every one). Closed leads
+    (lost, junk or converted), archived, merged and anonymised ones are left out."""
+    now = func.now()
+    statement = (
+        select(
+            Lead.organization_id,
+            Lead.project_id,
+            Lead.id,
+            Lead.owner_id,
+            Lead.first_name,
+            Lead.last_name,
+            Lead.lead_number,
+            Lead.next_follow_up_at,
+        )
+        .where(
+            Lead.owner_id.is_not(None),
+            Lead.next_follow_up_at <= now,
+            Lead.next_follow_up_at > now - timedelta(days=within_days),
+            Lead.archived_at.is_(None),
+            Lead.merged_into_id.is_(None),
+            Lead.anonymized_at.is_(None),
+            Lead.status.not_in(("Lost", "Junk/Invalid", "Converted to Opportunity")),
+        )
+        .order_by(Lead.next_follow_up_at, Lead.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    return [
+        DueFollowUp(
+            organization_id=r.organization_id,
+            project_id=r.project_id,
+            lead_id=r.id,
+            owner_id=r.owner_id,
+            lead_name=f"{r.first_name} {r.last_name}".strip() or format_number(r.lead_number),
+            due_at=r.next_follow_up_at,
+        )
+        for r in (await session.execute(statement)).all()
+    ]
+
+
+async def lead_names(session: AsyncSession, lead_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """Display names (or the lead number when there is no name) for a handful of leads."""
+    statement = select(Lead.id, Lead.first_name, Lead.last_name, Lead.lead_number).where(
+        Lead.id.in_(lead_ids)
+    )
+    return {
+        r.id: f"{r.first_name} {r.last_name}".strip() or format_number(r.lead_number)
+        for r in (await session.execute(statement)).all()
+    }

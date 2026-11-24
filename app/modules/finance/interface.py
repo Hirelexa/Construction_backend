@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -111,4 +111,58 @@ async def count_payment_plans(
     )
 
 
-__all__ = ["Receipt", "count_bank_accounts", "count_payment_plans", "record_booking_receipt"]
+@dataclass(frozen=True)
+class OverdueInvoice:
+    organization_id: uuid.UUID
+    project_id: uuid.UUID
+    invoice_id: uuid.UUID
+    invoice_number: str
+    billed_to: str
+    balance: Decimal
+    due_date: date
+
+
+async def overdue_invoices(
+    session: AsyncSession, *, within_days: int = 14, limit: int = 500, offset: int = 0
+) -> list[OverdueInvoice]:
+    """Unpaid invoices that went past their due date in the last ``within_days`` days, for the
+    reminder job. "Past due" is in the project's own calendar, as the invoice list counts it. Runs
+    outside any organization (the job's role sees every one). Read-only."""
+    rows = await session.execute(
+        text(
+            """
+            SELECT i.organization_id, i.project_id, i.id, i.invoice_number, i.billed_to_name,
+                   i.total_amount - i.received_amount AS balance, i.due_date
+              FROM invoices i
+              JOIN projects p ON p.id = i.project_id AND p.organization_id = i.organization_id
+             WHERE i.voided_at IS NULL AND i.received_amount < i.total_amount
+               AND i.due_date < (now() AT TIME ZONE p.timezone)::date
+               AND i.due_date >= (now() AT TIME ZONE p.timezone)::date - CAST(:days AS integer)
+             ORDER BY i.due_date, i.id
+             LIMIT :limit OFFSET :offset
+            """
+        ),
+        {"days": within_days, "limit": limit, "offset": offset},
+    )
+    return [
+        OverdueInvoice(
+            organization_id=r.organization_id,
+            project_id=r.project_id,
+            invoice_id=r.id,
+            invoice_number=r.invoice_number,
+            billed_to=r.billed_to_name,
+            balance=r.balance,
+            due_date=r.due_date,
+        )
+        for r in rows.all()
+    ]
+
+
+__all__ = [
+    "OverdueInvoice",
+    "Receipt",
+    "count_bank_accounts",
+    "count_payment_plans",
+    "overdue_invoices",
+    "record_booking_receipt",
+]

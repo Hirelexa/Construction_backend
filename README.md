@@ -25,8 +25,10 @@ Operator commands (they need the same database access as `seed-dev`):
 ```bash
 # Support registration from a shell: creates the organization and emails its first Administrator an invitation.
 uv run python -m app.cli register-organization --name "Acme Builders" --admin-name "Asha Rao" --admin-email asha@acme.example
-# Delete spent tokens and old rate limit counters. Run it daily from a scheduler (cron, Task Scheduler, ...).
+# Delete spent tokens, old rate limit counters and notifications older than 90 days. Run it daily from a scheduler (cron, Task Scheduler, ...).
 uv run python -m app.cli purge-expired
+# Write the in-app reminders that have come due (follow-ups, site visits, holds, overdue invoices). Run it every 5 minutes.
+uv run python -m app.cli notify-due
 # Owner documents: virus scan new uploads with ClamAV (CLAMAV_HOST); a file cannot be downloaded until it is clean.
 # Run it every minute. Locally without ClamAV, `scan-documents --trust` marks files clean (local/test only).
 uv run python -m app.cli scan-documents
@@ -59,6 +61,10 @@ one transaction; registering, cancelling, reassigning and repricing are manager 
 Organization logo (`docs/ORGANIZATION_LOGO.md`): one PNG or JPEG per organization, set by an Administrator
 (`PUT /api/v1/organization/logo`, `roles:manage`) or by support (`PUT /internal/v1/organizations/{id}/logo`), read by
 every user (`GET /api/v1/organization/logo`) and announced as `organization.logo_version` in the session data.
+
+Notifications (`docs/NOTIFICATIONS.md`): the bell's own list per person (`GET /api/v1/notifications`, unread count, mark
+read, clear, and the bulk versions). Any signed-in user may call them; they only ever see their own. Other modules create
+them through `app/modules/notifications/interface.py`.
 
 Projects belong to an organization: every signed-in member can read their organization's projects, and changing them
 needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
