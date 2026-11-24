@@ -64,6 +64,10 @@ Projects belong to an organization: every signed-in member can read their organi
 needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
 are invisible (404), enforced in the queries and again by row level security.
 
+Project setup (`docs/PROJECT_SETUP.md`): a new company has no project, so its Administrator adds one
+(`POST /api/v1/projects`, the code is optional), sees what is still missing (`GET /api/v1/projects/{id}/setup`) and
+generates towers and all their flats in one request (`POST /api/v1/projects/{id}/structure/generate`).
+
 API docs: http://localhost:8000/docs (disabled when `ENVIRONMENT=production`).
 Probes: `/health/live`, `/health/ready` (checks the database).
 

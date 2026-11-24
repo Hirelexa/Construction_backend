@@ -1,4 +1,9 @@
-"""The finance module's public interface for the booking form (sales).
+"""The finance module's public interface for other modules.
+
+``count_bank_accounts`` and ``count_payment_plans`` are read-only; the project setup status
+uses them.
+
+For the booking form (sales):
 
 Sales never reaches into finance's models, repository or services. It calls this function, which
 records the booking amount as a real receipt with the same rules as ``POST /payments``: the booking
@@ -15,11 +20,13 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.finance.billing import BillingService
+from app.modules.finance.models import BankAccount, PaymentPlan
 from app.modules.finance.schemas import PaymentCreate
 
 
@@ -72,4 +79,36 @@ async def record_booking_receipt(
     return Receipt(payment_id=row.id, receipt_number=row.receipt_number)
 
 
-__all__ = ["Receipt", "record_booking_receipt"]
+async def count_bank_accounts(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> int:
+    """How many bank accounts the project has (active or not). Read-only."""
+    return (
+        await session.scalar(
+            select(func.count())
+            .select_from(BankAccount)
+            .where(
+                BankAccount.organization_id == organization_id, BankAccount.project_id == project_id
+            )
+        )
+        or 0
+    )
+
+
+async def count_payment_plans(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> int:
+    """How many payment plans the project has (active or not). Read-only."""
+    return (
+        await session.scalar(
+            select(func.count())
+            .select_from(PaymentPlan)
+            .where(
+                PaymentPlan.organization_id == organization_id, PaymentPlan.project_id == project_id
+            )
+        )
+        or 0
+    )
+
+
+__all__ = ["Receipt", "count_bank_accounts", "count_payment_plans", "record_booking_receipt"]

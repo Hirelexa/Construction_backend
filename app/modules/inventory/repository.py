@@ -199,6 +199,15 @@ class InventoryRepository:
         self.session.add(entity)
         await self.session.flush()
 
+    async def add_all(self, entities: Sequence[Any]) -> None:
+        self.session.add_all(entities)
+        await self.session.flush()
+
+    async def add_units(self, rows: list[dict[str, Any]]) -> None:
+        """Insert many units in one statement batch (the structure generator)."""
+        if rows:
+            await self.session.execute(insert(Unit), rows)
+
     # --- units: reads ------------------------------------------------------------------------
 
     async def count_units(self, org: uuid.UUID, project: uuid.UUID, f: UnitFilters) -> int:

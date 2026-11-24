@@ -22,6 +22,7 @@ from app.modules.auth.dependencies import (
     require_any_permission,
     require_permission,
 )
+from app.modules.inventory.generator import StructureGenerator
 from app.modules.inventory.importer import MAX_BYTES
 from app.modules.inventory.repository import UnitFilters
 from app.modules.inventory.schemas import (
@@ -34,6 +35,8 @@ from app.modules.inventory.schemas import (
     ParkingSlotOut,
     ParkingSlotUpdate,
     StatsOut,
+    StructureGenerate,
+    StructureGenerated,
     StructureOut,
     TowerCreate,
     TowerOut,
@@ -329,6 +332,24 @@ async def update_tower(
     client: ClientDep,
 ) -> TowerOut:
     return await service.update_tower(auth, project_id, tower_id, data, client)
+
+
+@router.post(
+    "/structure/generate",
+    response_model=StructureGenerated,
+    status_code=201,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def generate_structure(
+    project_id: uuid.UUID,
+    data: StructureGenerate,
+    session: SessionDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> StructureGenerated:
+    """Towers and all their flats (``A-0101``...) in one transaction: all of it or nothing."""
+    return await StructureGenerator(session).generate(auth, project_id, data, client)
 
 
 @router.post(
