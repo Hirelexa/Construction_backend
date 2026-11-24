@@ -16,6 +16,7 @@ from datetime import date
 from decimal import ROUND_DOWN, Decimal
 
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -23,8 +24,12 @@ from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.owners.booking_service import BookingOwnersService
 from app.modules.owners.crypto import PanVault
+from app.modules.owners.models import Customer
+from app.modules.owners.repository import CustomerFilters, apply_customer_filters
 from app.modules.owners.schemas import CustomerCreate, DetailsUpdate, PartiesReplace, PartyIn
 from app.modules.owners.service import CustomerService
+from app.modules.search.helpers import join_detail, mask_email, mask_phone, prefix_rank, words
+from app.modules.search.types import SearchHit
 
 CENT = Decimal("0.01")
 
@@ -176,4 +181,40 @@ async def save_deposits(
     )
 
 
-__all__ = ["ApplicantData", "save_applicants", "save_deposits", "shares"]
+async def search_customers(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    text: str,
+    limit: int,
+) -> list[SearchHit]:
+    """The owners (buyers) matching ``text`` as the owner directory's filter does: name, email,
+    phone digits; archived customers hidden. ``project_id`` keeps those with a live booking in that
+    project. Erased customers are left out. Prefix matches on the name first, then the newest.
+    A customer belongs to the organization, so the hit has no project. The caller checks
+    ``owners:view``. Phone and email are masked; the PAN and Aadhaar are never read."""
+    statement = select(
+        Customer.id, Customer.full_name, Customer.phone_e164, Customer.email, Customer.kyc_status
+    ).where(Customer.anonymized_at.is_(None))
+    statement = apply_customer_filters(
+        statement, organization_id, CustomerFilters(project_id=project_id, q=text), None
+    )
+    statement = statement.order_by(
+        prefix_rank(Customer.full_name, text), Customer.created_at.desc(), Customer.id.desc()
+    ).limit(limit)
+    rows = (await session.execute(statement)).all()
+    return [
+        SearchHit(
+            id=row.id,
+            title=row.full_name,
+            detail=join_detail(
+                mask_phone(row.phone_e164) or mask_email(row.email), f"KYC {words(row.kyc_status)}"
+            ),
+            project_id=None,
+        )
+        for row in rows
+    ]
+
+
+__all__ = ["ApplicantData", "save_applicants", "save_deposits", "search_customers", "shares"]

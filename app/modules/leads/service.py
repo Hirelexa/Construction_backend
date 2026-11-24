@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.leads import importer
+from app.modules.leads.assigned import notify_assigned
 from app.modules.leads.capture import CaptureCommand, capture_lead
 from app.modules.leads.models import Lead
 from app.modules.leads.normalise import (
@@ -589,6 +590,17 @@ class LeadService:
             await self.repo.remove_favourites(ctx.user.id, [lead.id for lead in changed])
         await self.session.flush()
         await self.repo.add_activities(activities)
+        if body.action == "assign" and body.owner_id is not None:
+            for lead in changed:
+                await notify_assigned(
+                    self.session,
+                    organization_id=org,
+                    project_id=project_id,
+                    owner_id=body.owner_id,
+                    lead_name=f"{lead.first_name} {lead.last_name}".strip()
+                    or format_number(lead.lead_number),
+                    actor_id=ctx.user.id,
+                )
         if body.action in _ACTION_AUDIT and changed:
             await self._audit(
                 ctx,

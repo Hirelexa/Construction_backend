@@ -5,11 +5,16 @@ functions and never reach into inventory's models or repository. Nothing here co
 """
 
 import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.inventory.models import ParkingArea, ParkingSlot, Tower, Unit
+from app.modules.inventory.models import ParkingArea, ParkingSlot, Tower, Unit, UnitHold, UnitType
+from app.modules.inventory.repository import EFFECTIVE_STATUS, UnitFilters, apply_unit_filters
+from app.modules.search.helpers import join_detail, prefix_rank, words
+from app.modules.search.types import SearchHit
 
 
 async def count_towers(
@@ -62,3 +67,107 @@ async def count_parking_slots(
 
 
 __all__ = ["count_parking_slots", "count_towers", "count_units"]
+
+
+@dataclass(frozen=True)
+class ExpiringHold:
+    organization_id: uuid.UUID
+    project_id: uuid.UUID
+    unit_id: uuid.UUID
+    unit_number: str
+    held_by: uuid.UUID
+    expires_at: datetime
+
+
+async def holds_expiring(
+    session: AsyncSession,
+    *,
+    within: timedelta = timedelta(hours=2),
+    limit: int = 500,
+    offset: int = 0,
+) -> list[ExpiringHold]:
+    """Active holds with a known holder that run out within ``within``, for the reminder job. Runs
+    outside any organization (the job's role sees every one). Read-only."""
+    statement = (
+        select(
+            UnitHold.organization_id,
+            Unit.project_id,
+            UnitHold.unit_id,
+            Unit.number,
+            UnitHold.held_by,
+            UnitHold.expires_at,
+        )
+        .join(
+            Unit, (Unit.id == UnitHold.unit_id) & (Unit.organization_id == UnitHold.organization_id)
+        )
+        .where(
+            UnitHold.released_at.is_(None),
+            UnitHold.held_by.is_not(None),
+            UnitHold.expires_at > func.now(),
+            UnitHold.expires_at <= func.now() + within,
+        )
+        .order_by(UnitHold.expires_at, UnitHold.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    return [
+        ExpiringHold(
+            organization_id=r.organization_id,
+            project_id=r.project_id,
+            unit_id=r.unit_id,
+            unit_number=r.number,
+            held_by=r.held_by,
+            expires_at=r.expires_at,
+        )
+        for r in (await session.execute(statement)).all()
+    ]
+
+
+async def search_units(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    text: str,
+    limit: int,
+) -> list[SearchHit]:
+    """The flats whose number contains ``text``, as the unit list's filter does. Numbers that start
+    with the text come first, then by number. The caller checks ``inventory:view``. Read-only."""
+    statement = (
+        select(
+            Unit.id,
+            Unit.project_id,
+            Unit.number,
+            Tower.name.label("tower_name"),
+            UnitType.name.label("unit_type_name"),
+            EFFECTIVE_STATUS.label("status"),
+        )
+        .join(Tower, and_(Tower.id == Unit.tower_id, Tower.organization_id == Unit.organization_id))
+        .join(
+            UnitType,
+            and_(
+                UnitType.id == Unit.unit_type_id, UnitType.organization_id == Unit.organization_id
+            ),
+        )
+        .where(Unit.organization_id == organization_id)
+    )
+    if project_id is not None:
+        statement = statement.where(Unit.project_id == project_id)
+    statement = (
+        apply_unit_filters(statement, UnitFilters(q=text))
+        .order_by(prefix_rank(Unit.number, text), Unit.number, Unit.id)
+        .limit(limit)
+    )
+    rows = (await session.execute(statement)).all()
+    return [
+        SearchHit(
+            id=row.id,
+            title=row.number,
+            detail=join_detail(row.tower_name, row.unit_type_name, words(row.status)),
+            project_id=row.project_id,
+        )
+        for row in rows
+    ]
+
+
+__all__ = ["count_parking_slots", "count_towers", "count_units", "search_units"]

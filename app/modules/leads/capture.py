@@ -18,6 +18,7 @@ from typing import Any, Literal
 from sqlalchemy import func
 
 from app.core.errors import ConflictError, UnprocessableError
+from app.modules.leads.assigned import notify_assigned
 from app.modules.leads.normalise import normalise_email, normalise_phone, normalise_phones
 from app.modules.leads.repository import LeadRepository, format_number
 
@@ -138,6 +139,16 @@ async def capture_lead(repo: LeadRepository, cmd: CaptureCommand) -> CaptureResu
             _activity(cmd, lead_id, "duplicate", "Possible duplicate: same email, different phone")
         )
     await repo.add_activities(activities)
+    if owner_id is not None:
+        name = f"{cmd.first_name} {cmd.last_name}".strip() or format_number(number)
+        await notify_assigned(
+            repo.session,
+            organization_id=org,
+            project_id=project,
+            owner_id=owner_id,
+            lead_name=name,
+            actor_id=cmd.actor_id,
+        )
     return CaptureResult(
         "created", lead_id, format_number(number), possible_duplicate=possible is not None
     )

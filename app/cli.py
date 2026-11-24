@@ -8,13 +8,18 @@
 - ``access-requests``, ``approve-request`` and ``reject-request`` work through what the public
   "request access" form collected: approving registers the organization and invites its first
   Administrator, exactly like ``register-organization``.
-- ``purge-expired`` removes spent tokens and old rate limit counters; run it daily.
+- ``purge-expired`` removes spent tokens, old rate limit counters, old lead intake payloads and
+  notifications older than 90 days; run it daily.
 - ``purge-attachments`` deletes the files of spend attachments that were removed a while ago; run it
   daily.
 - ``complete-milestones`` completes the payment milestones that have reached their date (and raises
   their invoices); run it daily. Bounded and safe to run twice.
 - ``sweep-holds`` writes the release that expired unit holds have earned (the unit goes back to
   ``open`` with a history row); run it every few minutes. Reads never depend on it being on time.
+- ``notify-due`` writes the in-app reminders that have come due: a lead's follow-up, a site visit in
+  the next 24 hours, a unit hold that ends within 2 hours and an unpaid invoice that went past its
+  due date. Each is written once per person (a dedupe key), so it is safe to run twice; run it
+  every 5 minutes. Bounded, and it needs a database role that sees every organization.
 - ``scan-documents`` sends uploaded owner documents to ClamAV (``CLAMAV_HOST``); a file cannot be
   downloaded until it is marked clean. Run it every minute. ``--trust`` (local and test only) marks
   files clean without scanning, for development without ClamAV.
@@ -25,7 +30,8 @@ import argparse
 import asyncio
 import sys
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC
 from pathlib import Path
 
 from sqlalchemy import select
@@ -40,6 +46,7 @@ from app.db.session import create_engine, create_session_factory
 from app.db.tenancy import bind_tenant
 from app.modules.auth.access_requests import AccessRequestService, request_summary
 from app.modules.auth.auth_service import AuthService
+from app.modules.auth.interface import active_user_ids_with_permission
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.mail import send_quietly
 from app.modules.auth.maintenance import purge_expired_auth_data
@@ -48,12 +55,18 @@ from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
 from app.modules.finance.billing import BillingService
+from app.modules.finance.interface import overdue_invoices
+from app.modules.inventory.interface import holds_expiring
 from app.modules.inventory.service import sweep_expired_holds
 from app.modules.leads.intake import purge_intake_payloads
+from app.modules.leads.interface import follow_ups_due
 from app.modules.leads.seed import ensure_default_sources
 from app.modules.marketing.service import purge_deleted_attachments
 from app.modules.marketing.storage import LocalFileStorage
+from app.modules.notifications.interface import format_rupees, notify
+from app.modules.notifications.maintenance import purge_old_notifications
 from app.modules.owners.maintenance import purge_deleted, scan_pending
+from app.modules.sales.interface import visits_soon
 
 DEV_ORGANIZATION = "Demo Constructions"
 DEV_EMAIL = "admin@demo.test"
@@ -292,6 +305,109 @@ async def complete_milestones(settings: Settings) -> str:
         await engine.dispose()
 
 
+REMINDER_BATCH = 500
+REMINDER_PAGES = 20  # bounded: 10,000 rows of one kind per run
+
+
+async def _due_rows[T](session: AsyncSession, fetch: Callable[..., Awaitable[list[T]]]) -> list[T]:
+    """The rows one module says are due, a page at a time (bounded)."""
+    rows: list[T] = []
+    for page in range(REMINDER_PAGES):
+        batch = await fetch(session, limit=REMINDER_BATCH, offset=page * REMINDER_BATCH)
+        rows.extend(batch)
+        if len(batch) < REMINDER_BATCH:
+            break
+    return rows
+
+
+async def notify_due_reminders(session: AsyncSession) -> dict[str, int]:
+    """Write the reminders that have come due; returns how many new ones of each kind.
+
+    Each module answers "what is due" through its own interface; this only composes the answers.
+    A reminder is written once per person (its dedupe key), so running it again writes nothing.
+    """
+    made = dict.fromkeys(
+        ("follow_up_due", "site_visit_soon", "hold_expiring", "invoice_overdue"), 0
+    )
+
+    for follow_up in await _due_rows(session, follow_ups_due):
+        made["follow_up_due"] += await notify(
+            session,
+            organization_id=follow_up.organization_id,
+            user_id=follow_up.owner_id,
+            kind="follow_up_due",
+            title="Follow-up due",
+            body=follow_up.lead_name,
+            link="/sales/leads",
+            project_id=follow_up.project_id,
+            dedupe_key=f"follow-up:{follow_up.lead_id}:{follow_up.due_at.astimezone(UTC).date()}",
+        )
+    await session.commit()
+
+    for visit in await _due_rows(session, visits_soon):
+        when = visit.scheduled_at.astimezone(UTC)
+        made["site_visit_soon"] += await notify(
+            session,
+            organization_id=visit.organization_id,
+            user_id=visit.host_id,
+            kind="site_visit_soon",
+            title="Site visit coming up",
+            body=f"{visit.lead_name} on {when:%d %b} at {when:%H:%M} UTC",
+            link="/sales/leads",
+            project_id=visit.project_id,
+            dedupe_key=f"visit:{visit.visit_id}",
+        )
+    await session.commit()
+
+    for hold in await _due_rows(session, holds_expiring):
+        ends = hold.expires_at.astimezone(UTC)
+        made["hold_expiring"] += await notify(
+            session,
+            organization_id=hold.organization_id,
+            user_id=hold.held_by,
+            kind="hold_expiring",
+            title="A unit hold is about to expire",
+            body=f"Unit {hold.unit_number} is held until {ends:%H:%M} UTC",
+            link="/inventory",
+            project_id=hold.project_id,
+            dedupe_key=f"hold:{hold.unit_id}:{ends:%Y-%m-%dT%H}",
+        )
+    await session.commit()
+
+    finance_viewers: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for invoice in await _due_rows(session, overdue_invoices):
+        org = invoice.organization_id
+        if org not in finance_viewers:
+            finance_viewers[org] = await active_user_ids_with_permission(
+                session, org, "finance:view"
+            )
+        for user_id in finance_viewers[org]:
+            made["invoice_overdue"] += await notify(
+                session,
+                organization_id=org,
+                user_id=user_id,
+                kind="invoice_overdue",
+                title="Invoice overdue",
+                body=f"{invoice.invoice_number} for {invoice.billed_to}: "
+                f"{format_rupees(invoice.balance)} was due on {invoice.due_date:%d %b %Y}",
+                link="/finance/invoices",
+                project_id=invoice.project_id,
+                dedupe_key=f"overdue:{invoice.invoice_id}",
+            )
+    await session.commit()
+    return made
+
+
+async def notify_due(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            made = await notify_due_reminders(session)
+        return "Created " + ", ".join(f"{n} {kind}" for kind, n in made.items()) + "."
+    finally:
+        await engine.dispose()
+
+
 async def purge_attachments(settings: Settings) -> str:
     engine = create_engine(settings)
     try:
@@ -312,6 +428,7 @@ async def purge_expired(settings: Settings) -> str:
             removed["intake_payloads"] = await purge_intake_payloads(
                 session, days=settings.intake_payload_retention_days
             )
+            removed["notifications"] = await purge_old_notifications(session)
         return "Removed " + ", ".join(f"{n} {table}" for table, n in removed.items()) + "."
     finally:
         await engine.dispose()
@@ -372,6 +489,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     reject.add_argument("--operator", default="support")
     commands.add_parser("purge-expired", help="delete spent tokens and old rate limit counters")
     commands.add_parser("sweep-holds", help="release unit holds that have expired")
+    commands.add_parser("notify-due", help="write the in-app reminders that have come due")
     commands.add_parser(
         "complete-milestones", help="complete the payment milestones that reached their date"
     )
@@ -415,6 +533,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "sweep-holds":
         sys.stdout.write(asyncio.run(sweep_holds(get_settings())) + "\n")
+        return 0
+    if args.command == "notify-due":
+        sys.stdout.write(asyncio.run(notify_due(get_settings())) + "\n")
         return 0
     if args.command == "complete-milestones":
         sys.stdout.write(asyncio.run(complete_milestones(get_settings())) + "\n")

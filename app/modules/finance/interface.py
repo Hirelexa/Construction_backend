@@ -20,14 +20,17 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.finance.billing import BillingService
 from app.modules.finance.models import BankAccount, PaymentPlan
+from app.modules.finance.repository import INVOICE_STATUS, InvoiceFilters, invoice_where
 from app.modules.finance.schemas import PaymentCreate
+from app.modules.search.helpers import escape_like, join_detail, words
+from app.modules.search.types import SearchHit
 
 
 @dataclass(frozen=True)
@@ -111,4 +114,106 @@ async def count_payment_plans(
     )
 
 
-__all__ = ["Receipt", "count_bank_accounts", "count_payment_plans", "record_booking_receipt"]
+@dataclass(frozen=True)
+class OverdueInvoice:
+    organization_id: uuid.UUID
+    project_id: uuid.UUID
+    invoice_id: uuid.UUID
+    invoice_number: str
+    billed_to: str
+    balance: Decimal
+    due_date: date
+
+
+async def overdue_invoices(
+    session: AsyncSession, *, within_days: int = 14, limit: int = 500, offset: int = 0
+) -> list[OverdueInvoice]:
+    """Unpaid invoices that went past their due date in the last ``within_days`` days, for the
+    reminder job. "Past due" is in the project's own calendar, as the invoice list counts it. Runs
+    outside any organization (the job's role sees every one). Read-only."""
+    rows = await session.execute(
+        text(
+            """
+            SELECT i.organization_id, i.project_id, i.id, i.invoice_number, i.billed_to_name,
+                   i.total_amount - i.received_amount AS balance, i.due_date
+              FROM invoices i
+              JOIN projects p ON p.id = i.project_id AND p.organization_id = i.organization_id
+             WHERE i.voided_at IS NULL AND i.received_amount < i.total_amount
+               AND i.due_date < (now() AT TIME ZONE p.timezone)::date
+               AND i.due_date >= (now() AT TIME ZONE p.timezone)::date - CAST(:days AS integer)
+             ORDER BY i.due_date, i.id
+             LIMIT :limit OFFSET :offset
+            """
+        ),
+        {"days": within_days, "limit": limit, "offset": offset},
+    )
+    return [
+        OverdueInvoice(
+            organization_id=r.organization_id,
+            project_id=r.project_id,
+            invoice_id=r.id,
+            invoice_number=r.invoice_number,
+            billed_to=r.billed_to_name,
+            balance=r.balance,
+            due_date=r.due_date,
+        )
+        for r in rows.all()
+    ]
+
+
+# An invoice is late by its own project's calendar, so "today" comes from the project's timezone.
+_PROJECT_TODAY = "(now() AT TIME ZONE pr.timezone)::date"
+
+
+async def search_invoices(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    query: str,
+    limit: int,
+) -> list[SearchHit]:
+    """The invoices whose number or billed-to name contains ``query``, as the invoice list's filter
+    does (void invoices are left out, as the list's default view does). Matches that start with the
+    text come first, then the newest. The caller checks ``finance:view``. Read-only."""
+    # The status filter ("all") never reads today; the real one is worked out in SQL below.
+    where, params = invoice_where(InvoiceFilters(q=escape_like(query)), date.min)
+    params.pop("today")
+    project_clause = ""
+    if project_id is not None:
+        project_clause = "AND i.project_id = :project"
+        params["project"] = project_id
+    status = INVOICE_STATUS.replace(":today", _PROJECT_TODAY)
+    sql = f"""
+        SELECT i.id, i.project_id, i.invoice_number, i.billed_to_name, i.total_amount,
+               {status} AS status
+          FROM invoices i
+          JOIN projects pr ON pr.id = i.project_id AND pr.organization_id = i.organization_id
+         WHERE i.organization_id = :org {project_clause} {where}
+         ORDER BY CASE WHEN i.invoice_number ILIKE :prefix OR i.billed_to_name ILIKE :prefix
+                       THEN 0 ELSE 1 END,
+                  i.issued_on DESC, i.id DESC
+         LIMIT :limit
+    """  # noqa: S608 (fixed fragments only; every value is a bound parameter)
+    params |= {"org": organization_id, "prefix": f"{escape_like(query)}%", "limit": limit}
+    rows = (await session.execute(text(sql), params)).all()
+    return [
+        SearchHit(
+            id=row.id,
+            title=row.invoice_number,
+            detail=join_detail(row.billed_to_name, f"₹{row.total_amount:,.2f}", words(row.status)),
+            project_id=row.project_id,
+        )
+        for row in rows
+    ]
+
+
+__all__ = [
+    "OverdueInvoice",
+    "Receipt",
+    "count_bank_accounts",
+    "count_payment_plans",
+    "overdue_invoices",
+    "record_booking_receipt",
+    "search_invoices",
+]

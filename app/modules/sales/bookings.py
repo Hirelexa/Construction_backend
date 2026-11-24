@@ -34,6 +34,7 @@ from app.modules.inventory.booking import (
     unit_price,
 )
 from app.modules.leads.interface import set_rating
+from app.modules.notifications.interface import notify
 from app.modules.owners.interface import ApplicantData, save_applicants, save_deposits
 from app.modules.sales.base import SalesBase
 from app.modules.sales.models import Booking, ChargeLine
@@ -424,6 +425,19 @@ class BookingService(SalesBase):
             booking.id,
             "booking",
         )
+        if lead.owner_id is not None:  # the person who owns the lead hears about its booking
+            await notify(
+                self.session,
+                organization_id=org,
+                user_id=lead.owner_id,
+                kind="booking_created",
+                title="Booking created",
+                body=f"Unit {unit.number} for {booking.buyer_name}",
+                link="/sales/bookings",
+                project_id=project_id,
+                dedupe_key=f"booking:{booking.id}",
+                actor_id=ctx.user.id,
+            )
         await self.repo.finish_key(key, 201, {"id": str(booking.id)})
         await self.session.commit()
         return 201, await self.detail(ctx, project_id, booking.id)
