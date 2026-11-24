@@ -27,10 +27,12 @@ from app.modules.auth.auth_service import (
     resolve_permissions,
 )
 from app.modules.auth.errors import InvalidInvitationError
+from app.modules.auth.interface import is_active_user
 from app.modules.auth.mail import invitation_email
 from app.modules.auth.models import Invitation, Role
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext
+from app.modules.notifications.interface import notify
 
 INVITE_LIFETIME = timedelta(days=7)
 ACCEPT_RULES = [Rule(limit=10, window_seconds=60), Rule(limit=60, window_seconds=3600)]
@@ -206,10 +208,11 @@ class InvitationService:
         invitation = await self.repo.find_open_invitation_by_hash(digest, now)
         if invitation is None:
             raise InvalidInvitationError
-        organization_id, role_id, email = (
+        organization_id, role_id, email, invited_by = (
             invitation.organization_id,
             invitation.role_id,
             invitation.email,
+            invitation.invited_by,
         )
         await bind_tenant(self.session, organization_id)
         organization = await self.repo.get_organization(organization_id)
@@ -252,5 +255,19 @@ class InvitationService:
             detail=email,
         )
         issued = await self.auth.issue_session(user, organization, client)
+        if invited_by is not None and await is_active_user(
+            self.session, organization_id, invited_by
+        ):
+            await notify(
+                self.session,
+                organization_id=organization_id,
+                user_id=invited_by,
+                kind="invitation_accepted",
+                title=f"{user.name} joined",
+                body=email,
+                link="/admin/users",
+                dedupe_key=f"invitation-accepted:{user.id}",
+                actor_id=user.id,
+            )
         await self.session.commit()
         return issued

@@ -65,6 +65,7 @@ from app.modules.finance.schemas import (
     Skipped,
     TimelineEntry,
 )
+from app.modules.notifications.interface import format_rupees, notify_users_with_permission
 
 BATCH = 200
 
@@ -754,6 +755,19 @@ class BillingService(FinanceBase):
                 f"{payment.receipt_number}: {payment.amount} for booking {booking.booking_number}",
                 target_type="payment",
                 target_id=payment.id,
+            )
+            await notify_users_with_permission(
+                self.session,
+                organization_id=org,
+                permission="finance:view",
+                kind="payment_received",
+                title="Payment received",
+                body=f"{format_rupees(payment.amount)} from {payment.payer_name} "
+                f"(receipt {payment.receipt_number})",
+                link="/finance/invoices",
+                project_id=project_id,
+                dedupe_key=f"payment:{payment.id}",
+                actor_id=auth.user.id,
             )
         if commit:
             await self.commit()
