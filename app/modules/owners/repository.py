@@ -159,7 +159,7 @@ def _doc_counts() -> Any:
     )
 
 
-def _apply_customer_filters(stmt: Any, org: uuid.UUID, f: CustomerFilters, live: Any) -> Any:
+def apply_customer_filters(stmt: Any, org: uuid.UUID, f: CustomerFilters, live: Any) -> Any:
     stmt = stmt.where(Customer.organization_id == org)
     if not f.include_archived:
         stmt = stmt.where(Customer.archived_at.is_(None))
@@ -433,7 +433,7 @@ class OwnersRepository:
             .outerjoin(live, live.c.customer_id == Customer.id)
             .outerjoin(docs, docs.c.customer_id == Customer.id)
         )
-        return _apply_customer_filters(stmt, org, f, live), live, docs
+        return apply_customer_filters(stmt, org, f, live), live, docs
 
     async def list_customers(
         self, org: uuid.UUID, f: CustomerFilters, *, cursor: str | None, limit: int
@@ -477,7 +477,7 @@ class OwnersRepository:
             .select_from(Customer)
             .outerjoin(live, live.c.customer_id == Customer.id)
         )
-        stmt = _apply_customer_filters(stmt, org, f, live)
+        stmt = apply_customer_filters(stmt, org, f, live)
         return (await self.session.execute(stmt)).one()
 
     async def owned_units(self, org: uuid.UUID, customer_id: uuid.UUID) -> list[Any]:

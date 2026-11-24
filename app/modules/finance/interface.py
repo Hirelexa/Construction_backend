@@ -27,7 +27,10 @@ from app.core.config import Settings
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.finance.billing import BillingService
 from app.modules.finance.models import BankAccount, PaymentPlan
+from app.modules.finance.repository import INVOICE_STATUS, InvoiceFilters, invoice_where
 from app.modules.finance.schemas import PaymentCreate
+from app.modules.search.helpers import escape_like, join_detail, words
+from app.modules.search.types import SearchHit
 
 
 @dataclass(frozen=True)
@@ -158,6 +161,53 @@ async def overdue_invoices(
     ]
 
 
+# An invoice is late by its own project's calendar, so "today" comes from the project's timezone.
+_PROJECT_TODAY = "(now() AT TIME ZONE pr.timezone)::date"
+
+
+async def search_invoices(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    query: str,
+    limit: int,
+) -> list[SearchHit]:
+    """The invoices whose number or billed-to name contains ``query``, as the invoice list's filter
+    does (void invoices are left out, as the list's default view does). Matches that start with the
+    text come first, then the newest. The caller checks ``finance:view``. Read-only."""
+    # The status filter ("all") never reads today; the real one is worked out in SQL below.
+    where, params = invoice_where(InvoiceFilters(q=escape_like(query)), date.min)
+    params.pop("today")
+    project_clause = ""
+    if project_id is not None:
+        project_clause = "AND i.project_id = :project"
+        params["project"] = project_id
+    status = INVOICE_STATUS.replace(":today", _PROJECT_TODAY)
+    sql = f"""
+        SELECT i.id, i.project_id, i.invoice_number, i.billed_to_name, i.total_amount,
+               {status} AS status
+          FROM invoices i
+          JOIN projects pr ON pr.id = i.project_id AND pr.organization_id = i.organization_id
+         WHERE i.organization_id = :org {project_clause} {where}
+         ORDER BY CASE WHEN i.invoice_number ILIKE :prefix OR i.billed_to_name ILIKE :prefix
+                       THEN 0 ELSE 1 END,
+                  i.issued_on DESC, i.id DESC
+         LIMIT :limit
+    """  # noqa: S608 (fixed fragments only; every value is a bound parameter)
+    params |= {"org": organization_id, "prefix": f"{escape_like(query)}%", "limit": limit}
+    rows = (await session.execute(text(sql), params)).all()
+    return [
+        SearchHit(
+            id=row.id,
+            title=row.invoice_number,
+            detail=join_detail(row.billed_to_name, f"₹{row.total_amount:,.2f}", words(row.status)),
+            project_id=row.project_id,
+        )
+        for row in rows
+    ]
+
+
 __all__ = [
     "OverdueInvoice",
     "Receipt",
@@ -165,4 +215,5 @@ __all__ = [
     "count_payment_plans",
     "overdue_invoices",
     "record_booking_receipt",
+    "search_invoices",
 ]

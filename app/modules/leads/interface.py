@@ -10,12 +10,21 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any, cast
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.leads.models import Lead, LeadActivity
-from app.modules.leads.repository import USERS, format_number
+from app.modules.leads.repository import (
+    USERS,
+    LeadFilters,
+    Viewer,
+    apply_lead_filters,
+    format_number,
+)
+from app.modules.search.helpers import join_detail, mask_phone, prefix_rank
+from app.modules.search.types import SearchHit
 
 
 @dataclass(frozen=True)
@@ -253,3 +262,43 @@ async def lead_names(session: AsyncSession, lead_ids: Sequence[uuid.UUID]) -> di
         r.id: f"{r.first_name} {r.last_name}".strip() or format_number(r.lead_number)
         for r in (await session.execute(statement)).all()
     }
+
+
+async def search_leads(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    viewer_id: uuid.UUID,
+    see_all: bool,
+    text: str,
+    limit: int,
+) -> list[SearchHit]:
+    """The leads matching ``text`` that the viewer may list: the lead list's own filter (name,
+    email, phone digits; archived and merged leads hidden; own leads only without ``see_all``).
+    Prefix matches on the name come first, then the newest. Read-only; the phone is masked."""
+    statement = cast(
+        Select[Any],
+        select(
+            Lead.id, Lead.project_id, Lead.first_name, Lead.last_name, Lead.phone_e164, Lead.status
+        ).where(Lead.organization_id == organization_id),
+    )
+    if project_id is not None:
+        statement = statement.where(Lead.project_id == project_id)
+    statement = apply_lead_filters(
+        statement, LeadFilters(q=text), Viewer(user_id=viewer_id, see_all=see_all)
+    )
+    full_name = Lead.first_name + " " + Lead.last_name
+    statement = statement.order_by(
+        prefix_rank(full_name, text), Lead.created_at.desc(), Lead.id.desc()
+    ).limit(limit)
+    rows = (await session.execute(statement)).all()
+    return [
+        SearchHit(
+            id=row.id,
+            title=f"{row.first_name} {row.last_name}".strip(),
+            detail=join_detail(mask_phone(row.phone_e164), row.status),
+            project_id=row.project_id,
+        )
+        for row in rows
+    ]
