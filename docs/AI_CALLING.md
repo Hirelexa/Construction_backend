@@ -5,6 +5,11 @@ credentials remain in the backend environment. Calls use the lead's current phon
 project context (project name, city, address, and timezone); the agent must not invent amenities,
 prices, availability, or legal claims.
 
+From the Marketing **AI calling** channel, a sales user can select an existing project lead or enter
+a new person's name and phone number. New people are saved as leads with **AI calling** as their
+source before the call is attempted. If the phone matches an existing lead, the capture API reuses
+that lead and preserves its original source.
+
 ## Setup
 
 1. Deploy a Construction-specific Sarvam app/version and prompt. The Build Connect agent includes
