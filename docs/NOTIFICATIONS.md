@@ -95,12 +95,8 @@ Notes on the reminders:
 per run) and safe to run twice: each reminder carries a dedupe key, so a second run writes nothing new. It
 runs outside any organization, so it needs the same database role as the other operator commands (one that
 sees every organization). Each module answers "what is due" through its own `interface.py`; `app/cli.py` only
-composes the answers. Run it every 5 minutes, for example (same style as the daily purge in
-`docs/DEPLOYMENT.md`):
-
-```bash
-(crontab -l; echo '*/5 * * * * cd /opt/construction/deploy && set -a && . ./.env.prod && set +a && docker compose run --rm -e DATABASE_URL="postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@db:5432/construction" api python -m app.cli notify-due >> /var/log/construction-notify.log 2>&1') | crontab -
-```
+composes the answers. Run it every 5 minutes: the schedule for every job is in `docs/DEPLOYMENT.md`
+(step 7, `deploy/run-job.sh notify-due`).
 
 ## Retention
 
