@@ -29,7 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.marketing.models import SpendAttachment, SpendEntry
+from app.modules.marketing.models import MarketingAsset, SpendAttachment, SpendEntry
 
 LEAD_SOURCES = table(
     "lead_sources",
@@ -376,6 +376,83 @@ class MarketingRepository:
             .where(SpendEntry.id == entry_id, SpendEntry.origin == "manual")
             .values(origin="invoice")
         )
+
+    # --- marketing assets ----------------------------------------------------------------------
+
+    async def assets(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, *, offset: int, limit: int
+    ) -> tuple[list[MarketingAsset], int]:
+        conditions = (
+            MarketingAsset.organization_id == organization_id,
+            MarketingAsset.project_id == project_id,
+            MarketingAsset.deleted_at.is_(None),
+        )
+        total = await self.session.scalar(
+            select(func.count()).select_from(MarketingAsset).where(*conditions)
+        )
+        items = list(
+            await self.session.scalars(
+                select(MarketingAsset)
+                .where(*conditions)
+                .order_by(MarketingAsset.created_at.desc(), MarketingAsset.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        )
+        return items, int(total or 0)
+
+    async def add_asset(self, asset: MarketingAsset) -> MarketingAsset:
+        self.session.add(asset)
+        await self.session.flush()
+        return asset
+
+    async def asset(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, asset_id: uuid.UUID
+    ) -> MarketingAsset | None:
+        return (
+            await self.session.scalars(
+                select(MarketingAsset).where(
+                    MarketingAsset.id == asset_id,
+                    MarketingAsset.organization_id == organization_id,
+                    MarketingAsset.project_id == project_id,
+                    MarketingAsset.deleted_at.is_(None),
+                )
+            )
+        ).first()
+
+    async def mark_asset_deleted(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, asset_id: uuid.UUID, at: datetime
+    ) -> MarketingAsset | None:
+        return (
+            await self.session.scalars(
+                update(MarketingAsset)
+                .where(
+                    MarketingAsset.id == asset_id,
+                    MarketingAsset.organization_id == organization_id,
+                    MarketingAsset.project_id == project_id,
+                    MarketingAsset.deleted_at.is_(None),
+                )
+                .values(deleted_at=at)
+                .returning(MarketingAsset)
+                .execution_options(populate_existing=True)
+            )
+        ).first()
+
+    async def purgeable_assets(self, *, older_than: datetime, limit: int) -> list[MarketingAsset]:
+        return list(
+            await self.session.scalars(
+                select(MarketingAsset)
+                .where(
+                    MarketingAsset.deleted_at.is_not(None),
+                    MarketingAsset.deleted_at < older_than,
+                )
+                .order_by(MarketingAsset.deleted_at)
+                .limit(limit)
+            )
+        )
+
+    async def forget_assets(self, ids: list[uuid.UUID]) -> None:
+        await self.session.execute(delete(MarketingAsset).where(MarketingAsset.id.in_(ids)))
 
     # --- attachments ----------------------------------------------------------------------------
 

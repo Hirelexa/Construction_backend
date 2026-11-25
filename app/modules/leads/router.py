@@ -17,7 +17,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from app.api.deps import SessionDep
 from app.core.errors import AppError, ErrorResponse
 from app.core.pagination import MAX_LIMIT
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    SettingsDep,
+    require_any_permission,
+    require_permission,
+)
 from app.modules.leads.importer import MAX_BYTES
 from app.modules.leads.repository import STAT_GROUPS, LeadFilters
 from app.modules.leads.schemas import (
@@ -66,6 +72,7 @@ ViewAll = require_permission("sales:view_all")
 Exporter = require_permission("sales:export")
 Importer = require_permission("sales:import")
 SourceManager = require_permission("sales:sources")
+ChannelConnector = require_any_permission("sales:sources", "marketing:connect")
 # Merge moves ownership, so it needs both.
 Merger = require_permission("sales:edit", "sales:assign")
 
@@ -449,7 +456,7 @@ async def put_rule(
     "/lead-sources/{source_id}/intake-keys",
     response_model=IntakeKeyCreated,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[SourceManager],
+    dependencies=[ChannelConnector],
 )
 async def create_intake_key(
     project_id: uuid.UUID,
@@ -466,7 +473,7 @@ async def create_intake_key(
 @router.delete(
     "/lead-sources/{source_id}/intake-keys/{key_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[SourceManager],
+    dependencies=[ChannelConnector],
 )
 async def revoke_intake_key(
     project_id: uuid.UUID,

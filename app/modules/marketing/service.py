@@ -36,6 +36,7 @@ from app.modules.marketing.errors import (
 from app.modules.marketing.models import (
     CONTENT_TYPES,
     MAX_FILE_BYTES,
+    MarketingAsset,
     SpendAttachment,
     SpendEntry,
 )
@@ -44,6 +45,8 @@ from app.modules.marketing.schemas import (
     AttachmentOut,
     ChannelRow,
     Funnel,
+    MarketingAssetOut,
+    MarketingAssetPage,
     Metrics,
     SpendCreate,
     SpendDetail,
@@ -617,6 +620,113 @@ class MarketingService:
             raise
         return AttachmentOut.model_validate(attachment, from_attributes=True)
 
+    # --- marketing assets ----------------------------------------------------------------------
+
+    async def list_assets(
+        self, auth: AuthContext, project_id: uuid.UUID, *, offset: int, limit: int
+    ) -> MarketingAssetPage:
+        await self._project(auth, project_id)
+        assets, total = await self.repo.assets(
+            auth.organization.id, project_id, offset=offset, limit=limit
+        )
+        return MarketingAssetPage(
+            items=[
+                MarketingAssetOut.model_validate(asset, from_attributes=True) for asset in assets
+            ],
+            total=total,
+        )
+
+    async def add_asset(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        *,
+        file_name: str,
+        declared_type: str,
+        chunks: AsyncIterator[bytes],
+        client: ClientInfo,
+    ) -> MarketingAssetOut:
+        org = auth.organization.id
+        await self._project(auth, project_id)
+        if declared_type not in CONTENT_TYPES:
+            raise UnsupportedMediaTypeError
+
+        head = b""
+        async for chunk in chunks:
+            head += chunk
+            if len(head) >= 16:
+                break
+        if not head:
+            raise UnprocessableError("The file is empty.")
+        actual = sniff(head)
+        if actual is None or actual != declared_type:
+            raise UnsupportedMediaTypeError
+
+        seen = hashlib.sha256()
+        size = 0
+
+        async def stream() -> AsyncIterator[bytes]:
+            nonlocal size
+            pending: bytes | None = head
+            while pending is not None:
+                size += len(pending)
+                if size > MAX_FILE_BYTES:
+                    raise PayloadTooLargeError
+                seen.update(pending)
+                yield pending
+                pending = await anext(chunks, None)
+
+        asset_id = uuid.uuid4()
+        key = new_key(org, asset_id)
+        await self.storage.save(key, stream())
+        try:
+            asset = await self.repo.add_asset(
+                MarketingAsset(
+                    id=asset_id,
+                    organization_id=org,
+                    project_id=project_id,
+                    file_name=clean_file_name(file_name),
+                    content_type=actual,
+                    size_bytes=size,
+                    sha256=seen.hexdigest(),
+                    storage_key=key,
+                    uploaded_by=auth.user.id,
+                )
+            )
+            await self._audit_asset(
+                auth, client, "Added marketing asset", asset, f"{size} bytes, {actual}"
+            )
+            await self.session.commit()
+        except BaseException:
+            await self.storage.delete(key)
+            raise
+        return MarketingAssetOut.model_validate(asset, from_attributes=True)
+
+    async def asset_for_download(
+        self, auth: AuthContext, project_id: uuid.UUID, asset_id: uuid.UUID
+    ) -> MarketingAsset:
+        await self._project(auth, project_id)
+        asset = await self.repo.asset(auth.organization.id, project_id, asset_id)
+        if asset is None:
+            raise NotFoundError("Marketing asset not found.")
+        return asset
+
+    async def remove_asset(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        asset_id: uuid.UUID,
+        client: ClientInfo,
+    ) -> None:
+        await self._project(auth, project_id)
+        asset = await self.repo.mark_asset_deleted(
+            auth.organization.id, project_id, asset_id, datetime.now(UTC)
+        )
+        if asset is None:
+            raise NotFoundError("Marketing asset not found.")
+        await self._audit_asset(auth, client, "Removed marketing asset", asset, asset.file_name)
+        await self.session.commit()
+
     async def attachment_for_download(
         self,
         auth: AuthContext,
@@ -753,11 +863,25 @@ class MarketingService:
             target_id=entry.id,
         )
 
+    async def _audit_asset(
+        self, auth: AuthContext, client: ClientInfo, action: str, asset: MarketingAsset, detail: str
+    ) -> None:
+        await record_audit(
+            self.session,
+            auth,
+            client,
+            category="Marketing",
+            action=action,
+            detail=detail,
+            target_type="marketing_asset",
+            target_id=asset.id,
+        )
+
 
 async def purge_deleted_attachments(
     session: AsyncSession, storage: FileStorage, *, batch: int = 100, max_batches: int = 50
 ) -> int:
-    """Delete the files of attachments that were removed a while ago. For a scheduler, daily.
+    """Delete the files of removed attachments and marketing assets. For a scheduler, daily.
 
     Runs outside any organization, so it needs a database role that sees every one (the owner role
     or a superuser), like the other operator commands. Bounded: ``batch * max_batches`` files.
@@ -765,12 +889,20 @@ async def purge_deleted_attachments(
     repo = MarketingRepository(session)
     removed = 0
     for _ in range(max_batches):
-        due = await repo.purgeable(older_than=datetime.now(UTC) - PURGE_AFTER, limit=batch)
-        for attachment in due:
+        older_than = datetime.now(UTC) - PURGE_AFTER
+        attachments = await repo.purgeable(older_than=older_than, limit=batch)
+        assets = await repo.purgeable_assets(older_than=older_than, limit=batch - len(attachments))
+        due_count = len(attachments) + len(assets)
+        if due_count == 0:
+            break
+        for attachment in attachments:
             await storage.delete(attachment.storage_key)
-        await repo.forget_attachments([a.id for a in due])
+        for asset in assets:
+            await storage.delete(asset.storage_key)
+        await repo.forget_attachments([item.id for item in attachments])
+        await repo.forget_assets([item.id for item in assets])
         await session.commit()
-        removed += len(due)
-        if len(due) < batch:
+        removed += due_count
+        if due_count < batch:
             break
     return removed

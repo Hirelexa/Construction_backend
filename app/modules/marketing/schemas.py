@@ -62,6 +62,19 @@ class AttachmentOut(BaseModel):
     created_at: datetime
 
 
+class MarketingAssetOut(BaseModel):
+    id: uuid.UUID
+    file_name: str
+    content_type: str
+    size_bytes: int
+    created_at: datetime
+
+
+class MarketingAssetPage(BaseModel):
+    items: list[MarketingAssetOut]
+    total: int
+
+
 class SpendOut(BaseModel):
     id: uuid.UUID
     source_id: uuid.UUID

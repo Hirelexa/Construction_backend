@@ -10,7 +10,7 @@
   Administrator, exactly like ``register-organization``.
 - ``purge-expired`` removes spent tokens, old rate limit counters, old lead intake payloads and
   notifications older than 90 days; run it daily.
-- ``purge-attachments`` deletes the files of spend attachments that were removed a while ago; run it
+- ``purge-attachments`` deletes files of removed spend attachments and marketing assets; run it
   daily.
 - ``complete-milestones`` completes the payment milestones that have reached their date (and raises
   their invoices); run it daily. Bounded and safe to run twice.
@@ -415,7 +415,7 @@ async def purge_attachments(settings: Settings) -> str:
             removed = await purge_deleted_attachments(
                 session, LocalFileStorage(Path(settings.marketing_storage_dir))
             )
-        return f"Deleted {removed} attachment file(s)."
+        return f"Deleted {removed} marketing file(s)."
     finally:
         await engine.dispose()
 
@@ -493,7 +493,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser(
         "complete-milestones", help="complete the payment milestones that reached their date"
     )
-    commands.add_parser("purge-attachments", help="delete the files of removed spend attachments")
+    commands.add_parser("purge-attachments", help="delete files of removed marketing uploads")
     scan = commands.add_parser("scan-documents", help="virus scan uploaded owner documents")
     scan.add_argument("--trust", action="store_true", help="local only: mark clean, no scan")
     commands.add_parser("purge-documents", help="remove files of deleted owner documents")

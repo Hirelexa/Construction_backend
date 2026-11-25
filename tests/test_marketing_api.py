@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from httpx import AsyncClient
@@ -698,6 +699,25 @@ async def upload(
     )
 
 
+async def upload_asset(
+    api: AsyncClient,
+    mk: Mk,
+    data: bytes = PDF,
+    *,
+    name: str = "brochure.pdf",
+    kind: str = "application/pdf",
+    who: str = ADMIN,
+) -> Any:
+    return await call(
+        api,
+        "POST",
+        mk.path("/assets"),
+        who,
+        content=data,
+        headers={"Content-Type": kind, "X-File-Name": quote(name, safe="")},
+    )
+
+
 async def test_an_invoice_is_attached_and_downloaded_as_an_attachment(
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
@@ -814,6 +834,74 @@ async def test_removed_files_are_purged_later_in_bounded_batches(
     assert sum(1 for p in storage_dir.rglob("*") if p.is_file()) == 1
     ok_download = await call(api, "GET", mk.path(f"/spend/{entry}/attachments/{keep['id']}"))
     assert ok_download.status_code == 200
+
+
+async def test_marketing_assets_can_be_uploaded_listed_downloaded_and_removed(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole, storage_dir: Path
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(
+        await upload_asset(api, mk, name="Brochure #1 é.pdf"),
+        201,
+    )
+    assert made["file_name"] == "Brochure #1 é.pdf"
+    assert made["content_type"] == "application/pdf" and made["size_bytes"] == len(PDF)
+
+    page = await ok(await call(api, "GET", mk.path("/assets")))
+    assert page["total"] == 1
+    assert [item["id"] for item in page["items"]] == [made["id"]]
+
+    download = await call(api, "GET", mk.path(f"/assets/{made['id']}/file"))
+    assert download.status_code == 200 and download.content == PDF
+    assert download.headers["content-disposition"].startswith("attachment;")
+    assert download.headers["x-content-type-options"] == "nosniff"
+    assert "no-store" in download.headers["cache-control"]
+
+    await ok(await call(api, "DELETE", mk.path(f"/assets/{made['id']}")), 204)
+    assert (await ok(await call(api, "GET", mk.path("/assets"))))["total"] == 0
+    assert (await call(api, "GET", mk.path(f"/assets/{made['id']}/file"))).status_code == 404
+
+    async with tamper(session, app_role):
+        await session.execute(
+            text(
+                "update marketing_assets set deleted_at = now() - interval '3 days' where id = :id"
+            ),
+            {"id": made["id"]},
+        )
+    assert sum(1 for path in storage_dir.rglob("*") if path.is_file()) == 1
+    async with tamper(session, app_role):
+        assert await purge_deleted_attachments(session, LocalFileStorage(storage_dir)) == 1
+        remaining = await session.scalar(text("select count(*) from marketing_assets"))
+    assert remaining == 0
+    assert not [path for path in storage_dir.rglob("*") if path.is_file()]
+
+
+async def test_marketing_assets_validate_content_and_size(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    assert (
+        await upload_asset(api, mk, EXE, name="brochure.pdf", kind="application/pdf")
+    ).status_code == 415
+    assert (
+        await upload_asset(api, mk, PNG, name="brochure.png", kind="image/jpeg")
+    ).status_code == 415
+    too_big = b"%PDF-" + b"0" * (5 * 1024 * 1024)
+    assert (await upload_asset(api, mk, too_big)).status_code == 413
+    assert (await ok(await call(api, "GET", mk.path("/assets"))))["total"] == 0
+
+
+async def test_marketing_assets_keep_read_and_manage_permissions_separate(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(await upload_asset(api, mk), 201)
+    assert (await call(api, "GET", mk.path("/assets"), VIEWER)).status_code == 200
+    assert (
+        await call(api, "GET", mk.path(f"/assets/{made['id']}/file"), VIEWER)
+    ).status_code == 200
+    assert (await upload_asset(api, mk, who=VIEWER)).status_code == 403
+    assert (await call(api, "DELETE", mk.path(f"/assets/{made['id']}"), VIEWER)).status_code == 403
 
 
 # --- export ---------------------------------------------------------------------------------------------
