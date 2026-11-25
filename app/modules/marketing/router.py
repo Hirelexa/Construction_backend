@@ -104,9 +104,11 @@ async def summary(
     compare: Literal["previous"] | None = None,
     group_by: GroupBy = "source",
     campaign: Annotated[str | None, Query(max_length=200)] = None,
+    source_id: uuid.UUID | None = None,
 ) -> SummaryOut:
     """The channel cards, the total, the ranking and the funnel: one response, so every number on
-    the page agrees. ``to`` is exclusive and the range is at most 366 days."""
+    the page agrees. ``to`` is exclusive and the range is at most 366 days. ``source_id`` narrows
+    everything (rows, total, funnel, comparison) to one channel, for the channel's own page."""
     return await service.summary(
         auth,
         project_id,
@@ -115,6 +117,7 @@ async def summary(
         group_by=group_by,
         compare=compare == "previous",
         campaign=(campaign or "").strip() or None,
+        source_id=source_id,
     )
 
 

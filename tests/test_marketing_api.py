@@ -399,6 +399,31 @@ async def test_grouping_by_month_uses_the_same_numbers(
     assert data["total"]["leads"] == 3
 
 
+async def test_one_channel_can_be_asked_for_on_its_own(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    await lead(session, app_role, mk, "Google Ads", count=3, campaign="Diwali")
+    await lead(session, app_role, mk, "Hoarding", count=2)
+    await add_spend(api, mk, "Google Ads", "900.00", campaign="Diwali")
+    await add_spend(api, mk, "Hoarding", "500.00")
+    google = mk.src["Google Ads"]
+
+    only = await summary(api, mk, source_id=google, compare="previous")
+    assert only["total"]["leads"] == 3
+    assert only["total"]["spend"] == "900.00"
+    assert only["funnel"]["leads"] == 3
+    assert only["previous"]["leads"] == 0
+    assert {r["label"] for r in only["rows"] if r["leads"] or r["spend"] != "0.00"} == {
+        "Google Ads"
+    }
+
+    by_campaign = await summary(api, mk, source_id=google, group_by="campaign")
+    assert [(r["key"], r["leads"], r["spend"]) for r in by_campaign["rows"]] == [
+        ("diwali", 3, "900.00")
+    ]
+
+
 async def test_the_range_is_limited(
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:

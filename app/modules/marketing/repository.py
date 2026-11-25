@@ -177,12 +177,16 @@ class MarketingRepository:
         date_to: date,
         timezone: str,
         campaign: str | None,
+        source_id: uuid.UUID | None = None,
     ) -> list[Row[Any]]:
         """Per group: the lead counts and the spend. Leads are counted by their created time in
         the project's timezone and spend by its calendar date, so both use the same days. The two
         aggregates are joined only after they are grouped. An empty key means "none"."""
         lead_campaign = f"AND campaign_key = {_NORMALISED_CAMPAIGN}" if campaign else ""
         spend_campaign = lead_campaign
+        if source_id:
+            lead_campaign += " AND source_id = :source"
+            spend_campaign += " AND source_id = :source"
         label = "max(campaign)" if group_by == "campaign" else "NULL::text"
         sql = f"""
             WITH lead_agg AS (
@@ -225,6 +229,8 @@ class MarketingRepository:
         }
         if campaign:
             params["campaign"] = campaign
+        if source_id:
+            params["source"] = source_id
         return list((await self.session.execute(text(sql), params)).all())
 
     # --- spend entries ---------------------------------------------------------------------------
