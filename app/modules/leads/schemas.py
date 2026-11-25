@@ -3,7 +3,7 @@ new column never leaks by accident. Phone and email appear only in lead response
 may see that lead, never in intake responses."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
@@ -604,3 +604,218 @@ class SegmentPreview(BaseModel):
 
 class SegmentCount(BaseModel):
     count: int
+
+
+# --- campaigns (planned and tracked; nothing is sent) -------------------------------------------
+
+CampaignKind = Literal["engagement", "acquisition"]
+CampaignStatus = Literal["draft", "scheduled", "running", "completed", "cancelled"]
+Channel = Literal[
+    "whatsapp",
+    "email",
+    "sms",
+    "ai_calling",
+    "phone_call",
+    "site_visit_event",
+    "google_ads",
+    "meta_ads",
+    "property_portals",
+    "website",
+    "exhibition",
+    "print",
+    "other",
+]
+CampaignName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+TrackingName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+Spend = Annotated[Decimal, Field(ge=0, le=MAX_BUDGET, max_digits=14, decimal_places=2)]
+MAX_SOURCES = 20
+
+
+class Audience(BaseModel):
+    """An engagement campaign's audience: who is in, who is left out. A person in several included
+    lists or segments is one person."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    include_lists: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
+    include_segments: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
+    exclude_lists: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
+    exclude_segments: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
+    skip_converted: bool = True
+    skip_lost: bool = True
+
+    @model_validator(mode="after")
+    def _one_side(self) -> Self:
+        for name in ("include_lists", "include_segments", "exclude_lists", "exclude_segments"):
+            setattr(self, name, list(dict.fromkeys(getattr(self, name))))  # chosen twice: once
+        if set(self.include_lists) & set(self.exclude_lists) or set(self.include_segments) & set(
+            self.exclude_segments
+        ):
+            raise ValueError("A list or segment cannot be both included and left out.")
+        return self
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.include_lists and not self.include_segments
+
+
+class Recorded(BaseModel):
+    """Numbers the team records by hand, because the app does not send anything itself."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sent: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
+    delivered: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
+    responded: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
+    actual_spend: Spend | None = None
+
+
+class CampaignFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    objective: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+    channels: list[Channel] = Field(min_length=1, max_length=6)
+    owner_id: uuid.UUID | None = None
+    budget: Budget | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    message: Annotated[str, Field(max_length=4000)] = ""
+    tracking_name: TrackingName | None = None
+    audience: Audience = Audience()
+
+    @model_validator(mode="after")
+    def _dates(self) -> Self:
+        self.channels = list(dict.fromkeys(self.channels))
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValueError("The end date is before the start date.")
+        return self
+
+
+class CampaignCreate(CampaignFields):
+    name: CampaignName
+    kind: CampaignKind
+
+
+class CampaignUpdate(BaseModel):
+    """Every field optional; only the fields sent change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: CampaignName | None = None
+    kind: CampaignKind | None = None
+    objective: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None = (
+        None
+    )
+    channels: list[Channel] | None = Field(default=None, min_length=1, max_length=6)
+    owner_id: uuid.UUID | None = None
+    budget: Budget | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    message: Annotated[str, Field(max_length=4000)] | None = None
+    tracking_name: TrackingName | None = None
+    audience: Audience | None = None
+    recorded: Recorded | None = None
+
+
+class CampaignAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["schedule", "start", "complete", "cancel"]
+    version: int = Field(ge=1)
+
+
+class AudienceOut(BaseModel):
+    include_lists: list[uuid.UUID]
+    include_segments: list[uuid.UUID]
+    exclude_lists: list[uuid.UUID]
+    exclude_segments: list[uuid.UUID]
+    skip_converted: bool
+    skip_lost: bool
+
+
+class RecordedOut(BaseModel):
+    sent: int | None
+    delivered: int | None
+    responded: int | None
+    actual_spend: Decimal | None
+
+
+class CampaignOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    kind: str
+    status: str
+    objective: str
+    channels: list[str]
+    owner_id: uuid.UUID | None
+    owner_name: str | None
+    budget: Decimal | None
+    start_date: date | None
+    end_date: date | None
+    message: str
+    tracking_name: str | None
+    audience: AudienceOut
+    recorded: RecordedOut
+    audience_size: int
+    started_at: datetime | None
+    completed_at: datetime | None
+    created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+
+class Performance(BaseModel):
+    people: int
+    contacted: int
+    qualified: int
+    site_visits: int
+    converted: int
+    booked: int
+    new_qualified: int | None = None
+    new_site_visits: int | None = None
+    new_converted: int | None = None
+    tracked_spend: Decimal | None = None
+
+
+class AudienceSource(BaseModel):
+    kind: Literal["list", "segment"]
+    id: uuid.UUID
+    name: str
+    include: bool
+
+
+class CampaignDetail(CampaignOut):
+    performance: Performance
+    sources: list[AudienceSource]
+
+
+class SourceCount(BaseModel):
+    kind: Literal["list", "segment"]
+    id: uuid.UUID
+    name: str
+    count: int
+
+
+class AudiencePreview(BaseModel):
+    total: int
+    picked: int
+    duplicates_removed: int
+    excluded: int
+    sources: list[SourceCount]
+
+
+class TrackingQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tracking_name: TrackingName
+
+
+class TrackingPreview(BaseModel):
+    leads: int
+    spend: Decimal

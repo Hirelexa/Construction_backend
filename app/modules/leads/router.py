@@ -114,6 +114,7 @@ def lead_filters(
     segment_id: uuid.UUID | None = None,
     budget_min: Annotated[Decimal | None, Query(gt=0, le=MAX_BUDGET)] = None,
     budget_max: Annotated[Decimal | None, Query(gt=0, le=MAX_BUDGET)] = None,
+    campaign_id: uuid.UUID | None = None,
 ) -> LeadFilters:
     return LeadFilters(
         source_id=tuple(source_id or ()),
@@ -133,6 +134,7 @@ def lead_filters(
         segment_id=segment_id,
         budget_min=budget_min,
         budget_max=budget_max,
+        campaign_id=campaign_id,
     )
 
 

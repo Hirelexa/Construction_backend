@@ -10,6 +10,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.finance.router import router as finance_router
 from app.modules.inventory.router import router as inventory_router
 from app.modules.leads.audiences_router import router as audiences_router
+from app.modules.leads.campaigns_router import router as campaigns_router
 from app.modules.leads.intake_router import router as intake_router
 from app.modules.leads.router import org_leads_router
 from app.modules.leads.router import org_router as lead_sources_router
@@ -38,6 +39,7 @@ api_router.include_router(org_leads_router)
 api_router.include_router(leads_router)
 api_router.include_router(intake_router)
 api_router.include_router(audiences_router)
+api_router.include_router(campaigns_router)
 api_router.include_router(sales_router)
 api_router.include_router(marketing_router)
 api_router.include_router(owners_router)

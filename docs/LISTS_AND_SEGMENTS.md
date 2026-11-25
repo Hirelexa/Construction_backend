@@ -2,7 +2,7 @@
 
 Status: implemented in `app/modules/leads/` (`audiences.py`, `audiences_router.py`, migration `0024`).
 Schema: `schema/leads.sql`. The frontend shows them on the Campaign page (`/campaign/lists`, `/campaign/segments`).
-Campaigns that use them as an audience come next.
+Campaigns use them as their audience: see `docs/CAMPAIGNS.md`.
 
 ## 1. Concepts
 

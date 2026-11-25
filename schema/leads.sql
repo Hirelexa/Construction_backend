@@ -297,8 +297,88 @@ CREATE TABLE lead_segments (
   created_at       timestamptz  NOT NULL DEFAULT now(),
   updated_at       timestamptz  NOT NULL DEFAULT now(),
   UNIQUE (project_id, name),
+  UNIQUE (id, project_id, organization_id),       -- added by migration 0026, for campaign audiences
   FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
 );
+
+-- ---------------------------------------------------------------------------
+-- Campaigns (migration 0026): planned and tracked; nothing is sent. See docs/CAMPAIGNS.md.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE lead_campaigns (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
+  name             citext       NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+  kind             varchar(12)  NOT NULL CHECK (kind IN ('engagement', 'acquisition')),
+  status           varchar(12)  NOT NULL DEFAULT 'draft'
+                     CHECK (status IN ('draft', 'scheduled', 'running', 'completed', 'cancelled')),
+  objective        varchar(300) NOT NULL DEFAULT '',
+  channels         varchar(20)[] NOT NULL,       -- 1 to 6 of whatsapp, email, sms, ai_calling, ...
+  owner_id         uuid REFERENCES users (id) ON DELETE SET NULL,
+  budget           numeric(14, 2),               -- planned, rupees
+  start_date       date,
+  end_date         date,                         -- not before start_date
+  message          text         NOT NULL DEFAULT '',
+  tracking_name    varchar(200),                 -- acquisition: the campaign name its leads arrive with
+  tracking_key     varchar(200) GENERATED ALWAYS AS
+                     (lower(regexp_replace(btrim(tracking_name), '\s+', ' ', 'g'))) STORED,
+  skip_converted   boolean      NOT NULL DEFAULT true,
+  skip_lost        boolean      NOT NULL DEFAULT true,
+  sent             integer,                      -- recorded by hand
+  delivered        integer,
+  responded        integer,
+  actual_spend     numeric(14, 2),
+  started_at       timestamptz,
+  completed_at     timestamptz,
+  created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
+  version          integer      NOT NULL DEFAULT 1,
+  created_at       timestamptz  NOT NULL DEFAULT now(),
+  updated_at       timestamptz  NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name),
+  UNIQUE (id, project_id, organization_id),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
+);
+
+-- An engagement campaign's lists and segments, included or left out. One row per source and campaign.
+CREATE TABLE lead_campaign_audiences (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid    NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid    NOT NULL,
+  campaign_id      uuid    NOT NULL,
+  list_id          uuid,
+  segment_id       uuid,
+  include          boolean NOT NULL,
+  CHECK (num_nonnulls(list_id, segment_id) = 1),
+  FOREIGN KEY (campaign_id, project_id, organization_id)
+    REFERENCES lead_campaigns (id, project_id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (list_id, project_id, organization_id)
+    REFERENCES lead_lists (id, project_id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (segment_id, project_id, organization_id)
+    REFERENCES lead_segments (id, project_id, organization_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX uq_lead_campaign_audiences_list
+  ON lead_campaign_audiences (campaign_id, list_id) WHERE list_id IS NOT NULL;
+CREATE UNIQUE INDEX uq_lead_campaign_audiences_segment
+  ON lead_campaign_audiences (campaign_id, segment_id) WHERE segment_id IS NOT NULL;
+
+-- The people a started engagement campaign reached, each once, with where the lead stood at the start.
+CREATE TABLE lead_campaign_members (
+  organization_id       uuid        NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id            uuid        NOT NULL,
+  campaign_id           uuid        NOT NULL,
+  lead_id               uuid        NOT NULL,
+  status_at_start       varchar(30) NOT NULL,
+  qualified_at_start    boolean     NOT NULL,
+  site_visits_at_start  integer     NOT NULL,
+  added_at              timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (campaign_id, lead_id),
+  FOREIGN KEY (campaign_id, project_id, organization_id)
+    REFERENCES lead_campaigns (id, project_id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (lead_id, project_id, organization_id)
+    REFERENCES leads (id, project_id, organization_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_lead_campaign_members_lead_id ON lead_campaign_members (lead_id);
 
 -- ---------------------------------------------------------------------------
 -- Duplicates, intake log, activity

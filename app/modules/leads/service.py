@@ -36,6 +36,7 @@ from app.modules.leads.normalise import (
 from app.modules.leads.repository import (
     STAT_GROUPS,
     AudienceRepository,
+    CampaignRepository,
     LeadFilters,
     LeadRepository,
     Viewer,
@@ -243,7 +244,7 @@ class LeadService:
         self, org: uuid.UUID, project_id: uuid.UUID | None, filters: LeadFilters
     ) -> LeadFilters:
         """Checks a ``list_id`` and turns a ``segment_id`` into that segment's rules."""
-        if filters.list_id is None and filters.segment_id is None:
+        if filters.list_id is None and filters.segment_id is None and filters.campaign_id is None:
             return filters
         if project_id is None:
             raise UnprocessableError("Lists and segments belong to one project.")
@@ -258,6 +259,14 @@ class LeadService:
                 raise NotFoundError("Segment not found.")
             rules = SegmentRules.model_validate(segment.rules)
             filters = replace(filters, segment=rules_to_filters(rules, datetime.now(UTC)))
+        if filters.campaign_id is not None:
+            # Imported here: the campaigns service builds on this module's leads service.
+            from app.modules.leads.campaigns import CampaignService
+
+            people = await CampaignService(self.session).people(
+                org, project_id, filters.campaign_id
+            )
+            filters = replace(filters, audience_ids=people)
         return filters
 
     async def list_leads(
@@ -788,6 +797,7 @@ class LeadService:
         keep.activity_at = datetime.now(UTC)
         await self.repo.move_duplicates(org, drop.id, keep.id)
         await AudienceRepository(self.session).move_memberships(org, drop.id, keep.id)
+        await CampaignRepository(self.session).move_memberships(org, drop.id, keep.id)
         await self.repo.add_activities(
             [
                 {
@@ -829,7 +839,7 @@ class LeadService:
             for name in (
                 "source_id", "sub_source_id", "campaign", "status", "qualification", "rating",
                 "owner_id", "unassigned", "created_from", "created_to", "follow_up_due", "archived",
-                "q", "list_id", "segment_id", "budget_min", "budget_max",
+                "q", "list_id", "segment_id", "budget_min", "budget_max", "campaign_id",
             )
             if getattr(filters, name)
         ]  # fmt: skip

@@ -21,7 +21,13 @@ from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.pagination import Page, PageParams
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.leads.models import LeadList, LeadSegment
-from app.modules.leads.repository import AudienceRepository, LeadFilters, LeadRepository, Viewer
+from app.modules.leads.repository import (
+    AudienceRepository,
+    CampaignRepository,
+    LeadFilters,
+    LeadRepository,
+    Viewer,
+)
 from app.modules.leads.schemas import (
     ListCreate,
     ListOut,
@@ -203,6 +209,15 @@ class AudienceService:
         if using:
             raise ConflictError(
                 "Segments use this list: " + ", ".join(using) + ". Change them first."
+            )
+        planned = await CampaignRepository(self.session).campaigns_using(
+            row.organization_id, project_id, list_id=list_id
+        )
+        if planned:
+            raise ConflictError(
+                "Campaigns that have not started use this list: "
+                + ", ".join(planned)
+                + ". Change them first."
             )
         name = row.name
         await self.session.delete(row)  # memberships go with it; the leads stay
@@ -389,6 +404,15 @@ class AudienceService:
         self, ctx: AuthContext, client: ClientInfo, project_id: uuid.UUID, segment_id: uuid.UUID
     ) -> None:
         row = await self._segment(ctx, project_id, segment_id, lock=True)
+        planned = await CampaignRepository(self.session).campaigns_using(
+            row.organization_id, project_id, segment_id=segment_id
+        )
+        if planned:
+            raise ConflictError(
+                "Campaigns that have not started use this segment: "
+                + ", ".join(planned)
+                + ". Change them first."
+            )
         name = row.name
         await self.session.delete(row)
         await self._audit(ctx, client, "Deleted lead segment", name)
