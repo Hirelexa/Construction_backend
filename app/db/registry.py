@@ -16,6 +16,7 @@ from app.modules.partners import models as partners_models
 from app.modules.preferences import models as preferences_models
 from app.modules.projects import models as projects_models
 from app.modules.sales import models as sales_models
+from app.modules.voice import models as voice_models
 
 __all__ = [
     "Base",
@@ -31,4 +32,5 @@ __all__ = [
     "projects_models",
     "rate_limit_models",
     "sales_models",
+    "voice_models",
 ]

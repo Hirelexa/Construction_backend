@@ -9,7 +9,7 @@ writes the lead's activity log in the same transaction, and visibility follows t
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import Select, and_, func, or_, select, update
@@ -111,6 +111,7 @@ async def log_activity(
     detail: str,
     actor_id: uuid.UUID | None,
     actor_label: str,
+    follow_up_at: datetime | None = None,
 ) -> None:
     await session.execute(
         LeadActivity.__table__.insert(),  # type: ignore[attr-defined]
@@ -123,9 +124,70 @@ async def log_activity(
                 "actor_id": actor_id,
                 "actor_label": actor_label,
                 "detail": detail[:1000],
+                "follow_up_at": follow_up_at,
             }
         ],
     )
+    lead = await session.scalar(
+        select(Lead).where(Lead.id == lead_id, Lead.organization_id == org).with_for_update()
+    )
+    if lead is not None:
+        lead.activity_at = datetime.now(UTC)
+        if follow_up_at is not None and (
+            lead.next_follow_up_at is None or follow_up_at < lead.next_follow_up_at
+        ):
+            lead.next_follow_up_at = follow_up_at
+
+
+async def record_ai_call_result(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    lead_id: uuid.UUID,
+    actor_label: str,
+    detail: str,
+    rating: str | None,
+    callback_at: datetime | None,
+) -> None:
+    """Persist an AI call result through the leads module's append-only activity interface."""
+    lead = await session.scalar(
+        select(Lead)
+        .where(
+            Lead.id == lead_id,
+            Lead.organization_id == org,
+            Lead.project_id == project,
+            Lead.archived_at.is_(None),
+            Lead.merged_into_id.is_(None),
+            Lead.anonymized_at.is_(None),
+        )
+        .with_for_update()
+    )
+    if lead is None:
+        return
+    if rating in {"Cold", "Warm", "Hot"} and lead.rating != rating:
+        lead.rating = rating
+        lead.version += 1
+    await log_activity(
+        session,
+        org=org,
+        lead_id=lead_id,
+        kind="call",
+        detail=detail,
+        actor_id=None,
+        actor_label=actor_label,
+    )
+    if callback_at is not None:
+        await log_activity(
+            session,
+            org=org,
+            lead_id=lead_id,
+            kind="follow_up",
+            detail="AI-requested sales callback.",
+            actor_id=None,
+            actor_label=actor_label,
+            follow_up_at=callback_at,
+        )
 
 
 async def convert_lead(

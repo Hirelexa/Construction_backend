@@ -21,6 +21,7 @@ from app.modules.preferences.router import router as preferences_router
 from app.modules.projects.router import router as projects_router
 from app.modules.sales.router import router as sales_router
 from app.modules.search.router import router as search_router
+from app.modules.voice.router import router as voice_router
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
@@ -42,3 +43,4 @@ api_router.include_router(partners_router)
 api_router.include_router(notifications_router)
 api_router.include_router(preferences_router)
 api_router.include_router(search_router)
+api_router.include_router(voice_router)

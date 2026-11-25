@@ -117,6 +117,21 @@ class Settings(BaseSettings):
     marketing_max_spend_age_days: int = Field(default=730, ge=30, le=3650)
     marketing_storage_dir: str = "var/marketing-files"
 
+    # --- Sarvam voice calling. Credentials stay on the backend; the frontend never sees them.
+    # Calls remain unavailable until the complete Sarvam deployment is configured.
+    sarvam_api_key: SecretStr | None = None
+    sarvam_base_url: str = "https://apps.sarvam.ai/api"
+    sarvam_org_id: str | None = None
+    sarvam_workspace_id: str | None = None
+    sarvam_app_id: str | None = None
+    sarvam_app_version: int | None = Field(default=None, ge=1)
+    sarvam_connection_id: str | None = None
+    sarvam_agent_phone_number: str | None = None
+    sarvam_webhook_url: str | None = None
+    sarvam_webhook_secret: SecretStr | None = None
+    sarvam_call_window_start_hour: int = Field(default=10, ge=0, le=23)
+    sarvam_call_window_end_hour: int = Field(default=19, ge=1, le=24)
+
     # --- Owners (docs/OWNERS_REQUIREMENTS.md). PAN numbers are encrypted by the application with
     # AES-256-GCM. "id:64-hex-chars" entries, the first one encrypts and the others only decrypt, so
     # keys can be rotated. The hash key (separate from the encryption keys) makes the duplicate
@@ -212,6 +227,14 @@ class Settings(BaseSettings):
     def _check_cookie(self) -> Self:
         if self.auth_cookie_samesite == "none" and not self.auth_cookie_secure:
             raise ValueError("AUTH_COOKIE_SAMESITE=none requires AUTH_COOKIE_SECURE=true")
+        return self
+
+    @model_validator(mode="after")
+    def _check_sarvam_window(self) -> Self:
+        if self.sarvam_call_window_start_hour >= self.sarvam_call_window_end_hour:
+            raise ValueError(
+                "SARVAM_CALL_WINDOW_START_HOUR must be before SARVAM_CALL_WINDOW_END_HOUR"
+            )
         return self
 
     @model_validator(mode="after")
