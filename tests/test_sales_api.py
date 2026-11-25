@@ -1108,10 +1108,12 @@ async def test_audit_entries_and_privacy(
                 )
             )
         ).all()
-    assert [r[0] for r in rows] == [
-        "Converted lead to opportunity",
-        "Booking created",
+    # Compared as a set of entries: two requests in a row can share a timestamp (the clock on some
+    # machines ticks slower than the requests), and audit_log has nothing else that orders them.
+    assert sorted(r[0] for r in rows) == [
         "Booking cancelled",
+        "Booking created",
+        "Converted lead to opportunity",
     ]
     assert "9876500111" not in " ".join(r[1] for r in rows)
 
