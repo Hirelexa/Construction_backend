@@ -576,6 +576,46 @@ class LeadRepository:
             )
         )
 
+    async def get_activity(
+        self, org: uuid.UUID, lead_id: uuid.UUID, activity_id: uuid.UUID
+    ) -> LeadActivity | None:
+        """One entry of the lead's own log or of a lead merged into it."""
+        merged = select(Lead.id).where(Lead.merged_into_id == lead_id, Lead.organization_id == org)
+        return await self.session.scalar(
+            select(LeadActivity).where(
+                LeadActivity.id == activity_id,
+                LeadActivity.organization_id == org,
+                or_(LeadActivity.lead_id == lead_id, LeadActivity.lead_id.in_(merged)),
+            )
+        )
+
+    async def completion_of(self, org: uuid.UUID, follow_up_id: uuid.UUID) -> LeadActivity | None:
+        return await self.session.scalar(
+            select(LeadActivity).where(
+                LeadActivity.organization_id == org,
+                LeadActivity.type == "follow_up_done",
+                LeadActivity.ref_id == follow_up_id,
+            )
+        )
+
+    async def earliest_open_follow_up(self, org: uuid.UUID, lead_id: uuid.UUID) -> datetime | None:
+        """When the next follow-up that is not completed yet is due (None when there is none)."""
+        merged = select(Lead.id).where(Lead.merged_into_id == lead_id, Lead.organization_id == org)
+        done = select(LeadActivity.ref_id).where(
+            LeadActivity.organization_id == org,
+            LeadActivity.type == "follow_up_done",
+            LeadActivity.ref_id.is_not(None),
+        )
+        return await self.session.scalar(
+            select(func.min(LeadActivity.follow_up_at)).where(
+                LeadActivity.organization_id == org,
+                LeadActivity.type == "follow_up",
+                LeadActivity.follow_up_at.is_not(None),
+                or_(LeadActivity.lead_id == lead_id, LeadActivity.lead_id.in_(merged)),
+                LeadActivity.id.not_in(done),
+            )
+        )
+
     async def duplicates(
         self, org: uuid.UUID, lead_id: uuid.UUID, limit: int
     ) -> list[tuple[LeadDuplicate, str | None]]:
