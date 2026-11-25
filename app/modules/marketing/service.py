@@ -206,6 +206,7 @@ class MarketingService:
         group_by: str,
         compare: bool,
         campaign: str | None,
+        source_id: uuid.UUID | None = None,
     ) -> SummaryOut:
         org = auth.organization.id
         project = await self._project(auth, project_id)
@@ -225,6 +226,7 @@ class MarketingService:
             date_to=end,
             timezone=project.timezone,
             campaign=campaign,
+            source_id=source_id,
         )
         by_key = {row.k: row for row in rows}
         out: list[ChannelRow] = []
@@ -298,6 +300,7 @@ class MarketingService:
                 date_to=start,
                 timezone=project.timezone,
                 campaign=campaign,
+                source_id=source_id,
             )
             result.previous_from, result.previous_to = start - length, start
             result.previous = _sum(earlier)

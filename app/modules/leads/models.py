@@ -52,6 +52,8 @@ ACTIVITY_TYPES = (
     "note",
     "call",
     "follow_up",
+    "follow_up_done",
+    "email",
     "status_change",
     "assignment",
     "source_change",
@@ -544,6 +546,11 @@ class LeadActivity(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         CheckConstraint(f"type IN ({_sql(ACTIVITY_TYPES)})", name="type"),
         Index("ix_lead_activities_lead", "lead_id", text("created_at DESC")),
+        Index(
+            "ix_lead_activities_ref",
+            "ref_id",
+            postgresql_where=text("ref_id IS NOT NULL"),
+        ),
         ForeignKeyConstraint(
             ["lead_id", "organization_id"],
             ["leads.id", "leads.organization_id"],
@@ -560,6 +567,13 @@ class LeadActivity(UUIDPrimaryKeyMixin, Base):
     )
     actor_label: Mapped[str] = mapped_column(String(150))
     detail: Mapped[str] = mapped_column(String(1000), server_default="", default="")
+    # When a follow-up is due. Only a follow-up has it.
+    follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The follow-up that a follow_up_done entry completes. Entries are never edited, so completing
+    # one is a new entry that points at it.
+    ref_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_activities.id", ondelete="RESTRICT")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
     )

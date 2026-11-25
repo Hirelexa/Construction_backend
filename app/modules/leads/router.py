@@ -391,6 +391,23 @@ async def add_activity(
 
 
 @router.post(
+    "/leads/{lead_id}/activities/{activity_id}/complete",
+    response_model=ActivityOut,
+    dependencies=[Editor],
+    responses=CONFLICT,
+)
+async def complete_follow_up(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    activity_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> ActivityOut:
+    """Mark a follow-up done. Completing it twice returns the first completion."""
+    return await service.complete_follow_up(auth, project_id, lead_id, activity_id)
+
+
+@router.post(
     "/leads/{lead_id}/merge", response_model=LeadDetail, dependencies=[Merger], responses=CONFLICT
 )
 async def merge_leads(

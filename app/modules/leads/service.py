@@ -138,6 +138,19 @@ def to_filters(body: LeadFilterBody | None) -> LeadFilters:
     )
 
 
+def activity_out(a: Any) -> ActivityOut:
+    return ActivityOut(
+        id=a.id,
+        lead_id=a.lead_id,
+        type=a.type,
+        actor_label=a.actor_label,
+        detail=a.detail,
+        created_at=a.created_at,
+        follow_up_at=a.follow_up_at,
+        ref_id=a.ref_id,
+    )
+
+
 def lead_row(row: Any) -> LeadRow:
     """The one mapper for a list row, so formatting lives in one place."""
     return LeadRow(
@@ -298,15 +311,7 @@ class LeadService:
             ]
         if "activities" in include:
             detail.activities = [
-                ActivityOut(
-                    id=a.id,
-                    lead_id=a.lead_id,
-                    type=a.type,
-                    actor_label=a.actor_label,
-                    detail=a.detail,
-                    created_at=a.created_at,
-                )
-                for a in await self.repo.activities(org, lead.id, DETAIL_LIMIT)
+                activity_out(a) for a in await self.repo.activities(org, lead.id, DETAIL_LIMIT)
             ]
         if "duplicates" in include:
             detail.duplicates = [
@@ -509,22 +514,64 @@ class LeadService:
                     "actor_id": ctx.user.id,
                     "actor_label": ctx.user.name,
                     "detail": data.detail,
+                    "follow_up_at": data.follow_up_at,
                 }
             ]
         )
         lead.activity_at = datetime.now(UTC)
         if data.type == "follow_up":
-            lead.next_follow_up_at = data.follow_up_at
+            # The lead's next follow-up is the earliest one still open, not simply the newest.
+            await self.session.flush()
+            lead.next_follow_up_at = await self.repo.earliest_open_follow_up(org, lead.id)
         await self.session.commit()
         activity = next(a for a in await self.repo.activities(org, lead.id, 5) if a.id == row_id)
-        return ActivityOut(
-            id=activity.id,
-            lead_id=activity.lead_id,
-            type=activity.type,
-            actor_label=activity.actor_label,
-            detail=activity.detail,
-            created_at=activity.created_at,
+        return activity_out(activity)
+
+    async def complete_follow_up(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        activity_id: uuid.UUID,
+    ) -> ActivityOut:
+        """Mark a follow-up done. The log is never edited, so this adds a ``follow_up_done`` entry
+        that points at it, and moves the lead's next follow-up to the earliest one still open.
+        Completing a follow-up twice returns the first completion."""
+        org = await self._project(ctx, project_id)
+        lead = await self.repo.lock_for_update(org, project_id, lead_id, self.viewer(ctx))
+        if lead is None or lead.merged_into_id is not None:
+            raise NotFoundError("Lead not found.")
+        if lead.anonymized_at is not None:
+            raise ConflictError("An anonymised lead cannot be changed.")
+        target = await self.repo.get_activity(org, lead.id, activity_id)
+        if target is None:
+            raise NotFoundError("Follow-up not found.")
+        if target.type != "follow_up":
+            raise UnprocessableError("Only a follow-up can be completed.")
+        existing = await self.repo.completion_of(org, target.id)
+        if existing is not None:
+            return activity_out(existing)
+        row_id = uuid.uuid4()
+        await self.repo.add_activities(
+            [
+                {
+                    "id": row_id,
+                    "organization_id": org,
+                    "lead_id": lead.id,
+                    "type": "follow_up_done",
+                    "actor_id": ctx.user.id,
+                    "actor_label": ctx.user.name,
+                    "detail": target.detail,
+                    "ref_id": target.id,
+                }
+            ]
         )
+        lead.activity_at = datetime.now(UTC)
+        await self.session.flush()
+        lead.next_follow_up_at = await self.repo.earliest_open_follow_up(org, lead.id)
+        await self.session.commit()
+        done = next(a for a in await self.repo.activities(org, lead.id, 5) if a.id == row_id)
+        return activity_out(done)
 
     # --- actions (single and bulk are the same call) -------------------------------------------
 

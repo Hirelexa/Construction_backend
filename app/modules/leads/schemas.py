@@ -270,6 +270,9 @@ class ActivityOut(BaseModel):
     actor_label: str
     detail: str
     created_at: datetime
+    # Only on a follow-up: when it is due. Only on a follow_up_done: the follow-up it completes.
+    follow_up_at: datetime | None = None
+    ref_id: uuid.UUID | None = None
 
 
 class DuplicateOut(BaseModel):
