@@ -9,6 +9,7 @@ never goes into logs or audit text.
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -22,6 +23,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -296,6 +298,7 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("age BETWEEN 0 AND 130", name="age"),
         CheckConstraint("site_visit_count >= 0", name="site_visit_count"),
         CheckConstraint("re_engaged_count >= 0", name="re_engaged_count"),
+        CheckConstraint("budget IS NULL OR (budget > 0 AND budget <= 10000000000)", name="budget"),
         UniqueConstraint(
             "organization_id", "lead_number", name="uq_leads_organization_id_lead_number"
         ),
@@ -354,6 +357,9 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text("next_follow_up_at IS NOT NULL AND archived_at IS NULL"),
         ),
         Index("ix_leads_import", "import_id", postgresql_where=text("import_id IS NOT NULL")),
+        Index(
+            "ix_leads_budget", "project_id", "budget", postgresql_where=text("budget IS NOT NULL")
+        ),
         Index(
             "ix_leads_project_campaign_key",
             "project_id",
@@ -415,6 +421,8 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     age: Mapped[int | None] = mapped_column(SmallInteger)
     annual_income: Mapped[str | None] = mapped_column(String(40))
+    # What the buyer can spend on a home, in rupees. Not personal data: kept when anonymised.
+    budget: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     company: Mapped[str | None] = mapped_column(String(150))
     designation: Mapped[str | None] = mapped_column(String(150))
     activity_at: Mapped[datetime] = mapped_column(

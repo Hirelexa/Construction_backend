@@ -237,6 +237,12 @@ CREATE TABLE lead_favourites (
   FOREIGN KEY (lead_id, organization_id) REFERENCES leads (id, organization_id) ON DELETE CASCADE
 );
 
+-- Migration 0025: what the buyer can spend, in rupees. Segments filter on it ("budget above 1 Cr").
+-- Not personal data, so anonymising a lead keeps it.
+ALTER TABLE leads ADD COLUMN budget numeric(14, 2)
+  CHECK (budget IS NULL OR (budget > 0 AND budget <= 10000000000));
+CREATE INDEX ix_leads_budget ON leads (project_id, budget) WHERE budget IS NOT NULL;
+
 -- ---------------------------------------------------------------------------
 -- Lists and segments (migration 0024): ways of grouping the same leads, never copies
 -- ---------------------------------------------------------------------------

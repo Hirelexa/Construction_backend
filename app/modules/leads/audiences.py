@@ -59,6 +59,8 @@ def rules_to_filters(rules: SegmentRules, now: datetime) -> LeadFilters:
         site_visit=None if rules.site_visit is None else rules.site_visit == "done",
         follow_up_due=bool(rules.follow_up_due),
         list_id=rules.list_id,
+        budget_min=rules.budget_min,
+        budget_max=rules.budget_max,
     )
 
 

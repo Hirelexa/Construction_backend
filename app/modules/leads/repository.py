@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, cast
 
 from sqlalchemy import (
@@ -100,6 +101,8 @@ class LeadFilters:
     inactive_since: datetime | None = None  # no activity after this moment
     site_visit: bool | None = None  # True: at least one completed visit, False: none
     list_id: uuid.UUID | None = None  # members of this list
+    budget_min: Decimal | None = None  # leads without a budget never match a budget filter
+    budget_max: Decimal | None = None
     segment_id: uuid.UUID | None = None  # resolved by the service into ``segment``
     # A segment's rules, applied on top of (AND) everything above.
     segment: "LeadFilters | None" = None
@@ -169,6 +172,10 @@ def apply_lead_filters(statement: Select[Any], f: LeadFilters, viewer: Viewer) -
         statement = statement.where(
             exists().where(LeadListMember.list_id == f.list_id, LeadListMember.lead_id == Lead.id)
         )
+    if f.budget_min is not None:
+        statement = statement.where(Lead.budget >= f.budget_min)
+    if f.budget_max is not None:
+        statement = statement.where(Lead.budget <= f.budget_max)
     if f.segment is not None:
         statement = apply_lead_filters(statement, f.segment, viewer)
     return statement
@@ -225,6 +232,7 @@ def _row_columns(viewer: Viewer) -> tuple[Any, ...]:
         Lead.next_follow_up_at,
         Lead.site_visit_count,
         Lead.labels,
+        Lead.budget,
         dup_count.label("duplicate_count"),
         is_favourite.label("is_favourite"),
         (Lead.archived_at.is_not(None)).label("archived"),

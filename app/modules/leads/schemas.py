@@ -4,6 +4,7 @@ may see that lead, never in intake responses."""
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -35,6 +36,9 @@ Rating = Literal["Cold", "Warm", "Hot", "Hold", "Booked"]
 SourceKind = Literal["digital", "offline", "built_in"]
 Via = Literal["manual", "import", "intake"]
 MAX_BULK = 1000
+MAX_BUDGET = Decimal("10000000000")  # 1,000 crore
+# Rupees, as a decimal (sent and returned as a string or number, never a float in storage).
+Budget = Annotated[Decimal, Field(gt=0, le=MAX_BUDGET, max_digits=14, decimal_places=2)]
 
 
 def _text(max_length: int) -> Any:
@@ -175,6 +179,7 @@ class LeadExtras(Strict):
     ] = []
     qualification_status: Qualification = "Qualification Pending"
     rating: Rating | None = None
+    budget: Budget | None = None
     age: Annotated[int, Field(ge=0, le=130)] | None = None
     annual_income: Annotated[str | None, _text(40)] = None
     company: Annotated[str | None, _text(150)] = None
@@ -221,6 +226,7 @@ class LeadUpdate(Strict):
     ) = None
     qualification_status: Qualification | None = None
     rating: Rating | None = None
+    budget: Budget | None = None
     age: Annotated[int, Field(ge=0, le=130)] | None = None
     annual_income: Annotated[str | None, _text(40)] = None
     company: Annotated[str | None, _text(150)] = None
@@ -252,6 +258,7 @@ class LeadRow(BaseModel):
     next_follow_up_at: datetime | None
     site_visit_count: int
     labels: list[str]
+    budget: Decimal | None
     duplicate_count: int
     is_favourite: bool
     archived: bool
@@ -342,6 +349,8 @@ class LeadFilterBody(Strict):
     follow_up_due: bool = False
     archived: bool = False
     q: Annotated[str | None, Field(max_length=100)] = None
+    budget_min: Budget | None = None
+    budget_max: Budget | None = None
 
 
 class ActionRequest(Strict):
@@ -531,6 +540,8 @@ class SegmentRules(BaseModel):
     site_visit: Literal["done", "none"] | None = None
     follow_up_due: bool | None = None
     list_id: uuid.UUID | None = None
+    budget_min: Budget | None = None  # budget at least this
+    budget_max: Budget | None = None  # budget at most this
 
     @model_validator(mode="after")
     def _normalise(self) -> Self:
@@ -544,6 +555,8 @@ class SegmentRules(BaseModel):
             raise ValueError("Choose at least one condition.")
         if self.unassigned and self.owner_id:
             raise ValueError("Choose owners or unassigned leads, not both.")
+        if self.budget_min and self.budget_max and self.budget_min > self.budget_max:
+            raise ValueError("The lowest budget is above the highest.")
         return self
 
     def stored(self) -> dict[str, Any]:

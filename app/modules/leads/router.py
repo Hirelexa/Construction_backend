@@ -9,6 +9,7 @@ limit: the sharing happens inside the repository and service, never by widening 
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
@@ -21,6 +22,7 @@ from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, r
 from app.modules.leads.importer import MAX_BYTES
 from app.modules.leads.repository import STAT_GROUPS, LeadFilters
 from app.modules.leads.schemas import (
+    MAX_BUDGET,
     ActionRequest,
     ActionResult,
     ActivityCreate,
@@ -110,6 +112,8 @@ def lead_filters(
     q: Annotated[str | None, Query(max_length=100)] = None,
     list_id: uuid.UUID | None = None,
     segment_id: uuid.UUID | None = None,
+    budget_min: Annotated[Decimal | None, Query(gt=0, le=MAX_BUDGET)] = None,
+    budget_max: Annotated[Decimal | None, Query(gt=0, le=MAX_BUDGET)] = None,
 ) -> LeadFilters:
     return LeadFilters(
         source_id=tuple(source_id or ()),
@@ -127,6 +131,8 @@ def lead_filters(
         q=(q or "").strip() or None,
         list_id=list_id,
         segment_id=segment_id,
+        budget_min=budget_min,
+        budget_max=budget_max,
     )
 
 

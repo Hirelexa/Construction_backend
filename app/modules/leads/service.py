@@ -92,6 +92,7 @@ _EXTRA_FIELDS = (
     "labels",
     "qualification_status",
     "rating",
+    "budget",
     "age",
     "annual_income",
     "company",
@@ -109,6 +110,7 @@ _EDITABLE = (
     "labels",
     "qualification_status",
     "rating",
+    "budget",
     "age",
     "annual_income",
     "company",
@@ -139,6 +141,8 @@ def to_filters(body: LeadFilterBody | None) -> LeadFilters:
         follow_up_due=body.follow_up_due,
         archived=body.archived,
         q=(body.q or "").strip() or None,
+        budget_min=body.budget_min,
+        budget_max=body.budget_max,
     )
 
 
@@ -177,6 +181,7 @@ def lead_row(row: Any) -> LeadRow:
         next_follow_up_at=row.next_follow_up_at,
         site_visit_count=row.site_visit_count,
         labels=list(row.labels or []),
+        budget=row.budget,
         duplicate_count=row.duplicate_count,
         is_favourite=row.is_favourite,
         archived=row.archived,
@@ -824,7 +829,7 @@ class LeadService:
             for name in (
                 "source_id", "sub_source_id", "campaign", "status", "qualification", "rating",
                 "owner_id", "unassigned", "created_from", "created_to", "follow_up_due", "archived",
-                "q", "list_id", "segment_id",
+                "q", "list_id", "segment_id", "budget_min", "budget_max",
             )
             if getattr(filters, name)
         ]  # fmt: skip
@@ -837,7 +842,7 @@ class LeadService:
     ) -> AsyncIterator[str]:
         header = [
             "lead_number", "first_name", "last_name", "email", "phone", "status", "qualification",
-            "rating", "source", "sub_source", "campaign", "owner", "created_at",
+            "rating", "budget", "source", "sub_source", "campaign", "owner", "created_at",
         ]  # fmt: skip
         yield self._csv_line(header)
         sent = 0
@@ -861,7 +866,8 @@ class LeadService:
                         spreadsheet_safe(str(v)) if v is not None else ""
                         for v in (
                             format_number(r.lead_number), r.first_name, r.last_name, r.email,
-                            r.phone, r.status, r.qualification_status, r.rating, r.source_name,
+                            r.phone, r.status, r.qualification_status, r.rating, r.budget,
+                            r.source_name,
                             r.sub_source_name, r.campaign, r.owner_name, r.created_at.isoformat(),
                         )
                     ]
@@ -1003,7 +1009,7 @@ class LeadService:
                     actor_label=ctx.user.name,
                     default_region=self.region,
                     import_id=record.id,
-                    extras={"description": row.description},
+                    extras={"description": row.description, "budget": row.budget},
                 ),
             )
             lead_ids[result.lead_id] = None

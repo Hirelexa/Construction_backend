@@ -9,9 +9,15 @@ from a spreadsheet or an ad platform needs no renaming.
 import csv
 import io
 from dataclasses import dataclass
+from decimal import Decimal
 
 from app.core.errors import UnprocessableError
-from app.modules.leads.normalise import clean_text, normalise_email, normalise_phone
+from app.modules.leads.normalise import (
+    clean_text,
+    normalise_email,
+    normalise_phone,
+    parse_budget,
+)
 from app.modules.leads.schemas import ImportIssue
 
 MAX_BYTES = 2_000_000
@@ -27,6 +33,7 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "sub_source": ("sub_source", "sub source", "sub-source", "subsource"),
     "campaign": ("campaign", "campaign name", "campaign_name"),
     "description": ("description", "notes", "note", "remarks", "message"),
+    "budget": ("budget", "budget (inr)", "budget inr", "budget_inr", "budget (rs)", "max budget"),
 }
 _LOOKUP = {alias: field for field, aliases in ALIASES.items() for alias in aliases}
 
@@ -43,6 +50,7 @@ class ImportRow:
     sub_source: str | None
     campaign: str | None
     description: str
+    budget: Decimal | None = None
 
 
 def parse_csv(raw: bytes) -> list[tuple[int, dict[str, str]]]:
@@ -114,6 +122,11 @@ def check_rows(
         source, sub_source = text("source", 80), text("sub_source", 80)
         campaign = text("campaign", 200)
         description = text("description", 4000) or ""
+        budget = None
+        try:
+            budget = parse_budget(values.get("budget"))
+        except ValueError as exc:
+            issues.append(ImportIssue(row=line, field="budget", message=str(exc)))
         if len(issues) == problems_before:
             good.append(
                 ImportRow(
@@ -127,6 +140,7 @@ def check_rows(
                     sub_source=sub_source,
                     campaign=campaign,
                     description=description,
+                    budget=budget,
                 )
             )
     return good, issues

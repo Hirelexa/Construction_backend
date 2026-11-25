@@ -7,6 +7,7 @@ is what duplicate detection uses.
 
 import re
 import unicodedata
+from decimal import Decimal
 
 import phonenumbers
 
@@ -68,3 +69,28 @@ def normalise_email(raw: str | None) -> str | None:
 def spreadsheet_safe(value: str) -> str:
     """Stop a cell that starts with = + - or @ from being read as a formula."""
     return f"'{value}" if value[:1] in {"=", "+", "-", "@", "\t", "\r"} else value
+
+
+# Indian amounts as people write them: "1.4 Cr", "95 L", "95 lakh", "1,40,00,000", "Rs 80,00,000".
+_AMOUNT = re.compile(
+    r"^(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+    r"(cr|crs|crore|crores|l|lac|lacs|lakh|lakhs|k|thousand)?\.?$",
+    re.IGNORECASE,
+)
+_UNIT = {"cr": 10**7, "crs": 10**7, "crore": 10**7, "crores": 10**7, "k": 10**3, "thousand": 10**3}
+
+
+def parse_budget(raw: str | None) -> Decimal | None:
+    """Rupees from a budget cell, or None when it is empty. Raises ValueError when it cannot be
+    read, so the import reports the row instead of guessing."""
+    if raw is None or not raw.strip():
+        return None
+    match = _AMOUNT.match(raw.replace(chr(0xA0), " ").strip())  # spreadsheets paste no-break spaces
+    if match is None:
+        raise ValueError("is not an amount (write it like 9500000, 95 L or 1.4 Cr)")
+    number, unit = match.group(1).replace(",", ""), (match.group(2) or "").lower()
+    factor = _UNIT.get(unit, 10**5 if unit else 1)  # every other unit is a form of lakh
+    value = (Decimal(number) * factor).quantize(Decimal("0.01"))
+    if value <= 0 or value > Decimal("10000000000"):
+        raise ValueError("is outside 1 rupee to 1,000 crore")
+    return value

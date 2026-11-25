@@ -44,10 +44,11 @@ condition" and are not stored. At least one condition is required.
 | `inactive_for_days` | with no activity for N days |
 | `site_visit` | `done`: at least one completed visit; `none`: no visit yet |
 | `follow_up_due` | with a follow-up that is due |
+| `budget_min` / `budget_max` | with a budget of at least / at most this many rupees. Leads without a budget never match. |
 | `list_id` | in this list (of the same project). A list used by a segment cannot be deleted. |
 
-Budget, property type (BHK), purchase timeline and city are not lead fields yet, so segments cannot use them.
-Adding them is the next step for segments such as "3 BHK buyers above ₹1 Cr".
+Property type (BHK), purchase timeline and city are not lead fields yet, so segments cannot use them.
+Example: "Hot leads with a budget above ₹1 Cr" is `{"rating": ["Hot"], "budget_min": 10000000}`.
 
 ## 4. API
 

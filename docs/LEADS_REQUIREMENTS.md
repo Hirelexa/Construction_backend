@@ -38,7 +38,8 @@ this feature depends on them.
 - Fields (matching the frontend lead): name, email, country code, mobile, secondary numbers, source,
   sub-source, campaign, owner, status, lost reason, qualification status, rating, labels, description,
   referral name, channel-partner-accompanied customer, ad details, next follow-up, site visits count, profile
-  details (age, income, company, designation, and the profile block), and the counters the AI calling and email
+  details (age, income, company, designation, and the profile block), budget (rupees, see migration `0025`;
+  an import reads "95 L", "1.4 Cr" or "1,40,00,000"), and the counters the AI calling and email
   tools update (`re_engaged_count`, `ivr_missed`, `email_replied`).
 - A lead needs at least a usable phone or email. A name is optional, because a WhatsApp message may arrive with
   only a number. A database check enforces the contact rule.
