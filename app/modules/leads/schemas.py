@@ -2,10 +2,11 @@
 new column never leaks by accident. Phone and email appear only in lead responses to people who
 may see that lead, never in intake responses."""
 
+import json
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, get_args
 
 from pydantic import (
     AfterValidator,
@@ -33,12 +34,28 @@ SettableStatus = Literal[
 ]
 Qualification = Literal["Qualification Pending", "Qualified", "Unqualified"]
 Rating = Literal["Cold", "Warm", "Hot", "Hold", "Booked"]
+PropertyType = Literal["1 BHK", "2 BHK", "3 BHK", "4 BHK", "5+ BHK", "Villa", "Plot", "Commercial"]
+PROPERTY_TYPES: tuple[str, ...] = get_args(PropertyType)
+PurchaseTimeline = Literal["immediate", "30_days", "90_days", "6_months", "later"]
 SourceKind = Literal["digital", "offline", "built_in"]
 Via = Literal["manual", "import", "intake"]
 MAX_BULK = 1000
+MAX_CITIES = 20
 MAX_BUDGET = Decimal("10000000000")  # 1,000 crore
 # Rupees, as a decimal (sent and returned as a string or number, never a float in storage).
 Budget = Annotated[Decimal, Field(gt=0, le=MAX_BUDGET, max_digits=14, decimal_places=2)]
+# A lead score (docs/LEAD_SCORING.md): a whole number from 0 to 100.
+Score = Annotated[int, Field(ge=0, le=100)]
+ScoreBand = Literal["High", "Medium", "Low"]
+
+
+class ScorePart(BaseModel):
+    """One line of why a lead has its score. ``factor`` is a weights key, or ``closed`` (a Lost
+    or Junk lead scores 0), ``cap`` (the points went over 100) or ``floor`` (they went below 0)."""
+
+    factor: str
+    label: str
+    points: int
 
 
 def _text(max_length: int) -> Any:
@@ -61,9 +78,23 @@ def _email(value: str | None) -> str | None:
 
 
 Email = Annotated[str | None, AfterValidator(_email)]
+
+
+def _property_types(values: list[str]) -> list[str]:
+    """Each type once, in the usual order (1 BHK first, Commercial last)."""
+    return sorted(set(values), key=PROPERTY_TYPES.index)
+
+
+PropertyTypes = Annotated[
+    list[PropertyType], Field(max_length=len(PROPERTY_TYPES) * 2), AfterValidator(_property_types)
+]
+# Where the buyer lives (not the project's city). Trimmed; empty means not known.
+City = Annotated[str | None, _text(80)]
 Name = Annotated[str | None, _text(100)]
 Campaign = Annotated[str | None, _text(200)]
 Phone = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+# A city to filter on: matched to the lead's city ignoring case.
+CityName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
 class Strict(BaseModel):
@@ -180,6 +211,10 @@ class LeadExtras(Strict):
     qualification_status: Qualification = "Qualification Pending"
     rating: Rating | None = None
     budget: Budget | None = None
+    property_types: PropertyTypes = []
+    purchase_timeline: PurchaseTimeline | None = None
+    city: City = None
+    nri: bool = False
     age: Annotated[int, Field(ge=0, le=130)] | None = None
     annual_income: Annotated[str | None, _text(40)] = None
     company: Annotated[str | None, _text(150)] = None
@@ -227,6 +262,10 @@ class LeadUpdate(Strict):
     qualification_status: Qualification | None = None
     rating: Rating | None = None
     budget: Budget | None = None
+    property_types: PropertyTypes | None = None  # null or [] clears them
+    purchase_timeline: PurchaseTimeline | None = None
+    city: City = None
+    nri: bool | None = None  # null means no
     age: Annotated[int, Field(ge=0, le=130)] | None = None
     annual_income: Annotated[str | None, _text(40)] = None
     company: Annotated[str | None, _text(150)] = None
@@ -259,11 +298,19 @@ class LeadRow(BaseModel):
     site_visit_count: int
     labels: list[str]
     budget: Decimal | None
+    lost_reason: str | None  # why a Lost lead was lost
+    property_types: list[str]
+    purchase_timeline: str | None
+    city: str | None
+    nri: bool
     duplicate_count: int
     is_favourite: bool
     archived: bool
     created_at: datetime
     activity_at: datetime
+    # Worked out from the project's scoring model when read (docs/LEAD_SCORING.md).
+    score: int
+    score_band: ScoreBand
 
 
 class LeadPage(BaseModel):
@@ -305,7 +352,6 @@ class LeadDetail(LeadRow):
     description: str
     referral_name: str | None
     cp_accompanied_customer: str | None
-    lost_reason: str | None
     ad_info: dict[str, Any]
     profile: dict[str, Any]
     age: int | None
@@ -322,6 +368,8 @@ class LeadDetail(LeadRow):
     also_enquired: list[AlsoEnquired] = []
     activities: list[ActivityOut] = []
     duplicates: list[DuplicateOut] = []
+    # Why the lead has its score: the factors that gave it points (docs/LEAD_SCORING.md).
+    score_breakdown: list[ScorePart] = []
 
 
 class CreateResult(BaseModel):
@@ -351,6 +399,12 @@ class LeadFilterBody(Strict):
     q: Annotated[str | None, Field(max_length=100)] = None
     budget_min: Budget | None = None
     budget_max: Budget | None = None
+    property_type: list[PropertyType] = []
+    purchase_timeline: list[PurchaseTimeline] = []
+    city: Annotated[list[CityName], Field(max_length=MAX_CITIES)] = []
+    nri: bool | None = None
+    score_min: Score | None = None
+    score_max: Score | None = None
 
 
 class ActionRequest(Strict):
@@ -518,8 +572,13 @@ class MembersRemoved(BaseModel):
     removed: int
 
 
-class SegmentRules(BaseModel):
-    """All conditions must match (AND); a list value matches any of its entries. Empty values
+Match = Literal["all", "any"]
+MAX_GROUPS = 5
+MAX_RULES_SIZE = 8000  # bytes of stored JSON; lead_segments allows 8192
+
+
+class SegmentConditions(BaseModel):
+    """The conditions a segment can use. A list value matches any of its entries. Empty values
     and ``false`` mean "no condition", so the stored rules hold only what was chosen."""
 
     model_config = ConfigDict(extra="forbid")
@@ -542,25 +601,95 @@ class SegmentRules(BaseModel):
     list_id: uuid.UUID | None = None
     budget_min: Budget | None = None  # budget at least this
     budget_max: Budget | None = None  # budget at most this
+    property_types: list[PropertyType] | None = None  # looking for any of these
+    purchase_timeline: list[PurchaseTimeline] | None = None
+    cities: list[CityName] | None = Field(default=None, max_length=MAX_CITIES)  # ignoring case
+    nri: Literal["yes", "no"] | None = None  # absent: either
+    score_min: Score | None = None  # the lead's score at least this
+    score_max: Score | None = None  # the lead's score at most this
 
     @model_validator(mode="after")
     def _normalise(self) -> Self:
-        for name in type(self).model_fields:
+        for name in SegmentConditions.model_fields:
             value = getattr(self, name)
             if value is False or value == []:
                 setattr(self, name, None)
             elif isinstance(value, list):
                 setattr(self, name, list(dict.fromkeys(value)))  # a value chosen twice counts once
-        if all(getattr(self, name) is None for name in type(self).model_fields):
-            raise ValueError("Choose at least one condition.")
+        if self.cities:  # "Pune" and "pune" are one city: the first spelling stays
+            spellings: dict[str, str] = {}
+            for city in self.cities:
+                spellings.setdefault(city.casefold(), city)
+            self.cities = list(spellings.values())
         if self.unassigned and self.owner_id:
             raise ValueError("Choose owners or unassigned leads, not both.")
         if self.budget_min and self.budget_max and self.budget_min > self.budget_max:
             raise ValueError("The lowest budget is above the highest.")
+        if (
+            self.score_min is not None
+            and self.score_max is not None
+            and self.score_min > self.score_max
+        ):
+            raise ValueError("The lowest score is above the highest.")
         return self
 
+    def chosen(self) -> dict[str, Any]:
+        """Only the conditions that were chosen, by name."""
+        return {
+            name: getattr(self, name)
+            for name in SegmentConditions.model_fields
+            if getattr(self, name) is not None
+        }
+
+
+class SegmentBlock(SegmentConditions):
+    """A group of conditions, or the leads to leave out, with its own way of combining them."""
+
+    match: Match = "all"
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> Self:
+        if not self.chosen():
+            raise ValueError("Each group and the leave-out block need at least one condition.")
+        return self
+
+
+class SegmentRules(SegmentConditions):
+    """Who is in a segment. ``match`` says whether all or any of the top-level conditions must
+    hold; each group is one more such term, worked out with its own ``match``. Leads matching
+    ``exclude`` are left out. Rules saved before groups existed read the same as before (all)."""
+
+    match: Match = "all"
+    groups: list[SegmentBlock] | None = Field(default=None, max_length=MAX_GROUPS)
+    exclude: SegmentBlock | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if not self.groups:
+            self.groups = None
+        if not self.chosen() and self.groups is None and self.exclude is None:
+            raise ValueError("Choose at least one condition.")
+        if len(json.dumps(self.stored())) > MAX_RULES_SIZE:  # the table refuses more
+            raise ValueError("These rules are too long. Use fewer values or groups.")
+        return self
+
+    def list_ids(self) -> set[uuid.UUID]:
+        """Every list the rules use, at any level."""
+        blocks: list[SegmentConditions] = [self, *(self.groups or ())]
+        if self.exclude is not None:
+            blocks.append(self.exclude)
+        return {b.list_id for b in blocks if b.list_id is not None}
+
+    def uses_score(self) -> bool:
+        """Whether a condition anywhere in the rules is on the lead's score."""
+        blocks: list[SegmentConditions] = [self, *(self.groups or ())]
+        if self.exclude is not None:
+            blocks.append(self.exclude)
+        return any(b.score_min is not None or b.score_max is not None for b in blocks)
+
     def stored(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True)
+        """Compact: no empty values, and no ``match`` where it is the default (all)."""
+        return self.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
 
 
 class SegmentCreate(BaseModel):
@@ -606,7 +735,7 @@ class SegmentCount(BaseModel):
     count: int
 
 
-# --- campaigns (planned and tracked; nothing is sent) -------------------------------------------
+# --- campaigns (planned and tracked; outreach sends) ---------------------------------------------
 
 CampaignKind = Literal["engagement", "acquisition"]
 CampaignStatus = Literal["draft", "scheduled", "running", "completed", "cancelled"]
@@ -819,3 +948,74 @@ class TrackingQuery(BaseModel):
 class TrackingPreview(BaseModel):
     leads: int
     spend: Decimal
+
+
+# --- lead scoring (docs/LEAD_SCORING.md) ----------------------------------------------------
+
+# Points for one factor: a whole number (strictly: not "30", not 30.5) from -50 to 50.
+Points = Annotated[int, Field(strict=True, ge=-50, le=50)]
+BandFrom = Annotated[int, Field(strict=True, ge=1, le=100)]
+
+
+class ScoringWeights(BaseModel):
+    """The points each factor gives a lead. Every factor is required: a change sends the whole
+    model, so what is saved is exactly what was shown."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    rating_hot: Points
+    rating_warm: Points
+    rating_cold: Points
+    qualified: Points
+    budget_1cr_plus: Points
+    budget_50l_to_1cr: Points
+    budget_below_50l: Points
+    timeline_immediate: Points
+    timeline_30_days: Points
+    timeline_90_days: Points
+    timeline_6_months: Points
+    property_type_known: Points
+    site_visit_done: Points
+    status_interested: Points
+    status_active: Points
+    active_7_days: Points
+    inactive_30_days: Points
+    email_replied: Points
+
+
+class ScoringModelIn(BaseModel):
+    """A proposed model: the points and where the High and Medium bands start."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    weights: ScoringWeights
+    high_from: BandFrom
+    medium_from: BandFrom
+
+    @model_validator(mode="after")
+    def _bands(self) -> Self:
+        if self.medium_from >= self.high_from:
+            raise ValueError("Medium has to start below High.")
+        return self
+
+
+class ScoringPut(ScoringModelIn):
+    # The version that was read; 0 while the project uses the defaults.
+    version: int = Field(strict=True, ge=0)
+
+
+class ScoreDistribution(BaseModel):
+    high: int
+    medium: int
+    low: int
+
+
+class ScoringOut(BaseModel):
+    weights: ScoringWeights
+    high_from: int
+    medium_from: int
+    is_default: bool  # no model saved: the built-in defaults apply
+    version: int  # 0 while the defaults apply
+    updated_at: datetime | None
+    updated_by_name: str | None
+    distribution: ScoreDistribution

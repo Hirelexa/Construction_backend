@@ -243,6 +243,17 @@ ALTER TABLE leads ADD COLUMN budget numeric(14, 2)
   CHECK (budget IS NULL OR (budget > 0 AND budget <= 10000000000));
 CREATE INDEX ix_leads_budget ON leads (project_id, budget) WHERE budget IS NOT NULL;
 
+-- Migration 0028: what the buyer is looking for. Lead filters and segments use all four.
+-- Anonymising erases the city (where the person lives) and keeps the other three, like the budget.
+ALTER TABLE leads
+  ADD COLUMN property_types varchar(20)[] NOT NULL DEFAULT '{}'
+    CHECK (property_types <@ ARRAY['1 BHK', '2 BHK', '3 BHK', '4 BHK', '5+ BHK', 'Villa', 'Plot',
+                                   'Commercial']::varchar(20)[]),
+  ADD COLUMN purchase_timeline varchar(12)
+    CHECK (purchase_timeline IN ('immediate', '30_days', '90_days', '6_months', 'later')),
+  ADD COLUMN city varchar(80),          -- where the buyer lives; trimmed, NULL when not known
+  ADD COLUMN nri boolean NOT NULL DEFAULT false;
+
 -- ---------------------------------------------------------------------------
 -- Lists and segments (migration 0024): ways of grouping the same leads, never copies
 -- ---------------------------------------------------------------------------
@@ -283,7 +294,8 @@ CREATE TABLE lead_list_members (
 CREATE INDEX ix_lead_list_members_lead_id ON lead_list_members (lead_id);
 
 -- A dynamic audience: rules (see SegmentRules in app/modules/leads/schemas.py), evaluated when read.
--- Who matched is never stored here.
+-- The rules are conditions combined by "match" (all/any), up to 5 one-level "groups" and an optional
+-- "exclude" block (docs/LISTS_AND_SEGMENTS.md). Who matched is never stored here.
 CREATE TABLE lead_segments (
   id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
@@ -302,7 +314,7 @@ CREATE TABLE lead_segments (
 );
 
 -- ---------------------------------------------------------------------------
--- Campaigns (migration 0026): planned and tracked; nothing is sent. See docs/CAMPAIGNS.md.
+-- Campaigns (migration 0026): planned and tracked; sending is outreach (docs/OUTREACH.md). See docs/CAMPAIGNS.md.
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE lead_campaigns (
@@ -379,6 +391,29 @@ CREATE TABLE lead_campaign_members (
     REFERENCES leads (id, project_id, organization_id) ON DELETE CASCADE
 );
 CREATE INDEX ix_lead_campaign_members_lead_id ON lead_campaign_members (lead_id);
+
+-- ---------------------------------------------------------------------------
+-- Lead scoring (migration 0029). See docs/LEAD_SCORING.md.
+-- ---------------------------------------------------------------------------
+
+-- How a project scores its leads: points per factor and where the High and Medium bands start. At most
+-- one per project; without one the built-in defaults apply. The score itself is never stored: it is a
+-- CASE expression built from these weights and worked out whenever leads are read.
+CREATE TABLE lead_scoring_models (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL UNIQUE,
+  weights          jsonb        NOT NULL               -- {"rating_hot": 30, ...}, each -50 to 50
+                     CHECK (jsonb_typeof(weights) = 'object' AND octet_length(weights::text) <= 8192),
+  high_from        smallint     NOT NULL DEFAULT 70,
+  medium_from      smallint     NOT NULL DEFAULT 40,
+  updated_by       uuid REFERENCES users (id) ON DELETE SET NULL,
+  version          integer      NOT NULL DEFAULT 1,
+  created_at       timestamptz  NOT NULL DEFAULT now(),
+  updated_at       timestamptz  NOT NULL DEFAULT now(),
+  CHECK (medium_from > 0 AND medium_from < high_from AND high_from <= 100),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
+);
 
 -- ---------------------------------------------------------------------------
 -- Duplicates, intake log, activity

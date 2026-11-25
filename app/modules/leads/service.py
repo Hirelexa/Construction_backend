@@ -24,7 +24,7 @@ from app.core.errors import ConflictError, ForbiddenError, NotFoundError, Unproc
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.leads import importer
 from app.modules.leads.assigned import notify_assigned
-from app.modules.leads.audiences import rules_to_filters
+from app.modules.leads.audiences import segment_filters
 from app.modules.leads.capture import CaptureCommand, capture_lead
 from app.modules.leads.models import Lead
 from app.modules.leads.normalise import (
@@ -39,8 +39,10 @@ from app.modules.leads.repository import (
     CampaignRepository,
     LeadFilters,
     LeadRepository,
+    Scoring,
     Viewer,
     format_number,
+    score_sql,
 )
 from app.modules.leads.schemas import (
     MAX_BULK,
@@ -65,6 +67,7 @@ from app.modules.leads.schemas import (
     StatRow,
     StatsOut,
 )
+from app.modules.leads.scoring import breakdown, project_scoring
 
 DETAIL_LIMIT = 50
 EXPORT_LIMIT = 50_000
@@ -94,6 +97,10 @@ _EXTRA_FIELDS = (
     "qualification_status",
     "rating",
     "budget",
+    "property_types",
+    "purchase_timeline",
+    "city",
+    "nri",
     "age",
     "annual_income",
     "company",
@@ -112,6 +119,10 @@ _EDITABLE = (
     "qualification_status",
     "rating",
     "budget",
+    "property_types",
+    "purchase_timeline",
+    "city",
+    "nri",
     "age",
     "annual_income",
     "company",
@@ -122,7 +133,16 @@ _EDITABLE = (
     "ivr_missed",
     "email_replied",
 )
-_NOT_NULL = {"first_name", "last_name", "labels", "description", "qualification_status", "profile"}
+_NOT_NULL = {
+    "first_name",
+    "last_name",
+    "labels",
+    "description",
+    "qualification_status",
+    "profile",
+    "property_types",
+    "nri",
+}
 
 
 def to_filters(body: LeadFilterBody | None) -> LeadFilters:
@@ -144,6 +164,12 @@ def to_filters(body: LeadFilterBody | None) -> LeadFilters:
         q=(body.q or "").strip() or None,
         budget_min=body.budget_min,
         budget_max=body.budget_max,
+        property_types=tuple(body.property_type),
+        purchase_timeline=tuple(body.purchase_timeline),
+        cities=tuple(body.city),
+        nri=body.nri,
+        score_min=body.score_min,
+        score_max=body.score_max,
     )
 
 
@@ -183,11 +209,18 @@ def lead_row(row: Any) -> LeadRow:
         site_visit_count=row.site_visit_count,
         labels=list(row.labels or []),
         budget=row.budget,
+        lost_reason=row.lost_reason,
+        property_types=list(row.property_types or []),
+        purchase_timeline=row.purchase_timeline,
+        city=row.city,
+        nri=row.nri,
         duplicate_count=row.duplicate_count,
         is_favourite=row.is_favourite,
         archived=row.archived,
         created_at=row.created_at,
         activity_at=row.activity_at,
+        score=row.score,
+        score_band=row.score_band,
     )
 
 
@@ -241,9 +274,20 @@ class LeadService:
     # --- reads ---------------------------------------------------------------------------------
 
     async def _audience(
-        self, org: uuid.UUID, project_id: uuid.UUID | None, filters: LeadFilters
+        self,
+        org: uuid.UUID,
+        project_id: uuid.UUID | None,
+        filters: LeadFilters,
+        scoring: Scoring | None = None,
     ) -> LeadFilters:
-        """Checks a ``list_id`` and turns a ``segment_id`` into that segment's rules."""
+        """Checks a ``list_id``, turns a ``segment_id`` into that segment's rules and gives a
+        score filter the project's score (``scoring`` when the caller has read it already)."""
+        scored = filters.score_min is not None or filters.score_max is not None
+        if scored:
+            if project_id is None:
+                raise UnprocessableError("A score filter belongs to one project.")
+            scoring = scoring or await project_scoring(self.session, org, project_id)
+            filters = replace(filters, score=score_sql(scoring))
         if filters.list_id is None and filters.segment_id is None and filters.campaign_id is None:
             return filters
         if project_id is None:
@@ -258,7 +302,10 @@ class LeadService:
             if segment is None:
                 raise NotFoundError("Segment not found.")
             rules = SegmentRules.model_validate(segment.rules)
-            filters = replace(filters, segment=rules_to_filters(rules, datetime.now(UTC)))
+            filters = replace(
+                filters,
+                segment=await segment_filters(self.session, org, project_id, rules, scoring),
+            )
         if filters.campaign_id is not None:
             # Imported here: the campaigns service builds on this module's leads service.
             from app.modules.leads.campaigns import CampaignService
@@ -279,9 +326,10 @@ class LeadService:
         cursor: str | None,
     ) -> LeadPage:
         org = await self._project(ctx, project_id)
-        filters = await self._audience(org, project_id, filters)
+        scoring = await project_scoring(self.session, org, project_id)
+        filters = await self._audience(org, project_id, filters, scoring)
         rows, next_cursor = await self.repo.list_rows(
-            org, project_id, filters, self.viewer(ctx), limit=limit, cursor=cursor
+            org, project_id, filters, self.viewer(ctx), limit=limit, cursor=cursor, scoring=scoring
         )
         return LeadPage(items=[lead_row(r) for r in rows], next_cursor=next_cursor)
 
@@ -315,13 +363,16 @@ class LeadService:
     ) -> LeadDetail:
         org = await self._project(ctx, project_id)
         viewer = self.viewer(ctx)
-        row = await self.repo.any_state_row(org, project_id, lead_id, viewer)
+        scoring = await project_scoring(self.session, org, project_id)
+        row = await self.repo.any_state_row(org, project_id, lead_id, viewer, scoring)
         lead = await self.repo.lead_full(org, project_id, lead_id, viewer)
         if row is None or lead is None:
             raise NotFoundError("Lead not found.")
-        return await self._detail(org, row, lead, include)
+        return await self._detail(org, row, lead, include, scoring)
 
-    async def _detail(self, org: uuid.UUID, row: Any, lead: Lead, include: set[str]) -> LeadDetail:
+    async def _detail(
+        self, org: uuid.UUID, row: Any, lead: Lead, include: set[str], scoring: Scoring
+    ) -> LeadDetail:
         base = lead_row(row).model_dump()
         detail = LeadDetail(
             **base,
@@ -330,7 +381,6 @@ class LeadService:
             description=lead.description,
             referral_name=lead.referral_name,
             cp_accompanied_customer=lead.cp_accompanied_customer,
-            lost_reason=lead.lost_reason,
             ad_info=lead.ad_info,
             profile=lead.profile,
             age=lead.age,
@@ -345,6 +395,9 @@ class LeadService:
             anonymized=lead.anonymized_at is not None,
             assigned_at=lead.assigned_at,
         )
+        parts = await self.repo.score_parts(org, lead.project_id, lead.id, scoring)
+        if parts is not None:
+            detail.score_breakdown = breakdown(parts)
         if lead.phone_e164:
             detail.also_enquired = [
                 AlsoEnquired(project_id=p, project_name=n, lead_id=i)
@@ -414,10 +467,13 @@ class LeadService:
         )
         await self.session.commit()
         # Show the lead only to someone who may see it: a duplicate may belong to a colleague.
-        row = await self.repo.any_state_row(org, project_id, result.lead_id, self.viewer(ctx))
+        scoring = await project_scoring(self.session, org, project_id)
+        row = await self.repo.any_state_row(
+            org, project_id, result.lead_id, self.viewer(ctx), scoring
+        )
         lead = await self.repo.lead_full(org, project_id, result.lead_id, self.viewer(ctx))
         detail = (
-            await self._detail(org, row, lead, {"activities", "duplicates"})
+            await self._detail(org, row, lead, {"activities", "duplicates"}, scoring)
             if row and lead
             else None
         )
@@ -458,6 +514,8 @@ class LeadService:
                     "labels": [],
                     "profile": {},
                     "qualification_status": "Qualification Pending",
+                    "property_types": [],
+                    "nri": False,
                 }.get(name, "")
             if name == "profile" and len(str(value)) > 8000:
                 raise UnprocessableError("The profile is too large.")
@@ -632,7 +690,7 @@ class LeadService:
             selection = LeadFilters(ids=tuple(wanted), archived=None)
         else:
             wanted = []
-            selection = to_filters(body.filters)
+            selection = await self._audience(org, project_id, to_filters(body.filters))
         ids = await self.repo.select_ids(org, project_id, selection, viewer, MAX_BULK + 1)
         if len(ids) > MAX_BULK:
             raise UnprocessableError(f"Narrow the selection: at most {MAX_BULK} leads at a time.")
@@ -746,6 +804,7 @@ class LeadService:
             lead.description, lead.profile, lead.ad_info = "", {}, {}
             lead.referral_name = lead.cp_accompanied_customer = None
             lead.annual_income = lead.company = lead.designation = lead.age = None
+            lead.city = None  # where they live; what they are looking for stays, like the budget
             lead.anonymized_at = now
             log(lead, "note", "Personal details erased (anonymised)")
         lead.activity_at = now
@@ -839,9 +898,12 @@ class LeadService:
             for name in (
                 "source_id", "sub_source_id", "campaign", "status", "qualification", "rating",
                 "owner_id", "unassigned", "created_from", "created_to", "follow_up_due", "archived",
-                "q", "list_id", "segment_id", "budget_min", "budget_max", "campaign_id",
+                "q", "list_id", "segment_id", "budget_min", "budget_max", "property_types",
+                "purchase_timeline", "cities", "campaign_id",
             )
             if getattr(filters, name)
+        ] + (["nri"] if filters.nri is not None else []) + [
+            name for name in ("score_min", "score_max") if getattr(filters, name) is not None
         ]  # fmt: skip
         await self._audit(ctx, client, "Exported leads", "filters: " + (", ".join(used) or "none"))
         await self.session.commit()
@@ -852,7 +914,8 @@ class LeadService:
     ) -> AsyncIterator[str]:
         header = [
             "lead_number", "first_name", "last_name", "email", "phone", "status", "qualification",
-            "rating", "budget", "source", "sub_source", "campaign", "owner", "created_at",
+            "rating", "budget", "property_types", "purchase_timeline", "city", "nri", "source",
+            "sub_source", "campaign", "owner", "created_at",
         ]  # fmt: skip
         yield self._csv_line(header)
         sent = 0
@@ -877,7 +940,8 @@ class LeadService:
                         for v in (
                             format_number(r.lead_number), r.first_name, r.last_name, r.email,
                             r.phone, r.status, r.qualification_status, r.rating, r.budget,
-                            r.source_name,
+                            ", ".join(r.property_types or []), r.purchase_timeline, r.city,
+                            "yes" if r.nri else "no", r.source_name,
                             r.sub_source_name, r.campaign, r.owner_name, r.created_at.isoformat(),
                         )
                     ]
@@ -1019,7 +1083,14 @@ class LeadService:
                     actor_label=ctx.user.name,
                     default_region=self.region,
                     import_id=record.id,
-                    extras={"description": row.description, "budget": row.budget},
+                    extras={
+                        "description": row.description,
+                        "budget": row.budget,
+                        "property_types": list(row.property_types),
+                        "purchase_timeline": row.purchase_timeline,
+                        "city": row.city,
+                        "nri": row.nri,
+                    },
                 ),
             )
             lead_ids[result.lead_id] = None

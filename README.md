@@ -15,6 +15,15 @@ uv run python -m app.cli seed-dev        # local only: a demo organization and A
 uv run uvicorn app.main:create_app --factory --reload
 ```
 
+Optional demo data, so every screen has something to show (local only; needs the API above running): 48 leads
+with repeat enquiries, spend, lists, segments, scoring, campaigns, templates, consents, a WhatsApp send to the
+local log and automations, in one project (created if missing). Running it twice changes nothing.
+
+```bash
+uv run python scripts/seed_demo.py                  # project "my home" on http://localhost:8000
+uv run python scripts/seed_demo.py --api http://localhost:8001 --project "Cedar"
+```
+
 `seed-dev` prints the login it created (`admin@demo.test` / `Construction-Dev-2026` by default; override with
 `--email`, `--password`, `--organization`, `--name`). It refuses to run outside the local and test environments, and
 needs a database user that can see every organization (the owner or a superuser), because it runs outside any tenant.
@@ -34,6 +43,10 @@ uv run python -m app.cli notify-due
 uv run python -m app.cli scan-documents
 # Remove files of owner documents deleted more than 30 days ago. Run it daily.
 uv run python -m app.cli purge-documents
+# Send queued campaign and automation messages, and place queued AI calls (docs/OUTREACH.md). Run it every minute.
+uv run python -m app.cli send-messages
+# Run every active automation once (docs/AUTOMATIONS.md). Run it every minute.
+uv run python -m app.cli run-automations
 ```
 
 New customers ask for access on the public form (`/request-access` in the frontend). The platform team reviews

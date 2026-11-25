@@ -3,8 +3,9 @@
 Status: implemented in `app/modules/leads/` (`campaigns.py`, `campaigns_router.py`, migration `0026`).
 Schema: `schema/leads.sql`. The frontend shows them on the Campaign page (`/campaign/campaigns`).
 
-Campaigns are **planned and tracked** here. Nothing is sent from the app: the team runs the WhatsApp, email,
-SMS, AI calling or ads elsewhere and records the results. Sending can come later on the same records.
+Campaigns are **planned and tracked** here. A running engagement campaign can also send WhatsApp, SMS, email
+or AI calls to its members from the app, with consent checks: see `docs/OUTREACH.md`. Results the team
+gets from tools outside the app are recorded by hand.
 
 ## 1. Two kinds
 

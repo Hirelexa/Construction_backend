@@ -51,6 +51,8 @@ LEAD_STATUSES = (
 )
 QUALIFICATIONS = ("Qualification Pending", "Qualified", "Unqualified")
 RATINGS = ("Cold", "Warm", "Hot", "Hold", "Booked")
+PROPERTY_TYPES = ("1 BHK", "2 BHK", "3 BHK", "4 BHK", "5+ BHK", "Villa", "Plot", "Commercial")
+PURCHASE_TIMELINES = ("immediate", "30_days", "90_days", "6_months", "later")
 ACTIVITY_TYPES = (
     "note",
     "call",
@@ -317,6 +319,13 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("site_visit_count >= 0", name="site_visit_count"),
         CheckConstraint("re_engaged_count >= 0", name="re_engaged_count"),
         CheckConstraint("budget IS NULL OR (budget > 0 AND budget <= 10000000000)", name="budget"),
+        CheckConstraint(
+            f"property_types <@ ARRAY[{_sql(PROPERTY_TYPES)}]::varchar(20)[]",
+            name="property_types",
+        ),
+        CheckConstraint(
+            f"purchase_timeline IN ({_sql(PURCHASE_TIMELINES)})", name="purchase_timeline"
+        ),
         UniqueConstraint(
             "organization_id", "lead_number", name="uq_leads_organization_id_lead_number"
         ),
@@ -441,6 +450,14 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     annual_income: Mapped[str | None] = mapped_column(String(40))
     # What the buyer can spend on a home, in rupees. Not personal data: kept when anonymised.
     budget: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    # What the buyer is looking for (migration 0028). Not personal data either: kept when
+    # anonymised. The city they live in is, and is erased with the rest.
+    property_types: Mapped[list[str]] = mapped_column(
+        ARRAY(String(20)), server_default=text("'{}'"), default=list
+    )
+    purchase_timeline: Mapped[str | None] = mapped_column(String(12))
+    city: Mapped[str | None] = mapped_column(String(80))
+    nri: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     company: Mapped[str | None] = mapped_column(String(150))
     designation: Mapped[str | None] = mapped_column(String(150))
     activity_at: Mapped[datetime] = mapped_column(
@@ -588,6 +605,12 @@ class LeadActivity(UUIDPrimaryKeyMixin, Base):
             "ref_id",
             postgresql_where=text("ref_id IS NOT NULL"),
         ),
+        # Recent status changes, for automations on "the status changed to" (migration 0031).
+        Index(
+            "ix_lead_activities_status_changes",
+            "created_at",
+            postgresql_where=text("type = 'status_change'"),
+        ),
         ForeignKeyConstraint(
             ["lead_id", "organization_id"],
             ["leads.id", "leads.organization_id"],
@@ -707,7 +730,7 @@ class LeadSegment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class LeadCampaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A planned marketing activity, tracked here; nothing is sent from the app. An engagement
+    """A planned marketing activity, tracked here (sending is the outreach module's). An engagement
     campaign reaches leads through lists and segments; an acquisition campaign brings in new leads
     and is followed through the campaign name they arrive with (``tracking_key``)."""
 
@@ -869,3 +892,37 @@ class LeadCampaignMember(Base):
     qualified_at_start: Mapped[bool] = mapped_column(Boolean)
     site_visits_at_start: Mapped[int] = mapped_column(Integer)
     added_at: Mapped[datetime] = _created_at()
+
+
+class LeadScoringModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """How a project scores its leads: points per factor and the two band thresholds. The score
+    itself is never stored; it is worked out from these weights whenever leads are read. A project
+    without a row uses the built-in defaults (``scoring.DEFAULT_WEIGHTS``)."""
+
+    __tablename__ = "lead_scoring_models"
+    __table_args__ = (
+        CheckConstraint(
+            "jsonb_typeof(weights) = 'object' AND octet_length(weights::text) <= 8192",
+            name="weights",
+        ),
+        CheckConstraint(
+            "medium_from > 0 AND medium_from < high_from AND high_from <= 100", name="bands"
+        ),
+        UniqueConstraint("project_id", name="uq_lead_scoring_models_project_id"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_scoring_models_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    weights: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    high_from: Mapped[int] = mapped_column(SmallInteger, server_default="70", default=70)
+    medium_from: Mapped[int] = mapped_column(SmallInteger, server_default="40", default=40)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)

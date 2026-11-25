@@ -11,6 +11,7 @@ to the survivor. Member counts and member rows follow the leads visibility rules
 """
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,7 +27,11 @@ from app.modules.leads.repository import (
     CampaignRepository,
     LeadFilters,
     LeadRepository,
+    Scoring,
     Viewer,
+    leaving_out,
+    matching,
+    score_sql,
 )
 from app.modules.leads.schemas import (
     ListCreate,
@@ -35,18 +40,22 @@ from app.modules.leads.schemas import (
     MembersAdded,
     MembersChange,
     MembersRemoved,
+    SegmentBlock,
+    SegmentConditions,
     SegmentCount,
     SegmentCreate,
     SegmentOut,
     SegmentRules,
     SegmentUpdate,
 )
+from app.modules.leads.scoring import project_scoring
 
 STALE = "Someone else changed this {0} meanwhile. Reload it and try again."
 
 
-def rules_to_filters(rules: SegmentRules, now: datetime) -> LeadFilters:
-    """The leads filter for a segment. Relative days are turned into moments here, at read time."""
+def _together(rules: SegmentConditions, now: datetime, score: Any) -> LeadFilters:
+    """All of a set of conditions as one filter (AND). Relative days are turned into moments here,
+    at read time. ``score`` is the project's score as SQL, used by the score conditions."""
     return LeadFilters(
         source_id=tuple(rules.source_id or ()),
         status=tuple(rules.status or ()),
@@ -67,7 +76,67 @@ def rules_to_filters(rules: SegmentRules, now: datetime) -> LeadFilters:
         list_id=rules.list_id,
         budget_min=rules.budget_min,
         budget_max=rules.budget_max,
+        property_types=tuple(rules.property_types or ()),
+        purchase_timeline=tuple(rules.purchase_timeline or ()),
+        cities=tuple(rules.cities or ()),
+        nri=None if rules.nri is None else rules.nri == "yes",
+        score_min=rules.score_min,
+        score_max=rules.score_max,
+        score=score if rules.score_min is not None or rules.score_max is not None else None,
     )
+
+
+RANGES = (("budget_min", "budget_max"), ("score_min", "score_max"))
+
+
+def _each(rules: SegmentConditions, now: datetime, score: Any) -> list[LeadFilters]:
+    """One filter per chosen condition, for "any of". A budget range is one condition, and so is
+    a score range."""
+    chosen = rules.chosen()
+    ranges = [{k: chosen.pop(k) for k in pair if k in chosen} for pair in RANGES]
+    singles = [{name: value} for name, value in chosen.items()] + [r for r in ranges if r]
+    return [_together(SegmentConditions.model_construct(**one), now, score) for one in singles]
+
+
+def _block(block: SegmentBlock, now: datetime, score: Any) -> LeadFilters:
+    if block.match == "all":
+        return _together(block, now, score)
+    return LeadFilters(predicate=matching(_each(block, now, score), "any"))
+
+
+def rules_to_filters(rules: SegmentRules, now: datetime, score: Any = None) -> LeadFilters:
+    """The leads filter for a segment. With ``match`` all (rules saved before groups existed are
+    all), the top-level conditions are one filter, as before; groups and the leave-out block are
+    added to it as SQL predicates. With any, every condition and every group is one alternative.
+    Rules with a score condition need ``score``, the project's score as SQL (``segment_filters``
+    reads it)."""
+    groups = [_block(g, now, score) for g in rules.groups or ()]
+    if rules.match == "all":
+        base, terms = _together(rules, now, score), groups
+    else:
+        alternatives = _each(rules, now, score) + groups
+        base = LeadFilters()
+        terms = [LeadFilters(predicate=matching(alternatives, "any"))] if alternatives else []
+    if rules.exclude is not None:
+        terms.append(LeadFilters(predicate=leaving_out([_block(rules.exclude, now, score)])))
+    if not terms:
+        return base
+    return replace(base, predicate=matching(terms))
+
+
+async def segment_filters(
+    session: AsyncSession,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    rules: SegmentRules,
+    scoring: Scoring | None = None,
+) -> LeadFilters:
+    """A segment's rules as a leads filter, as of now. The project's scoring model (``scoring``
+    when the caller has read it already) is needed only when the rules use the score."""
+    score = None
+    if rules.uses_score():
+        score = score_sql(scoring or await project_scoring(session, org, project))
+    return rules_to_filters(rules, datetime.now(UTC), score)
 
 
 def _conflict(exc: IntegrityError, message: str) -> Exception:
@@ -285,11 +354,9 @@ class AudienceService:
         self, ctx: AuthContext, row: LeadSegment, created_by_name: str | None
     ) -> SegmentOut:
         rules = SegmentRules.model_validate(row.rules)
+        segment = await segment_filters(self.session, row.organization_id, row.project_id, rules)
         count = await self.repo.count_leads(
-            row.organization_id,
-            row.project_id,
-            LeadFilters(segment=rules_to_filters(rules, datetime.now(UTC))),
-            self.viewer(ctx),
+            row.organization_id, row.project_id, LeadFilters(segment=segment), self.viewer(ctx)
         )
         return SegmentOut(
             id=row.id,
@@ -315,10 +382,9 @@ class AudienceService:
     async def _check_rules(
         self, org: uuid.UUID, project_id: uuid.UUID, rules: SegmentRules
     ) -> None:
-        if rules.list_id is not None and (
-            await self.repo.list_one(org, project_id, rules.list_id) is None
-        ):
-            raise UnprocessableError("The list in these rules does not exist in this project.")
+        for list_id in rules.list_ids():
+            if await self.repo.list_one(org, project_id, list_id) is None:
+                raise UnprocessableError("The list in these rules does not exist in this project.")
 
     async def segments(
         self, ctx: AuthContext, project_id: uuid.UUID, q: str | None, page: PageParams
@@ -344,11 +410,9 @@ class AudienceService:
         self, ctx: AuthContext, project_id: uuid.UUID, rules: SegmentRules
     ) -> SegmentCount:
         org = await self._project(ctx, project_id)
+        segment = await segment_filters(self.session, org, project_id, rules)
         count = await self.repo.count_leads(
-            org,
-            project_id,
-            LeadFilters(segment=rules_to_filters(rules, datetime.now(UTC))),
-            self.viewer(ctx),
+            org, project_id, LeadFilters(segment=segment), self.viewer(ctx)
         )
         return SegmentCount(count=count)
 

@@ -39,8 +39,17 @@ this feature depends on them.
   sub-source, campaign, owner, status, lost reason, qualification status, rating, labels, description,
   referral name, channel-partner-accompanied customer, ad details, next follow-up, site visits count, profile
   details (age, income, company, designation, and the profile block), budget (rupees, see migration `0025`;
-  an import reads "95 L", "1.4 Cr" or "1,40,00,000"), and the counters the AI calling and email
+  an import reads "95 L", "1.4 Cr" or "1,40,00,000"), what the buyer is looking for (migration `0028`:
+  property types, any of `1 BHK`, `2 BHK`, `3 BHK`, `4 BHK`, `5+ BHK`, `Villa`, `Plot`, `Commercial`; purchase
+  timeline, one of `immediate`, `30_days`, `90_days`, `6_months`, `later`; the city they live in, free text up to
+  80 characters; and whether they are a non-resident Indian, `nri`), and the counters the AI calling and email
   tools update (`re_engaged_count`, `ivr_missed`, `email_replied`).
+- Import columns for those, after `budget`: `bhk` ("3BHK", "2/3 BHK", "2 & 3 BHK", "villa"), `timeline`
+  ("immediately", "1 month", "3 months", "within 90 days", "6 months", "later"), `city` and `nri` (yes/no/y/n/
+  true/false). A cell that cannot be read is an error on its row; files without these columns import as before.
+  The export has `property_types`, `purchase_timeline`, `city` and `nri` (yes/no), which the import reads back.
+- Anonymising erases the city with the other personal details; budget, property types, timeline and NRI stay
+  (they describe demand, not the person).
 - A lead needs at least a usable phone or email. A name is optional, because a WhatsApp message may arrive with
   only a number. A database check enforces the contact rule.
 - Normalisation on every write path:
@@ -187,7 +196,7 @@ rules in section 7. Paths below are relative to the project unless stated.
 
 | Endpoint | Serves |
 |---|---|
-| `GET /leads` | The list, by-channel view, unassigned queue, follow-ups due, and "my leads". Filters: `source_id`, `sub_source_id`, `campaign`, `status`, `qualification`, `rating`, `owner_id` (or `unassigned`), `created_from`, `created_to`, `follow_up_due`, `archived`, `q` (name, phone or email). Keyset pagination (`cursor`), limit capped at 100. |
+| `GET /leads` | The list, by-channel view, unassigned queue, follow-ups due, and "my leads". Filters: `source_id`, `sub_source_id`, `campaign`, `status`, `qualification`, `rating`, `owner_id` (or `unassigned`), `created_from`, `created_to`, `follow_up_due`, `archived`, `q` (name, phone or email), `budget_min`, `budget_max`, `property_type`, `purchase_timeline`, `city` (any of, ignoring case), `nri` (true/false), `list_id`, `segment_id`, `campaign_id`. Keyset pagination (`cursor`), limit capped at 100. |
 | `GET /leads/stats` | Counts, grouped by `source`, `sub_source`, `campaign`, `status`, `owner` or `day`. Takes the same filters as the list. One grouped query. |
 | `GET /leads/{id}` | Detail, with `include=activities,duplicates` (latest entries, bounded). |
 | `GET /leads/stats` across projects: `GET /api/v1/leads/stats` | Counts for the whole organization, grouped by `project` as well, for the owner's multi-project view. Needs `sales.view_all`. |

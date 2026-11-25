@@ -9,29 +9,35 @@ everything I can see on this filter" selects exactly what the list showed.
 
 import base64
 import binascii
+import operator
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import reduce
 from typing import Any, cast
 
 from sqlalchemy import (
     DateTime,
+    Integer,
     Numeric,
     Select,
     String,
     Uuid,
     and_,
+    case,
     column,
     delete,
     exists,
+    false,
     func,
     literal,
     or_,
     select,
     table,
     text,
+    true,
     tuple_,
     union,
     update,
@@ -58,6 +64,7 @@ from app.modules.leads.models import (
     LeadIntakeEvent,
     LeadList,
     LeadListMember,
+    LeadScoringModel,
     LeadSegment,
     LeadSource,
     LeadSubSource,
@@ -109,8 +116,18 @@ class LeadFilters:
     list_id: uuid.UUID | None = None  # members of this list
     budget_min: Decimal | None = None  # leads without a budget never match a budget filter
     budget_max: Decimal | None = None
+    property_types: Sequence[str] = field(default_factory=tuple)  # looking for any of them
+    purchase_timeline: Sequence[str] = field(default_factory=tuple)
+    cities: Sequence[str] = field(default_factory=tuple)  # any of them, ignoring case
+    nri: bool | None = None
+    score_min: int | None = None  # the lead's score (0..100) at least this
+    score_max: int | None = None
+    # The project's score as SQL (``score_sql``), set by the service with score_min / score_max.
+    score: Any = None
     campaign_id: uuid.UUID | None = None  # resolved by the service into ``audience_ids``
     audience_ids: Any = None  # a query of lead ids to keep (a campaign's people)
+    # A boolean over ``Lead`` built by ``matching`` / ``leaving_out`` (segment groups).
+    predicate: Any = None
     segment_id: uuid.UUID | None = None  # resolved by the service into ``segment``
     # A segment's rules, applied on top of (AND) everything above.
     segment: "LeadFilters | None" = None
@@ -118,6 +135,81 @@ class LeadFilters:
 
 def _like(value: str) -> str:
     return "%" + value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _conditions(f: LeadFilters) -> list[Any]:
+    """``f``'s own conditions, one clause each. Who may see a lead, archive state and merges are
+    not among them: ``apply_lead_filters`` adds those once, for the whole query."""
+    clauses: list[Any] = []
+    if f.ids:
+        clauses.append(Lead.id.in_(f.ids))
+    if f.source_id:
+        clauses.append(Lead.source_id.in_(f.source_id))
+    if f.sub_source_id:
+        clauses.append(Lead.sub_source_id.in_(f.sub_source_id))
+    if f.campaign:
+        clauses.append(Lead.campaign.ilike(_like(f.campaign), escape="\\"))
+    if f.status:
+        clauses.append(Lead.status.in_(f.status))
+    if f.qualification:
+        clauses.append(Lead.qualification_status.in_(f.qualification))
+    if f.rating:
+        clauses.append(Lead.rating.in_(f.rating))
+    if f.unassigned:
+        clauses.append(Lead.owner_id.is_(None))
+    elif f.owner_id:
+        clauses.append(Lead.owner_id.in_(f.owner_id))
+    if f.created_from:
+        clauses.append(Lead.created_at >= f.created_from)
+    if f.created_to:
+        clauses.append(Lead.created_at <= f.created_to)
+    if f.follow_up_due:
+        clauses.append(Lead.next_follow_up_at.is_not(None))
+        clauses.append(Lead.next_follow_up_at <= func.now())
+    if f.q:
+        term = f.q.strip()
+        digits = "".join(ch for ch in term if ch.isdigit())
+        found = [
+            (Lead.first_name + " " + Lead.last_name).ilike(_like(term), escape="\\"),
+            Lead.email.ilike(_like(term), escape="\\"),
+        ]
+        if len(digits) >= 3:
+            found.append(Lead.phone_e164.like(f"%{digits}%"))
+        clauses.append(or_(*found))
+    if f.labels:
+        clauses.append(Lead.labels.overlap(list(f.labels)))
+    if f.inactive_since:
+        clauses.append(Lead.activity_at <= f.inactive_since)
+    if f.site_visit is not None:
+        clauses.append(Lead.site_visit_count > 0 if f.site_visit else Lead.site_visit_count == 0)
+    if f.list_id:
+        clauses.append(
+            exists().where(LeadListMember.list_id == f.list_id, LeadListMember.lead_id == Lead.id)
+        )
+    if f.budget_min is not None:
+        clauses.append(Lead.budget >= f.budget_min)
+    if f.budget_max is not None:
+        clauses.append(Lead.budget <= f.budget_max)
+    if f.property_types:
+        clauses.append(Lead.property_types.overlap(list(f.property_types)))
+    if f.purchase_timeline:
+        clauses.append(Lead.purchase_timeline.in_(f.purchase_timeline))
+    if f.cities:
+        clauses.append(func.lower(Lead.city).in_(sorted({c.strip().lower() for c in f.cities})))
+    if f.nri is not None:
+        clauses.append(Lead.nri.is_(f.nri))
+    if f.score_min is not None or f.score_max is not None:
+        if f.score is None:
+            raise RuntimeError("A score condition needs the project's score (score_sql).")
+        if f.score_min is not None:
+            clauses.append(f.score >= f.score_min)
+        if f.score_max is not None:
+            clauses.append(f.score <= f.score_max)
+    if f.audience_ids is not None:
+        clauses.append(Lead.id.in_(f.audience_ids))
+    if f.predicate is not None:
+        clauses.append(f.predicate)
+    return clauses
 
 
 def apply_lead_filters(statement: Select[Any], f: LeadFilters, viewer: Viewer) -> Select[Any]:
@@ -132,63 +224,96 @@ def apply_lead_filters(statement: Select[Any], f: LeadFilters, viewer: Viewer) -
         statement = statement.where(
             or_(Lead.owner_id == viewer.user_id, Lead.created_by == viewer.user_id)
         )
-    if f.ids:
-        statement = statement.where(Lead.id.in_(f.ids))
-    if f.source_id:
-        statement = statement.where(Lead.source_id.in_(f.source_id))
-    if f.sub_source_id:
-        statement = statement.where(Lead.sub_source_id.in_(f.sub_source_id))
-    if f.campaign:
-        statement = statement.where(Lead.campaign.ilike(_like(f.campaign), escape="\\"))
-    if f.status:
-        statement = statement.where(Lead.status.in_(f.status))
-    if f.qualification:
-        statement = statement.where(Lead.qualification_status.in_(f.qualification))
-    if f.rating:
-        statement = statement.where(Lead.rating.in_(f.rating))
-    if f.unassigned:
-        statement = statement.where(Lead.owner_id.is_(None))
-    elif f.owner_id:
-        statement = statement.where(Lead.owner_id.in_(f.owner_id))
-    if f.created_from:
-        statement = statement.where(Lead.created_at >= f.created_from)
-    if f.created_to:
-        statement = statement.where(Lead.created_at <= f.created_to)
-    if f.follow_up_due:
-        statement = statement.where(
-            Lead.next_follow_up_at.is_not(None), Lead.next_follow_up_at <= func.now()
-        )
-    if f.q:
-        term = f.q.strip()
-        digits = "".join(ch for ch in term if ch.isdigit())
-        clauses = [
-            (Lead.first_name + " " + Lead.last_name).ilike(_like(term), escape="\\"),
-            Lead.email.ilike(_like(term), escape="\\"),
-        ]
-        if len(digits) >= 3:
-            clauses.append(Lead.phone_e164.like(f"%{digits}%"))
-        statement = statement.where(or_(*clauses))
-    if f.labels:
-        statement = statement.where(Lead.labels.overlap(list(f.labels)))
-    if f.inactive_since:
-        statement = statement.where(Lead.activity_at <= f.inactive_since)
-    if f.site_visit is not None:
-        statement = statement.where(
-            Lead.site_visit_count > 0 if f.site_visit else Lead.site_visit_count == 0
-        )
-    if f.list_id:
-        statement = statement.where(
-            exists().where(LeadListMember.list_id == f.list_id, LeadListMember.lead_id == Lead.id)
-        )
-    if f.budget_min is not None:
-        statement = statement.where(Lead.budget >= f.budget_min)
-    if f.budget_max is not None:
-        statement = statement.where(Lead.budget <= f.budget_max)
-    if f.audience_ids is not None:
-        statement = statement.where(Lead.id.in_(f.audience_ids))
+    clauses = _conditions(f)
+    if clauses:
+        statement = statement.where(*clauses)
     if f.segment is not None:
         statement = apply_lead_filters(statement, f.segment, viewer)
     return statement
+
+
+def matching(filters: Sequence[LeadFilters], match: str = "all") -> Any:
+    """Whether a lead meets all (or any) of ``filters``, as one boolean over ``Lead``. Only the
+    filters' own conditions: the query it goes into applies visibility, archive state and merges.
+    A filter with no condition is met by every lead."""
+    met = [and_(true(), *_conditions(f)) for f in filters]
+    if match == "any":
+        return or_(false(), *met)
+    return and_(true(), *met)
+
+
+def leaving_out(filters: Sequence[LeadFilters], match: str = "all") -> Any:
+    """Leads that do not meet ``matching(filters, match)``. A condition on an empty field (no
+    rating, no budget) is unknown in SQL, not false; such a lead is not left out."""
+    return matching(filters, match).is_not(true())
+
+
+# --- the lead score (docs/LEAD_SCORING.md) -------------------------------------------------
+
+CRORE = Decimal(10_000_000)
+FIFTY_LAKH = Decimal(5_000_000)
+SCORE_CLOSED = ("Lost", "Junk/Invalid")  # always score 0
+
+
+@dataclass(frozen=True)
+class Scoring:
+    """A project's scoring model: points per factor (every name in ``score_factors``) and the
+    lowest score of the High and Medium bands."""
+
+    weights: Mapping[str, int]
+    high_from: int
+    medium_from: int
+
+
+def score_factors() -> dict[str, Any]:
+    """When each factor applies, as SQL over ``Lead``, in the order a breakdown lists them. A
+    condition on an empty field (no rating, no budget) is unknown, so that factor does not apply."""
+    now = func.now()
+    return {
+        "rating_hot": Lead.rating == "Hot",
+        "rating_warm": Lead.rating == "Warm",
+        "rating_cold": Lead.rating == "Cold",
+        "qualified": Lead.qualification_status == "Qualified",
+        "budget_1cr_plus": Lead.budget >= CRORE,
+        "budget_50l_to_1cr": and_(Lead.budget >= FIFTY_LAKH, Lead.budget < CRORE),
+        "budget_below_50l": Lead.budget < FIFTY_LAKH,
+        "timeline_immediate": Lead.purchase_timeline == "immediate",
+        "timeline_30_days": Lead.purchase_timeline == "30_days",
+        "timeline_90_days": Lead.purchase_timeline == "90_days",
+        "timeline_6_months": Lead.purchase_timeline == "6_months",
+        "property_type_known": func.cardinality(Lead.property_types) > 0,
+        "site_visit_done": Lead.site_visit_count > 0,
+        "status_interested": Lead.status.in_(("Interested", "Requested Callback")),
+        "status_active": Lead.status == "Active",
+        "active_7_days": Lead.activity_at > now - timedelta(days=7),
+        "inactive_30_days": Lead.activity_at <= now - timedelta(days=30),
+        "email_replied": Lead.email_replied.is_(True),
+    }
+
+
+def score_points(scoring: Scoring) -> dict[str, Any]:
+    """Each factor's points for a lead as SQL: its weight when it applies, otherwise 0. The weights
+    are bound parameters, so every project's score is the same statement."""
+    return {
+        name: case((applies, literal(scoring.weights[name], Integer)), else_=0)
+        for name, applies in score_factors().items()
+    }
+
+
+def score_sql(scoring: Scoring) -> Any:
+    """The lead's score, 0 to 100, worked out when read: the points of every factor that applies,
+    clamped; a Lost or Junk lead always scores 0."""
+    total = reduce(operator.add, score_points(scoring).values())
+    clamped = func.least(100, func.greatest(0, total, type_=Integer), type_=Integer)
+    return case((Lead.status.in_(SCORE_CLOSED), 0), else_=clamped)
+
+
+def band_sql(score: Any, scoring: Scoring) -> Any:
+    return case(
+        (score >= scoring.high_from, "High"),
+        (score >= scoring.medium_from, "Medium"),
+        else_="Low",
+    )
 
 
 def encode_cursor(created_at: datetime, lead_id: uuid.UUID) -> str:
@@ -212,7 +337,8 @@ def format_number(number: int) -> str:
     return f"LD-{number:06d}"
 
 
-def _row_columns(viewer: Viewer) -> tuple[Any, ...]:
+def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, ...]:
+    """A list row's columns; with ``scoring``, also the lead's score and its band."""
     is_favourite = exists().where(
         LeadFavourite.lead_id == Lead.id, LeadFavourite.user_id == viewer.user_id
     )
@@ -222,6 +348,10 @@ def _row_columns(viewer: Viewer) -> tuple[Any, ...]:
         .correlate(Lead)
         .scalar_subquery()
     )
+    scored: tuple[Any, ...] = ()
+    if scoring is not None:
+        score = score_sql(scoring)
+        scored = (score.label("score"), band_sql(score, scoring).label("score_band"))
     return (
         Lead.id,
         Lead.lead_number,
@@ -243,11 +373,17 @@ def _row_columns(viewer: Viewer) -> tuple[Any, ...]:
         Lead.site_visit_count,
         Lead.labels,
         Lead.budget,
+        Lead.lost_reason,
+        Lead.property_types,
+        Lead.purchase_timeline,
+        Lead.city,
+        Lead.nri,
         dup_count.label("duplicate_count"),
         is_favourite.label("is_favourite"),
         (Lead.archived_at.is_not(None)).label("archived"),
         Lead.created_at,
         Lead.activity_at,
+        *scored,
     )
 
 
@@ -439,8 +575,9 @@ class LeadRepository:
         *,
         limit: int,
         cursor: str | None,
+        scoring: Scoring,
     ) -> tuple[list[Row[Any]], str | None]:
-        statement = _with_joins(self._scoped(org, project, _row_columns(viewer)))
+        statement = _with_joins(self._scoped(org, project, _row_columns(viewer, scoring)))
         statement = apply_lead_filters(statement, f, viewer)
         if cursor:
             stamp, ident = decode_cursor(cursor)
@@ -454,18 +591,28 @@ class LeadRepository:
         return rows, next_cursor
 
     async def row(
-        self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID, viewer: Viewer
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        lead_id: uuid.UUID,
+        viewer: Viewer,
+        scoring: Scoring,
     ) -> Row[Any] | None:
-        statement = _with_joins(self._scoped(org, project, _row_columns(viewer)))
+        statement = _with_joins(self._scoped(org, project, _row_columns(viewer, scoring)))
         # A merged lead still resolves (anything that points at it keeps working).
         statement = apply_lead_filters(statement, LeadFilters(ids=(lead_id,)), viewer)
         return cast("Row[Any] | None", (await self.session.execute(statement)).first())
 
     async def any_state_row(
-        self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID, viewer: Viewer
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        lead_id: uuid.UUID,
+        viewer: Viewer,
+        scoring: Scoring,
     ) -> Row[Any] | None:
         """Like ``row`` but also finds archived leads (the detail page opens them)."""
-        statement = _with_joins(self._scoped(org, project, _row_columns(viewer))).where(
+        statement = _with_joins(self._scoped(org, project, _row_columns(viewer, scoring))).where(
             Lead.id == lead_id
         )
         if not viewer.see_all:
@@ -597,6 +744,51 @@ class LeadRepository:
             statement = statement.where(tuple_(Lead.created_at, Lead.id) < tuple_(*after))
         statement = statement.order_by(Lead.created_at.desc(), Lead.id.desc()).limit(limit)
         return list((await self.session.execute(statement)).all())
+
+    # --- scoring -------------------------------------------------------------------------------
+
+    async def scoring_model(
+        self, org: uuid.UUID, project: uuid.UUID, *, lock: bool = False
+    ) -> LeadScoringModel | None:
+        statement = select(LeadScoringModel).where(
+            LeadScoringModel.organization_id == org, LeadScoringModel.project_id == project
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return await self.session.scalar(statement)
+
+    async def score_distribution(
+        self, org: uuid.UUID, project: uuid.UUID, scoring: Scoring
+    ) -> tuple[int, int, int]:
+        """How many of the project's current leads (not archived, not merged) fall in each band
+        (high, medium, low). Every lead counts, whoever is asking: these are counts only."""
+        scores = apply_lead_filters(
+            self._scoped(org, project, (score_sql(scoring).label("score"),)),
+            LeadFilters(),
+            Viewer(user_id=uuid.UUID(int=0), see_all=True),
+        ).subquery()
+        score = scores.c.score
+        row = (
+            await self.session.execute(
+                select(
+                    func.count().filter(score >= scoring.high_from),
+                    func.count().filter(score >= scoring.medium_from, score < scoring.high_from),
+                    func.count().filter(score < scoring.medium_from),
+                )
+            )
+        ).one()
+        return int(row[0]), int(row[1]), int(row[2])
+
+    async def score_parts(
+        self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID, scoring: Scoring
+    ) -> Row[Any] | None:
+        """The lead's status, score and each factor's points (labelled by factor name), from the
+        same SQL as the score itself, so a breakdown always adds up to the score shown."""
+        points = [p.label(name) for name, p in score_points(scoring).items()]
+        statement = select(Lead.status, score_sql(scoring).label("score"), *points).where(
+            Lead.id == lead_id, Lead.organization_id == org, Lead.project_id == project
+        )
+        return (await self.session.execute(statement)).first()
 
     # --- detail extras -------------------------------------------------------------------------
 
@@ -1105,12 +1297,17 @@ class AudienceRepository:
     async def segments_using_list(
         self, org: uuid.UUID, project: uuid.UUID, list_id: uuid.UUID
     ) -> list[str]:
+        listed = str(list_id)
         statement = (
             select(LeadSegment.name)
             .where(
                 LeadSegment.organization_id == org,
                 LeadSegment.project_id == project,
-                LeadSegment.rules["list_id"].astext == str(list_id),
+                or_(  # at the top, in a group or in the leave-out block
+                    LeadSegment.rules["list_id"].astext == listed,
+                    LeadSegment.rules.contains({"groups": [{"list_id": listed}]}),
+                    LeadSegment.rules.contains({"exclude": {"list_id": listed}}),
+                ),
             )
             .order_by(LeadSegment.name)
             .limit(5)

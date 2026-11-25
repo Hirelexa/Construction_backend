@@ -2,11 +2,13 @@
 
 from fastapi import APIRouter
 
+from app.modules.analytics.router import router as analytics_router
 from app.modules.auth.access_router import router as access_router
 from app.modules.auth.admin_router import router as admin_router
 from app.modules.auth.flows_router import router as auth_flows_router
 from app.modules.auth.logo_router import router as logo_router
 from app.modules.auth.router import router as auth_router
+from app.modules.automations.router import router as automations_router
 from app.modules.finance.router import router as finance_router
 from app.modules.inventory.router import router as inventory_router
 from app.modules.leads.audiences_router import router as audiences_router
@@ -15,8 +17,10 @@ from app.modules.leads.intake_router import router as intake_router
 from app.modules.leads.router import org_leads_router
 from app.modules.leads.router import org_router as lead_sources_router
 from app.modules.leads.router import router as leads_router
+from app.modules.leads.scoring_router import router as scoring_router
 from app.modules.marketing.router import router as marketing_router
 from app.modules.notifications.router import router as notifications_router
+from app.modules.outreach.router import router as outreach_router
 from app.modules.owners.router import router as owners_router
 from app.modules.partners.router import router as partners_router
 from app.modules.preferences.router import router as preferences_router
@@ -40,11 +44,15 @@ api_router.include_router(leads_router)
 api_router.include_router(intake_router)
 api_router.include_router(audiences_router)
 api_router.include_router(campaigns_router)
+api_router.include_router(scoring_router)
 api_router.include_router(sales_router)
 api_router.include_router(marketing_router)
+api_router.include_router(analytics_router)
 api_router.include_router(owners_router)
 api_router.include_router(partners_router)
 api_router.include_router(notifications_router)
 api_router.include_router(preferences_router)
 api_router.include_router(search_router)
 api_router.include_router(voice_router)
+api_router.include_router(outreach_router)
+api_router.include_router(automations_router)

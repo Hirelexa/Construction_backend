@@ -1,4 +1,4 @@
-"""Campaigns: marketing activities planned and tracked here. Nothing is sent from the app.
+"""Campaigns: marketing activities planned and tracked here. Sending lives in the outreach module.
 
 An engagement campaign reaches leads already in the project through lists and segments. Its
 audience is worked out live while it is planned and fixed when it starts: the matching leads become
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.pagination import Page, PageParams
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
-from app.modules.leads.audiences import rules_to_filters
+from app.modules.leads.audiences import segment_filters
 from app.modules.leads.models import LeadCampaign, LeadCampaignAudience
 from app.modules.leads.repository import CampaignRepository, LeadFilters, LeadRepository
 from app.modules.leads.schemas import (
@@ -144,10 +144,13 @@ class CampaignService:
     async def _filters(
         self, org: uuid.UUID, project: uuid.UUID, lists: list[uuid.UUID], segments: list[uuid.UUID]
     ) -> list[LeadFilters]:
-        now = datetime.now(UTC)
         rows = {s.id: s for s in await self.repo.segments_of(org, project, segments)}
         return [LeadFilters(list_id=i) for i in lists] + [
-            LeadFilters(segment=rules_to_filters(SegmentRules.model_validate(rows[i].rules), now))
+            LeadFilters(
+                segment=await segment_filters(
+                    self.session, org, project, SegmentRules.model_validate(rows[i].rules)
+                )
+            )
             for i in segments
             if i in rows
         ]
@@ -187,7 +190,6 @@ class CampaignService:
         segments = {
             s.id: s for s in await self.repo.segments_of(org, project_id, audience.include_segments)
         }
-        now = datetime.now(UTC)
         sources: list[SourceCount] = []
         include: list[LeadFilters] = []
         for list_id in audience.include_lists:
@@ -197,7 +199,8 @@ class CampaignService:
             sources.append(SourceCount(kind="list", id=list_id, name=names[list_id], count=count))
         for segment_id in audience.include_segments:
             seg = segments[segment_id]
-            f = LeadFilters(segment=rules_to_filters(SegmentRules.model_validate(seg.rules), now))
+            rules = SegmentRules.model_validate(seg.rules)
+            f = LeadFilters(segment=await segment_filters(self.session, org, project_id, rules))
             include.append(f)
             count = await self.repo.count_source(org, project_id, f)
             sources.append(SourceCount(kind="segment", id=segment_id, name=seg.name, count=count))

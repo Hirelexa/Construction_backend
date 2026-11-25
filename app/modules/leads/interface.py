@@ -1,4 +1,4 @@
-"""The leads module's public interface for other modules (sales).
+"""The leads module's public interface for other modules (sales, voice, outreach, automations).
 
 Other modules never reach into leads' models or repository. They call these functions, which keep
 the rules in one place: a lead's status changes only through a conditional UPDATE, every change
@@ -7,15 +7,20 @@ writes the lead's activity log in the same transaction, and visibility follows t
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import Select, and_, func, or_, select, update
+from pydantic import ValidationError
+from sqlalchemy import Select, and_, exists, false, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.leads.models import Lead, LeadActivity
+from app.core.errors import UnprocessableError
+from app.modules.leads.assigned import notify_assigned
+from app.modules.leads.audiences import segment_filters
+from app.modules.leads.models import Lead, LeadActivity, LeadList, LeadListMember, LeadSegment
 from app.modules.leads.repository import (
     USERS,
     LeadFilters,
@@ -23,6 +28,7 @@ from app.modules.leads.repository import (
     apply_lead_filters,
     format_number,
 )
+from app.modules.leads.schemas import SegmentRules
 from app.modules.search.helpers import join_detail, mask_phone, prefix_rank
 from app.modules.search.types import SearchHit
 
@@ -364,3 +370,522 @@ async def search_leads(
         )
         for row in rows
     ]
+
+
+# --- automations (docs/AUTOMATIONS.md) -----------------------------------------------------------
+#
+# An automation reads which leads match its trigger and conditions, and changes leads, only through
+# these functions. They act on a batch of leads at once (set-based), skip a lead with the reason
+# when the change does not apply, write the activity log with the automation's label as the actor
+# (no person), and never commit.
+
+EVERYONE = Viewer(user_id=uuid.UUID(int=0), see_all=True)
+CONVERTED = "Converted to Opportunity"
+# What ``convert_lead`` writes; every other status change reads "Status: <old> to <new>".
+CONVERTED_DETAIL = "Status: converted to an opportunity"
+SETTABLE_STATUSES = frozenset(
+    {"Not Contacted", "Active", "Interested", "Requested Callback", "Junk/Invalid", "Lost"}
+)
+# A person answering a lead (as in analytics): one of these activities, written by a signed-in user.
+# The note written when a lead is created ("Created (manual)", see capture.py) is not an answer.
+RESPONSE_TYPES = ("call", "note", "email", "follow_up", "status_change")
+CREATION_NOTE = "Created (%"
+MAX_LABELS = 20
+
+
+def _usable() -> list[Any]:
+    return [Lead.archived_at.is_(None), Lead.merged_into_id.is_(None), Lead.anonymized_at.is_(None)]
+
+
+def _first_error(exc: ValidationError) -> str:
+    message = str(exc.errors()[0].get("msg", "These conditions are not valid."))
+    return message.removeprefix("Value error, ")
+
+
+async def check_segment_rules(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, rules: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Segment rules (``docs/LISTS_AND_SEGMENTS.md``) checked as a segment's are, with every list
+    they use in this project. Returns them compact, as a segment stores them. 422 when invalid."""
+    try:
+        parsed = SegmentRules.model_validate(rules)
+    except ValidationError as exc:
+        raise UnprocessableError(_first_error(exc)) from None
+    for list_id in parsed.list_ids():
+        if await list_name(session, org, project, list_id) is None:
+            raise UnprocessableError("The list in these conditions does not exist in this project.")
+    return parsed.stored()
+
+
+async def matching_lead_ids(
+    session: AsyncSession,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    rules: Mapping[str, Any] | None,
+) -> Select[Any]:
+    """A query of the ids of the project's current leads (not archived, merged or anonymised) that
+    match segment ``rules`` as of now (every current lead when there are none). The leads module's
+    own rule logic, so conditions mean exactly what they mean on a segment."""
+    statement = select(Lead.id).where(
+        Lead.organization_id == org, Lead.project_id == project, Lead.anonymized_at.is_(None)
+    )
+    filters = LeadFilters()
+    if rules:
+        parsed = SegmentRules.model_validate(rules)
+        filters = LeadFilters(segment=await segment_filters(session, org, project, parsed))
+    return apply_lead_filters(statement, filters, EVERYONE)
+
+
+async def leads_matching(
+    session: AsyncSession,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    rules: Mapping[str, Any] | None,
+    candidate_ids: Sequence[uuid.UUID],
+) -> set[uuid.UUID]:
+    """Which of ``candidate_ids`` are current leads of the project matching ``rules`` now."""
+    if not candidate_ids:
+        return set()
+    statement = await matching_lead_ids(session, org, project, rules)
+    return set(await session.scalars(statement.where(Lead.id.in_(set(candidate_ids)))))
+
+
+async def segment_rules(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, segment_id: uuid.UUID
+) -> dict[str, Any] | None:
+    """A segment's stored rules; None when it is not a segment of this project."""
+    rules = await session.scalar(
+        select(LeadSegment.rules).where(
+            LeadSegment.id == segment_id,
+            LeadSegment.organization_id == org,
+            LeadSegment.project_id == project,
+        )
+    )
+    return dict(rules) if rules is not None else None
+
+
+async def list_name(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, list_id: uuid.UUID
+) -> str | None:
+    """A list's name; None when it is not a list of this project."""
+    name = await session.scalar(
+        select(LeadList.name).where(
+            LeadList.id == list_id, LeadList.organization_id == org, LeadList.project_id == project
+        )
+    )
+    return str(name) if name is not None else None
+
+
+async def active_user_names(
+    session: AsyncSession, org: uuid.UUID, user_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """The names of the users among ``user_ids`` who are active members of the organization."""
+    if not user_ids:
+        return {}
+    rows = await session.execute(
+        select(USERS.c.id, USERS.c.name).where(
+            USERS.c.organization_id == org,
+            USERS.c.id.in_(set(user_ids)),
+            USERS.c.status == "active",
+        )
+    )
+    return {r.id: r.name for r in rows}
+
+
+def status_changes_query(
+    org: uuid.UUID, project: uuid.UUID, statuses: Sequence[str], since: datetime
+) -> Select[Any]:
+    """Status changes made by a person from ``since`` on to one of ``statuses``, on current leads of
+    the project: ``(event_id, lead_id, at)``, one row per change (its activity entry). Changes an
+    automation made are left out, so two automations can never pass a lead back and forth."""
+    to_status: list[Any] = []
+    for status in statuses:
+        if status == CONVERTED:
+            to_status.append(LeadActivity.detail == CONVERTED_DETAIL)
+        else:
+            to_status.append(
+                and_(
+                    LeadActivity.detail.like(f"Status: % to {status}"),
+                    LeadActivity.detail != f"Status: {status} to {status}",
+                )
+            )
+    return cast(
+        Select[Any],
+        select(
+            LeadActivity.id.label("event_id"),
+            LeadActivity.lead_id.label("lead_id"),
+            LeadActivity.created_at.label("at"),
+        )
+        .join(
+            Lead,
+            and_(
+                Lead.id == LeadActivity.lead_id,
+                Lead.organization_id == LeadActivity.organization_id,
+            ),
+        )
+        .where(
+            LeadActivity.organization_id == org,
+            Lead.project_id == project,
+            LeadActivity.type == "status_change",
+            LeadActivity.actor_id.is_not(None),
+            LeadActivity.created_at >= since,
+            or_(false(), *to_status),
+            *_usable(),
+        ),
+    )
+
+
+def uncontacted_query(org: uuid.UUID, project: uuid.UUID, created_before: datetime) -> Select[Any]:
+    """Current leads of the project created at or before ``created_before`` that are still Not
+    Contacted and that no person has answered yet (no call, note, email, follow-up or status
+    change by a signed-in user, the creation note aside): ``(lead_id, at)``."""
+    answered = exists().where(
+        LeadActivity.lead_id == Lead.id,
+        LeadActivity.organization_id == Lead.organization_id,
+        LeadActivity.actor_id.is_not(None),
+        LeadActivity.type.in_(RESPONSE_TYPES),
+        ~and_(LeadActivity.type == "note", LeadActivity.detail.like(CREATION_NOTE)),
+    )
+    return cast(
+        Select[Any],
+        select(Lead.id.label("lead_id"), Lead.created_at.label("at")).where(
+            Lead.organization_id == org,
+            Lead.project_id == project,
+            Lead.status == "Not Contacted",
+            Lead.created_at <= created_before,
+            ~answered,
+            *_usable(),
+        ),
+    )
+
+
+def logged_calls_query(org: uuid.UUID, project: uuid.UUID) -> Select[Any]:
+    """Calls a person logged on each lead of the project (``POST /leads/{id}/activities`` with
+    type call): ``(lead_id, calls)``. AI call results are logged without a person and are not
+    counted here (those calls are in ``voice_calls``)."""
+    return cast(
+        Select[Any],
+        select(LeadActivity.lead_id.label("lead_id"), func.count().label("calls"))
+        .join(
+            Lead,
+            and_(
+                Lead.id == LeadActivity.lead_id,
+                Lead.organization_id == LeadActivity.organization_id,
+            ),
+        )
+        .where(
+            LeadActivity.organization_id == org,
+            Lead.project_id == project,
+            LeadActivity.type == "call",
+            LeadActivity.actor_id.is_not(None),
+        )
+        .group_by(LeadActivity.lead_id),
+    )
+
+
+def _unavailable(lead: Lead | None) -> str | None:
+    if lead is None:
+        return "The lead is not in this project."
+    if lead.merged_into_id is not None:
+        return "The lead was merged into another."
+    if lead.anonymized_at is not None:
+        return "The lead is anonymised."
+    if lead.archived_at is not None:
+        return "The lead is archived."
+    return None
+
+
+async def _lock_leads(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, lead_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, Lead]:
+    """The leads, locked in id order (as the leads actions lock them, so no deadlock)."""
+    if not lead_ids:
+        return {}
+    rows = await session.scalars(
+        select(Lead)
+        .where(
+            Lead.organization_id == org,
+            Lead.project_id == project,
+            Lead.id.in_(set(lead_ids)),
+        )
+        .order_by(Lead.id)
+        .with_for_update()
+    )
+    return {lead.id: lead for lead in rows}
+
+
+def _entry(
+    org: uuid.UUID,
+    lead_id: uuid.UUID,
+    kind: str,
+    detail: str,
+    actor_label: str,
+    follow_up_at: datetime | None = None,
+) -> dict[str, Any]:
+    return {
+        "id": uuid.uuid4(),
+        "organization_id": org,
+        "lead_id": lead_id,
+        "type": kind,
+        "actor_id": None,
+        "actor_label": actor_label[:150],
+        "detail": detail[:1000],
+        "follow_up_at": follow_up_at,
+    }
+
+
+async def _write(session: AsyncSession, entries: list[dict[str, Any]]) -> None:
+    await session.flush()
+    if entries:
+        await session.execute(LeadActivity.__table__.insert(), entries)  # type: ignore[attr-defined]
+
+
+async def assign_leads(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    owners: Mapping[uuid.UUID, uuid.UUID],
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Give each lead its owner (lead id -> user id). Per lead: None when it changed, otherwise why
+    not. As the leads actions do: only active users, the lead's version goes up, an assignment
+    entry is logged and the new owner is notified."""
+    leads = await _lock_leads(session, org, project, list(owners))
+    active = await active_user_names(session, org, list(set(owners.values())))
+    now = datetime.now(UTC)
+    result: dict[uuid.UUID, str | None] = {}
+    entries: list[dict[str, Any]] = []
+    changed: list[tuple[Lead, uuid.UUID]] = []
+    for lead_id, owner in owners.items():
+        lead = leads.get(lead_id)
+        reason = _unavailable(lead)
+        if lead is None or reason is not None:
+            result[lead_id] = reason
+        elif owner not in active:
+            result[lead_id] = "The owner is not an active user."
+        elif lead.owner_id == owner:
+            result[lead_id] = "Already has this owner."
+        else:
+            lead.owner_id, lead.assigned_at = owner, now
+            lead.version += 1
+            lead.activity_at = now
+            detail = f"Assigned to {active[owner]}"
+            entries.append(_entry(org, lead.id, "assignment", detail, actor_label))
+            changed.append((lead, owner))
+            result[lead_id] = None
+    await _write(session, entries)
+    for lead, owner in changed:
+        await notify_assigned(
+            session,
+            organization_id=org,
+            project_id=project,
+            owner_id=owner,
+            lead_name=f"{lead.first_name} {lead.last_name}".strip()
+            or format_number(lead.lead_number),
+            actor_id=None,
+        )
+    return result
+
+
+async def set_leads_status(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID],
+    status: str,
+    lost_reason: str | None,
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Set the leads' status as the leads actions do: never to or from Converted to Opportunity,
+    Lost needs a reason, and the change is logged as ``Status: <old> to <new>``."""
+    if status not in SETTABLE_STATUSES:
+        raise ValueError(f"{status} cannot be set here.")
+    if (status == "Lost") != bool(lost_reason):
+        raise ValueError("Lost needs a reason, and only Lost has one.")
+    leads = await _lock_leads(session, org, project, lead_ids)
+    now = datetime.now(UTC)
+    result: dict[uuid.UUID, str | None] = {}
+    entries: list[dict[str, Any]] = []
+    for lead_id in lead_ids:
+        lead = leads.get(lead_id)
+        reason = _unavailable(lead)
+        if lead is None or reason is not None:
+            result[lead_id] = reason
+        elif lead.status == CONVERTED:
+            result[lead_id] = "Already converted to an opportunity."
+        elif lead.status == status and lead.lost_reason == lost_reason:
+            result[lead_id] = f"Already {status}."
+        else:
+            detail = f"Status: {lead.status} to {status}"
+            entries.append(_entry(org, lead.id, "status_change", detail, actor_label))
+            lead.status, lead.lost_reason = status, lost_reason
+            lead.version += 1
+            lead.activity_at = now
+            result[lead_id] = None
+    await _write(session, entries)
+    return result
+
+
+async def set_leads_rating(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID],
+    rating: str,
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Set the leads' rating and log it as a note."""
+    leads = await _lock_leads(session, org, project, lead_ids)
+    now = datetime.now(UTC)
+    result: dict[uuid.UUID, str | None] = {}
+    entries: list[dict[str, Any]] = []
+    for lead_id in lead_ids:
+        lead = leads.get(lead_id)
+        reason = _unavailable(lead)
+        if lead is None or reason is not None:
+            result[lead_id] = reason
+        elif lead.rating == rating:
+            result[lead_id] = f"Already {rating}."
+        else:
+            detail = f"Rating: {lead.rating or 'none'} to {rating}"
+            entries.append(_entry(org, lead.id, "note", detail, actor_label))
+            lead.rating = rating
+            lead.version += 1
+            lead.activity_at = now
+            result[lead_id] = None
+    await _write(session, entries)
+    return result
+
+
+async def add_leads_label(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID],
+    label: str,
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Add a label to the leads (a lead keeps at most 20; one it already has, in any case, is not
+    added again) and log it as a note."""
+    label = label.strip()
+    if not 1 <= len(label) <= 40:
+        raise ValueError("A label has 1 to 40 characters.")
+    leads = await _lock_leads(session, org, project, lead_ids)
+    now = datetime.now(UTC)
+    result: dict[uuid.UUID, str | None] = {}
+    entries: list[dict[str, Any]] = []
+    for lead_id in lead_ids:
+        lead = leads.get(lead_id)
+        reason = _unavailable(lead)
+        if lead is None or reason is not None:
+            result[lead_id] = reason
+        elif any(existing.casefold() == label.casefold() for existing in lead.labels):
+            result[lead_id] = "Already has this label."
+        elif len(lead.labels) >= MAX_LABELS:
+            result[lead_id] = f"The lead already has {MAX_LABELS} labels."
+        else:
+            lead.labels = [*lead.labels, label]
+            lead.version += 1
+            lead.activity_at = now
+            entries.append(_entry(org, lead.id, "note", f"Label added: {label}", actor_label))
+            result[lead_id] = None
+    await _write(session, entries)
+    return result
+
+
+async def add_leads_to_list(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    list_id: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID],
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Add the leads to a list of the project. A lead already in it stays once (the primary key
+    decides). ``ValueError`` when the list does not exist (any more)."""
+    name = await list_name(session, org, project, list_id)
+    if name is None:
+        raise ValueError("The list no longer exists.")
+    usable = set(
+        await session.scalars(
+            select(Lead.id).where(
+                Lead.organization_id == org,
+                Lead.project_id == project,
+                Lead.id.in_(set(lead_ids)),
+                *_usable(),
+            )
+        )
+    )
+    wanted = [i for i in lead_ids if i in usable]
+    added: set[uuid.UUID] = set()
+    if wanted:
+        added = set(
+            await session.scalars(
+                pg_insert(LeadListMember)
+                .values(
+                    [
+                        {
+                            "organization_id": org,
+                            "project_id": project,
+                            "list_id": list_id,
+                            "lead_id": lead_id,
+                            "added_by": None,
+                        }
+                        for lead_id in wanted
+                    ]
+                )
+                .on_conflict_do_nothing(index_elements=["list_id", "lead_id"])
+                .returning(LeadListMember.lead_id)
+            )
+        )
+    if added:
+        await session.execute(
+            update(LeadList).where(LeadList.id == list_id).values(updated_at=func.now())
+        )
+        await session.execute(update(Lead).where(Lead.id.in_(added)).values(activity_at=func.now()))
+        await _write(
+            session,
+            [_entry(org, i, "note", f"Added to the list {name}", actor_label) for i in added],
+        )
+    return {
+        i: None
+        if i in added
+        else ("Already in the list." if i in usable else "The lead is not available.")
+        for i in lead_ids
+    }
+
+
+async def add_leads_follow_up(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID],
+    title: str,
+    due_at: datetime,
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Add a follow-up to each lead, as ``POST /leads/{id}/activities`` does: the lead's next
+    follow-up becomes the earliest one still open."""
+    leads = await _lock_leads(session, org, project, lead_ids)
+    now = datetime.now(UTC)
+    result: dict[uuid.UUID, str | None] = {}
+    entries: list[dict[str, Any]] = []
+    for lead_id in lead_ids:
+        lead = leads.get(lead_id)
+        reason = _unavailable(lead)
+        if lead is None or reason is not None:
+            result[lead_id] = reason
+            continue
+        entries.append(_entry(org, lead.id, "follow_up", title, actor_label, follow_up_at=due_at))
+        if lead.next_follow_up_at is None or due_at < lead.next_follow_up_at:
+            lead.next_follow_up_at = due_at
+        lead.activity_at = now
+        result[lead_id] = None
+    await _write(session, entries)
+    return result

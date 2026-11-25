@@ -23,10 +23,12 @@ from app.modules.leads.importer import MAX_BYTES
 from app.modules.leads.repository import STAT_GROUPS, LeadFilters
 from app.modules.leads.schemas import (
     MAX_BUDGET,
+    MAX_CITIES,
     ActionRequest,
     ActionResult,
     ActivityCreate,
     ActivityOut,
+    CityName,
     CreateResult,
     ImportReport,
     IntakeKeyCreate,
@@ -37,6 +39,8 @@ from app.modules.leads.schemas import (
     LeadStatus,
     LeadUpdate,
     MergeRequest,
+    PropertyType,
+    PurchaseTimeline,
     Qualification,
     Rating,
     RuleOut,
@@ -114,7 +118,13 @@ def lead_filters(
     segment_id: uuid.UUID | None = None,
     budget_min: Annotated[Decimal | None, Query(gt=0, le=MAX_BUDGET)] = None,
     budget_max: Annotated[Decimal | None, Query(gt=0, le=MAX_BUDGET)] = None,
+    property_type: Annotated[list[PropertyType] | None, Query()] = None,
+    purchase_timeline: Annotated[list[PurchaseTimeline] | None, Query()] = None,
+    city: Annotated[list[CityName] | None, Query(max_length=MAX_CITIES)] = None,
+    nri: bool | None = None,
     campaign_id: uuid.UUID | None = None,
+    score_min: Annotated[int | None, Query(ge=0, le=100)] = None,
+    score_max: Annotated[int | None, Query(ge=0, le=100)] = None,
 ) -> LeadFilters:
     return LeadFilters(
         source_id=tuple(source_id or ()),
@@ -134,7 +144,13 @@ def lead_filters(
         segment_id=segment_id,
         budget_min=budget_min,
         budget_max=budget_max,
+        property_types=tuple(property_type or ()),
+        purchase_timeline=tuple(purchase_timeline or ()),
+        cities=tuple(city or ()),
+        nri=nri,
         campaign_id=campaign_id,
+        score_min=score_min,
+        score_max=score_max,
     )
 
 

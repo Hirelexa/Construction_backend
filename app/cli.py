@@ -24,6 +24,14 @@
   downloaded until it is marked clean. Run it every minute. ``--trust`` (local and test only) marks
   files clean without scanning, for development without ClamAV.
 - ``purge-documents`` removes files of owner documents deleted more than 30 days ago; run it daily.
+- ``send-messages`` sends the queued campaign messages (email, WhatsApp, SMS) and places queued AI
+  calls a few at a time within the calling hours (docs/OUTREACH.md). Run it every minute. Bounded,
+  safe to run twice at once (``SKIP LOCKED``), and it needs a database role that sees every
+  organization.
+- ``run-automations`` runs every active automation once ("when this happens to a lead, do that",
+  docs/AUTOMATIONS.md): at most 500 leads per automation per run, each lead once per trigger event
+  (a unique run row), so it is safe to run twice at once. Messages and calls it queues go out with
+  ``send-messages``. Run it every minute; it needs a database role that sees every organization.
 """
 
 import argparse
@@ -54,6 +62,7 @@ from app.modules.auth.models import Organization
 from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
+from app.modules.automations.runner import AutomationRunner
 from app.modules.finance.billing import BillingService
 from app.modules.finance.interface import overdue_invoices
 from app.modules.inventory.interface import holds_expiring
@@ -65,6 +74,7 @@ from app.modules.marketing.service import purge_deleted_attachments
 from app.modules.marketing.storage import LocalFileStorage
 from app.modules.notifications.interface import format_rupees, notify
 from app.modules.notifications.maintenance import purge_old_notifications
+from app.modules.outreach.dispatcher import Dispatcher
 from app.modules.owners.maintenance import purge_deleted, scan_pending
 from app.modules.sales.interface import visits_soon
 
@@ -461,6 +471,29 @@ async def purge_documents(settings: Settings) -> str:
         await engine.dispose()
 
 
+async def send_messages(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            report = await Dispatcher(session, settings, build_email_sender(settings)).run()
+        return report.text()
+    finally:
+        await engine.dispose()
+
+
+async def run_automations(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            seen, report = await AutomationRunner(session, settings).run_all()
+        return (
+            f"Ran {seen} automation(s): {report.handled} lead(s) handled, {report.done} done, "
+            f"{report.partial} partly done, {report.failed} failed, {report.skipped} skipped."
+        )
+    finally:
+        await engine.dispose()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -497,6 +530,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     scan = commands.add_parser("scan-documents", help="virus scan uploaded owner documents")
     scan.add_argument("--trust", action="store_true", help="local only: mark clean, no scan")
     commands.add_parser("purge-documents", help="remove files of deleted owner documents")
+    commands.add_parser(
+        "send-messages", help="send queued campaign messages and place queued AI calls"
+    )
+    commands.add_parser("run-automations", help="run every active automation once")
     args = parser.parse_args(argv)
 
     if args.command == "register-organization":
@@ -545,6 +582,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "purge-expired":
         sys.stdout.write(asyncio.run(purge_expired(get_settings())) + "\n")
+        return 0
+    if args.command == "send-messages":
+        sys.stdout.write(asyncio.run(send_messages(get_settings())) + "\n")
+        return 0
+    if args.command == "run-automations":
+        sys.stdout.write(asyncio.run(run_automations(get_settings())) + "\n")
         return 0
 
     try:

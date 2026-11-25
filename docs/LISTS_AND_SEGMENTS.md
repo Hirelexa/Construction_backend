@@ -30,8 +30,8 @@ Both belong to one project, like everything else about a lead.
 
 ## 3. Segment rules
 
-All conditions must match (AND). A list of values matches any of them (OR). Empty values and `false` mean "no
-condition" and are not stored. At least one condition is required.
+A segment is a set of conditions. A list of values matches any of them (OR). Empty values and `false` mean "no
+condition" and are not stored.
 
 | Rule | Matches leads |
 |---|---|
@@ -44,11 +44,35 @@ condition" and are not stored. At least one condition is required.
 | `inactive_for_days` | with no activity for N days |
 | `site_visit` | `done`: at least one completed visit; `none`: no visit yet |
 | `follow_up_due` | with a follow-up that is due |
-| `budget_min` / `budget_max` | with a budget of at least / at most this many rupees. Leads without a budget never match. |
-| `list_id` | in this list (of the same project). A list used by a segment cannot be deleted. |
+| `budget_min` / `budget_max` | with a budget of at least / at most this many rupees. Leads without a budget never match. Together they are one condition (a range). |
+| `property_types` | looking for any of these (`1 BHK` … `5+ BHK`, `Villa`, `Plot`, `Commercial`) |
+| `purchase_timeline` | buying within any of these (`immediate`, `30_days`, `90_days`, `6_months`, `later`) |
+| `cities` | living in any of these cities, ignoring case and surrounding spaces |
+| `nri` | `yes`: non-resident Indians only; `no`: residents only. Absent: either. |
+| `score_min` / `score_max` | with a lead score (0 to 100, `docs/LEAD_SCORING.md`) of at least / at most this. The score is worked out with the project's scoring model when the segment is read, so a changed model moves the members at once. Like a budget, the two together are one condition (a range), and a lowest score above the highest is refused. |
+| `list_id` | in this list (of the same project). A list used by a segment, at any level, cannot be deleted. |
 
-Property type (BHK), purchase timeline and city are not lead fields yet, so segments cannot use them.
-Example: "Hot leads with a budget above ₹1 Cr" is `{"rating": ["Hot"], "budget_min": 10000000}`.
+How the conditions combine (the rules are JSON in `lead_segments.rules`, so no migration was needed):
+
+- `match`: `all` (the default) means every top-level condition must hold; `any` means one is enough.
+- `groups`: up to 5, one level only. Each is `{"match": "all" | "any", ...conditions}` and needs at least one
+  condition. A group is one more term next to the top-level conditions, combined with them by the top-level
+  `match`. So "Hot, and NRI or 3 BHK" is `{"rating": ["Hot"], "groups": [{"match": "any", "nri": "yes",
+  "property_types": ["3 BHK"]}]}`.
+- `exclude`: `{"match", ...conditions}`, at least one condition. Leads that match it are left out. A condition
+  on an empty field (no rating, no budget) does not leave a lead out.
+- At least one condition overall, at the top, in a group or in `exclude` ("everyone except lost leads" is
+  allowed).
+- Stored rules are compact: no empty values, and no `match` where it is `all`. Rules saved before `match`,
+  `groups` and `exclude` existed read exactly as before (all of the conditions). Rules longer than 8,000
+  characters of JSON are refused (the table holds at most 8 KB).
+
+Examples: "Hot leads with a budget above ₹1 Cr" is `{"rating": ["Hot"], "budget_min": 10000000}`. "Hot or above
+₹1 Cr, but not lost" is `{"match": "any", "rating": ["Hot"], "budget_min": 10000000, "exclude": {"status":
+["Lost"]}}`.
+
+Segment counts, previews, members (`GET /leads?segment_id=`) and campaign audiences all use the same rules
+(`audiences.rules_to_filters`). The caller's visibility applies to the result as a whole.
 
 ## 4. API
 
