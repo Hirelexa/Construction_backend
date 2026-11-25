@@ -13,6 +13,7 @@ from app.modules.marketing import models as marketing_models
 from app.modules.notifications import models as notifications_models
 from app.modules.owners import models as owners_models
 from app.modules.partners import models as partners_models
+from app.modules.preferences import models as preferences_models
 from app.modules.projects import models as projects_models
 from app.modules.sales import models as sales_models
 
@@ -26,6 +27,7 @@ __all__ = [
     "notifications_models",
     "owners_models",
     "partners_models",
+    "preferences_models",
     "projects_models",
     "rate_limit_models",
     "sales_models",
