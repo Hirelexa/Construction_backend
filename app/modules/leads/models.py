@@ -64,6 +64,17 @@ ACTIVITY_TYPES = (
     "restore",
 )
 IMPORT_STATUSES = ("validated", "completed", "failed")
+LIST_CATEGORIES = (
+    "event",
+    "database",
+    "project",
+    "partner",
+    "sales",
+    "vip",
+    "import",
+    "referral",
+    "other",
+)
 INTAKE_OUTCOMES = ("created", "duplicate", "rejected")
 
 
@@ -577,3 +588,92 @@ class LeadActivity(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
     )
+
+
+class LeadList(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A static audience: leads picked by hand or imported. Membership changes only when someone
+    adds or removes a lead. Deleting a list never touches its leads."""
+
+    __tablename__ = "lead_lists"
+    __table_args__ = (
+        CheckConstraint(f"category IN ({_sql(LIST_CATEGORIES)})", name="category"),
+        CheckConstraint("char_length(name) BETWEEN 1 AND 80", name="name"),
+        UniqueConstraint("project_id", "name", name="uq_lead_lists_project_id_name"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_lead_lists_id_project"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_lists_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(CITEXT)
+    category: Mapped[str] = mapped_column(String(20))
+    description: Mapped[str] = mapped_column(String(500), server_default="", default="")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+
+
+class LeadListMember(Base):
+    """One lead in one list. The primary key makes a second copy of the same lead impossible."""
+
+    __tablename__ = "lead_list_members"
+    __table_args__ = (
+        Index("ix_lead_list_members_lead_id", "lead_id"),
+        ForeignKeyConstraint(
+            ["list_id", "project_id", "organization_id"],
+            ["lead_lists.id", "lead_lists.project_id", "lead_lists.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_list_members_list_id_lead_lists",
+        ),
+        ForeignKeyConstraint(
+            ["lead_id", "project_id", "organization_id"],
+            ["leads.id", "leads.project_id", "leads.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_list_members_lead_id_leads",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    list_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    lead_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    added_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    added_at: Mapped[datetime] = _created_at()
+
+
+class LeadSegment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A dynamic audience: saved rules over the leads, evaluated when read, so membership is
+    always current. Nothing about who matched is stored here."""
+
+    __tablename__ = "lead_segments"
+    __table_args__ = (
+        CheckConstraint("char_length(name) BETWEEN 1 AND 80", name="name"),
+        CheckConstraint(
+            "jsonb_typeof(rules) = 'object' AND octet_length(rules::text) <= 8192", name="rules"
+        ),
+        UniqueConstraint("project_id", "name", name="uq_lead_segments_project_id_name"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_segments_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(CITEXT)
+    description: Mapped[str] = mapped_column(String(500), server_default="", default="")
+    rules: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)

@@ -13,6 +13,7 @@ import csv
 import io
 import uuid
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,6 +24,7 @@ from app.core.errors import ConflictError, ForbiddenError, NotFoundError, Unproc
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.leads import importer
 from app.modules.leads.assigned import notify_assigned
+from app.modules.leads.audiences import rules_to_filters
 from app.modules.leads.capture import CaptureCommand, capture_lead
 from app.modules.leads.models import Lead
 from app.modules.leads.normalise import (
@@ -33,6 +35,7 @@ from app.modules.leads.normalise import (
 )
 from app.modules.leads.repository import (
     STAT_GROUPS,
+    AudienceRepository,
     LeadFilters,
     LeadRepository,
     Viewer,
@@ -56,6 +59,7 @@ from app.modules.leads.schemas import (
     LeadRow,
     LeadUpdate,
     MergeRequest,
+    SegmentRules,
     Skipped,
     StatRow,
     StatsOut,
@@ -230,6 +234,27 @@ class LeadService:
 
     # --- reads ---------------------------------------------------------------------------------
 
+    async def _audience(
+        self, org: uuid.UUID, project_id: uuid.UUID | None, filters: LeadFilters
+    ) -> LeadFilters:
+        """Checks a ``list_id`` and turns a ``segment_id`` into that segment's rules."""
+        if filters.list_id is None and filters.segment_id is None:
+            return filters
+        if project_id is None:
+            raise UnprocessableError("Lists and segments belong to one project.")
+        audiences = AudienceRepository(self.session)
+        if filters.list_id is not None and (
+            await audiences.list_one(org, project_id, filters.list_id) is None
+        ):
+            raise NotFoundError("List not found.")
+        if filters.segment_id is not None:
+            segment = await audiences.segment(org, project_id, filters.segment_id)
+            if segment is None:
+                raise NotFoundError("Segment not found.")
+            rules = SegmentRules.model_validate(segment.rules)
+            filters = replace(filters, segment=rules_to_filters(rules, datetime.now(UTC)))
+        return filters
+
     async def list_leads(
         self,
         ctx: AuthContext,
@@ -240,6 +265,7 @@ class LeadService:
         cursor: str | None,
     ) -> LeadPage:
         org = await self._project(ctx, project_id)
+        filters = await self._audience(org, project_id, filters)
         rows, next_cursor = await self.repo.list_rows(
             org, project_id, filters, self.viewer(ctx), limit=limit, cursor=cursor
         )
@@ -257,6 +283,7 @@ class LeadService:
         org = ctx.organization.id
         if project_id is not None:
             await self._project(ctx, project_id)
+        filters = await self._audience(org, project_id, filters)
         rows = await self.repo.stats(org, project_id, filters, self.viewer(ctx), group_by)
         return StatsOut(
             group_by=group_by,
@@ -755,6 +782,7 @@ class LeadService:
         keep.version += 1
         keep.activity_at = datetime.now(UTC)
         await self.repo.move_duplicates(org, drop.id, keep.id)
+        await AudienceRepository(self.session).move_memberships(org, drop.id, keep.id)
         await self.repo.add_activities(
             [
                 {
@@ -790,12 +818,13 @@ class LeadService:
         """Check and audit first (a refused export streams nothing), then stream CSV in batches."""
         org = await self._project(ctx, project_id)
         viewer = self.viewer(ctx)
+        filters = await self._audience(org, project_id, filters)
         used = [
             name
             for name in (
                 "source_id", "sub_source_id", "campaign", "status", "qualification", "rating",
                 "owner_id", "unassigned", "created_from", "created_to", "follow_up_due", "archived",
-                "q",
+                "q", "list_id", "segment_id",
             )
             if getattr(filters, name)
         ]  # fmt: skip
@@ -861,8 +890,14 @@ class LeadService:
         file_name: str,
         default_source_id: uuid.UUID | None,
         dry_run: bool,
+        list_id: uuid.UUID | None = None,
     ) -> ImportReport:
         org = await self._project(ctx, project_id)
+        if list_id is not None:
+            if "marketing:campaign" not in ctx.permissions:
+                raise ForbiddenError("You need permission to change lists to import into one.")
+            if await AudienceRepository(self.session).list_one(org, project_id, list_id) is None:
+                raise NotFoundError("List not found.")
         default_source = None
         if default_source_id is not None:
             default_source = await self.repo.source(org, default_source_id)
@@ -948,6 +983,7 @@ class LeadService:
             total_rows=total,
         )
         created = duplicates = 0
+        lead_ids: dict[uuid.UUID, None] = {}  # every person once, new or repeat, in file order
         for row, source_id, sub_id in resolved:
             result = await capture_lead(
                 self.repo,
@@ -970,10 +1006,20 @@ class LeadService:
                     extras={"description": row.description},
                 ),
             )
+            lead_ids[result.lead_id] = None
             if result.outcome == "created":
                 created += 1
             else:
                 duplicates += 1
+        list_added = list_already = 0
+        if list_id is not None and lead_ids:
+            audiences = AudienceRepository(self.session)
+            list_added = await audiences.add_members(
+                org, project_id, list_id, list(lead_ids), ctx.user.id
+            )
+            list_already = len(lead_ids) - list_added
+            if list_added:
+                await audiences.touch_list(list_id)
         record.status, record.created_count, record.duplicate_count = (
             "completed",
             created,
@@ -984,7 +1030,8 @@ class LeadService:
             ctx,
             client,
             "Imported leads",
-            f"{created} created, {duplicates} repeat, import {record.id}",
+            f"{created} created, {duplicates} repeat, import {record.id}"
+            + (f", {list_added} added to a list" if list_id is not None else ""),
         )
         await self.session.commit()
         return ImportReport(
@@ -995,6 +1042,8 @@ class LeadService:
             created=created,
             duplicates=duplicates,
             errors=[],
+            list_added=list_added,
+            list_already=list_already,
         )
 
     async def _import_failed(

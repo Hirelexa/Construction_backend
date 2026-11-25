@@ -108,6 +108,8 @@ def lead_filters(
     follow_up_due: bool = False,
     archived: bool = False,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    list_id: uuid.UUID | None = None,
+    segment_id: uuid.UUID | None = None,
 ) -> LeadFilters:
     return LeadFilters(
         source_id=tuple(source_id or ()),
@@ -123,6 +125,8 @@ def lead_filters(
         follow_up_due=follow_up_due,
         archived=archived,
         q=(q or "").strip() or None,
+        list_id=list_id,
+        segment_id=segment_id,
     )
 
 
@@ -294,9 +298,12 @@ async def import_leads(
     dry_run: bool = True,
     source_id: uuid.UUID | None = None,
     file_name: Annotated[str, Query(max_length=255)] = "leads.csv",
+    list_id: uuid.UUID | None = None,
 ) -> ImportReport:
     """Send a CSV as the request body (``Content-Type: text/csv``). ``dry_run=true`` (the default)
-    checks every row and writes nothing; ``dry_run=false`` imports all of it or none of it."""
+    checks every row and writes nothing; ``dry_run=false`` imports all of it or none of it.
+    With ``list_id`` (needs ``marketing:campaign`` too), every person in the file joins that list
+    once, whether they were new or already a lead."""
     if (request.headers.get("content-type") or "").split(";")[0].strip().lower() not in {
         "text/csv",
         "application/csv",
@@ -318,6 +325,7 @@ async def import_leads(
         file_name=file_name,
         default_source_id=source_id,
         dry_run=dry_run,
+        list_id=list_id,
     )
 
 

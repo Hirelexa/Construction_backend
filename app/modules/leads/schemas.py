@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_serializer,
     model_validator,
 )
 
@@ -420,6 +421,9 @@ class ImportReport(BaseModel):
     created: int
     duplicates: int
     errors: list[ImportIssue]
+    # Only with a list: people added to it, and people (new or repeat) who were in it already.
+    list_added: int = 0
+    list_already: int = 0
 
 
 # --- public intake ---------------------------------------------------------------------------
@@ -446,3 +450,144 @@ class IntakePayload(BaseModel):
 class IntakeResult(BaseModel):
     outcome: Literal["created", "duplicate"]
     reference: str  # opaque: never the lead's name, phone or email
+
+
+# --- lists and segments ------------------------------------------------------------------------
+
+ListCategory = Literal[
+    "event", "database", "project", "partner", "sales", "vip", "import", "referral", "other"
+]
+AudienceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+AudienceDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+LabelText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+MAX_MEMBERS = 500
+
+
+class ListCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: AudienceName
+    category: ListCategory
+    description: AudienceDescription = ""
+
+
+class ListUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: AudienceName | None = None
+    category: ListCategory | None = None
+    description: AudienceDescription | None = None
+
+
+class ListOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    category: str
+    description: str
+    member_count: int
+    created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+
+class MembersChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lead_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_MEMBERS)
+
+
+class MembersAdded(BaseModel):
+    added: int
+    already_in_list: int
+    # Not a lead of this project, not visible to the caller, archived or merged.
+    skipped: int
+
+
+class MembersRemoved(BaseModel):
+    removed: int
+
+
+class SegmentRules(BaseModel):
+    """All conditions must match (AND); a list value matches any of its entries. Empty values
+    and ``false`` mean "no condition", so the stored rules hold only what was chosen."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: list[uuid.UUID] | None = Field(default=None, max_length=50)
+    status: list[LeadStatus] | None = None
+    qualification: list[Qualification] | None = None
+    rating: list[Rating] | None = None
+    owner_id: list[uuid.UUID] | None = Field(default=None, max_length=50)
+    unassigned: bool | None = None
+    labels: list[LabelText] | None = Field(default=None, max_length=20)
+    campaign: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+        | None
+    ) = None
+    created_within_days: int | None = Field(default=None, ge=1, le=3650)
+    inactive_for_days: int | None = Field(default=None, ge=1, le=3650)
+    site_visit: Literal["done", "none"] | None = None
+    follow_up_due: bool | None = None
+    list_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _normalise(self) -> Self:
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            if value is False or value == []:
+                setattr(self, name, None)
+            elif isinstance(value, list):
+                setattr(self, name, list(dict.fromkeys(value)))  # a value chosen twice counts once
+        if all(getattr(self, name) is None for name in type(self).model_fields):
+            raise ValueError("Choose at least one condition.")
+        if self.unassigned and self.owner_id:
+            raise ValueError("Choose owners or unassigned leads, not both.")
+        return self
+
+    def stored(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_none=True)
+
+
+class SegmentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: AudienceName
+    description: AudienceDescription = ""
+    rules: SegmentRules
+
+
+class SegmentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: AudienceName | None = None
+    description: AudienceDescription | None = None
+    rules: SegmentRules | None = None
+
+
+class SegmentOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    description: str
+    rules: SegmentRules
+    member_count: int
+    created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+    @field_serializer("rules")
+    def _chosen_rules(self, rules: SegmentRules) -> dict[str, Any]:
+        return rules.stored()  # only the conditions that were chosen
+
+
+class SegmentPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rules: SegmentRules
+
+
+class SegmentCount(BaseModel):
+    count: int

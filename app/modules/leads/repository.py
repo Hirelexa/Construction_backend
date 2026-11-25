@@ -49,6 +49,9 @@ from app.modules.leads.models import (
     LeadImport,
     LeadImportError,
     LeadIntakeEvent,
+    LeadList,
+    LeadListMember,
+    LeadSegment,
     LeadSource,
     LeadSubSource,
 )
@@ -93,6 +96,13 @@ class LeadFilters:
     archived: bool | None = False  # None: archived or not
     include_merged: bool = False
     q: str | None = None
+    labels: Sequence[str] = field(default_factory=tuple)  # has any of them
+    inactive_since: datetime | None = None  # no activity after this moment
+    site_visit: bool | None = None  # True: at least one completed visit, False: none
+    list_id: uuid.UUID | None = None  # members of this list
+    segment_id: uuid.UUID | None = None  # resolved by the service into ``segment``
+    # A segment's rules, applied on top of (AND) everything above.
+    segment: "LeadFilters | None" = None
 
 
 def _like(value: str) -> str:
@@ -147,6 +157,20 @@ def apply_lead_filters(statement: Select[Any], f: LeadFilters, viewer: Viewer) -
         if len(digits) >= 3:
             clauses.append(Lead.phone_e164.like(f"%{digits}%"))
         statement = statement.where(or_(*clauses))
+    if f.labels:
+        statement = statement.where(Lead.labels.overlap(list(f.labels)))
+    if f.inactive_since:
+        statement = statement.where(Lead.activity_at <= f.inactive_since)
+    if f.site_visit is not None:
+        statement = statement.where(
+            Lead.site_visit_count > 0 if f.site_visit else Lead.site_visit_count == 0
+        )
+    if f.list_id:
+        statement = statement.where(
+            exists().where(LeadListMember.list_id == f.list_id, LeadListMember.lead_id == Lead.id)
+        )
+    if f.segment is not None:
+        statement = apply_lead_filters(statement, f.segment, viewer)
     return statement
 
 
@@ -909,3 +933,200 @@ class LeadRepository:
                 )
             )
         )
+
+
+# --- lists and segments ------------------------------------------------------------------------
+
+MEMBER_CHUNK = 1000  # rows per INSERT, well under the driver's parameter limit
+
+
+class AudienceRepository:
+    """Queries for lists and segments. Member counts use the same filter as the leads list, so a
+    count never includes a lead the caller could not open, nor an archived or merged one."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def count_leads(
+        self, org: uuid.UUID, project: uuid.UUID, f: LeadFilters, viewer: Viewer
+    ) -> int:
+        statement = select(func.count(Lead.id)).where(
+            Lead.organization_id == org, Lead.project_id == project
+        )
+        statement = apply_lead_filters(statement, f, viewer)
+        return int(await self.session.scalar(statement) or 0)
+
+    async def user_name(self, user_id: uuid.UUID | None) -> str | None:
+        if user_id is None:
+            return None
+        name = await self.session.scalar(select(USERS.c.name).where(USERS.c.id == user_id))
+        return cast("str | None", name)
+
+    # --- lists ---------------------------------------------------------------------------------
+
+    async def lists(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        viewer: Viewer,
+        *,
+        q: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[Row[Any]], int]:
+        where = [LeadList.organization_id == org, LeadList.project_id == project]
+        if q:
+            where.append(LeadList.name.ilike(_like(q), escape="\\"))
+        members: Select[Any] = cast(
+            "Select[Any]",
+            select(LeadListMember.list_id.label("list_id"), func.count(Lead.id).label("n"))
+            .join(Lead, Lead.id == LeadListMember.lead_id)
+            .where(LeadListMember.organization_id == org, LeadListMember.project_id == project),
+        )
+        counts = apply_lead_filters(members, LeadFilters(), viewer)
+        counts_sq = counts.group_by(LeadListMember.list_id).subquery()
+        statement = (
+            select(
+                LeadList,
+                func.coalesce(counts_sq.c.n, 0).label("member_count"),
+                USERS.c.name.label("created_by_name"),
+            )
+            .outerjoin(counts_sq, counts_sq.c.list_id == LeadList.id)
+            .outerjoin(USERS, USERS.c.id == LeadList.created_by)
+            .where(*where)
+            .order_by(func.lower(LeadList.name), LeadList.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = list((await self.session.execute(statement)).all())
+        total = await self.session.scalar(select(func.count(LeadList.id)).where(*where))
+        return rows, int(total or 0)
+
+    async def list_one(
+        self, org: uuid.UUID, project: uuid.UUID, list_id: uuid.UUID, *, lock: bool = False
+    ) -> LeadList | None:
+        statement = select(LeadList).where(
+            LeadList.id == list_id, LeadList.organization_id == org, LeadList.project_id == project
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return cast("LeadList | None", await self.session.scalar(statement))
+
+    async def add_members(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        list_id: uuid.UUID,
+        lead_ids: Sequence[uuid.UUID],
+        added_by: uuid.UUID | None,
+    ) -> int:
+        """Adds the leads that are not in the list yet and returns how many that was. A lead that
+        is already there is left alone: the primary key decides, so two people adding the same
+        lead at the same moment still give one membership."""
+        added = 0
+        for start in range(0, len(lead_ids), MEMBER_CHUNK):
+            chunk = lead_ids[start : start + MEMBER_CHUNK]
+            statement = (
+                pg_insert(LeadListMember)
+                .values(
+                    [
+                        {
+                            "organization_id": org,
+                            "project_id": project,
+                            "list_id": list_id,
+                            "lead_id": lead_id,
+                            "added_by": added_by,
+                        }
+                        for lead_id in chunk
+                    ]
+                )
+                .on_conflict_do_nothing(index_elements=["list_id", "lead_id"])
+                .returning(LeadListMember.lead_id)
+            )
+            added += len(list(await self.session.scalars(statement)))
+        return added
+
+    async def remove_members(self, list_id: uuid.UUID, lead_ids: Sequence[uuid.UUID]) -> int:
+        result = await self.session.execute(
+            delete(LeadListMember)
+            .where(LeadListMember.list_id == list_id, LeadListMember.lead_id.in_(lead_ids))
+            .returning(LeadListMember.lead_id)
+        )
+        return len(result.all())
+
+    async def touch_list(self, list_id: uuid.UUID) -> None:
+        await self.session.execute(
+            update(LeadList).where(LeadList.id == list_id).values(updated_at=func.now())
+        )
+
+    async def move_memberships(self, org: uuid.UUID, source: uuid.UUID, target: uuid.UUID) -> None:
+        """A merged lead's lists pass to the lead it was merged into. Where both were in the same
+        list, the survivor stays in it once."""
+        moved = select(
+            LeadListMember.organization_id,
+            LeadListMember.project_id,
+            LeadListMember.list_id,
+            literal(target, Uuid).label("lead_id"),
+            LeadListMember.added_by,
+            LeadListMember.added_at,
+        ).where(LeadListMember.organization_id == org, LeadListMember.lead_id == source)
+        await self.session.execute(
+            pg_insert(LeadListMember)
+            .from_select(
+                ["organization_id", "project_id", "list_id", "lead_id", "added_by", "added_at"],
+                moved,
+            )
+            .on_conflict_do_nothing(index_elements=["list_id", "lead_id"])
+        )
+        await self.session.execute(
+            delete(LeadListMember).where(
+                LeadListMember.organization_id == org, LeadListMember.lead_id == source
+            )
+        )
+
+    async def segments_using_list(
+        self, org: uuid.UUID, project: uuid.UUID, list_id: uuid.UUID
+    ) -> list[str]:
+        statement = (
+            select(LeadSegment.name)
+            .where(
+                LeadSegment.organization_id == org,
+                LeadSegment.project_id == project,
+                LeadSegment.rules["list_id"].astext == str(list_id),
+            )
+            .order_by(LeadSegment.name)
+            .limit(5)
+        )
+        return list(await self.session.scalars(statement))
+
+    # --- segments ------------------------------------------------------------------------------
+
+    async def segments(
+        self, org: uuid.UUID, project: uuid.UUID, *, q: str | None, limit: int, offset: int
+    ) -> tuple[list[Row[Any]], int]:
+        where = [LeadSegment.organization_id == org, LeadSegment.project_id == project]
+        if q:
+            where.append(LeadSegment.name.ilike(_like(q), escape="\\"))
+        statement = (
+            select(LeadSegment, USERS.c.name.label("created_by_name"))
+            .outerjoin(USERS, USERS.c.id == LeadSegment.created_by)
+            .where(*where)
+            .order_by(func.lower(LeadSegment.name), LeadSegment.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = list((await self.session.execute(statement)).all())
+        total = await self.session.scalar(select(func.count(LeadSegment.id)).where(*where))
+        return rows, int(total or 0)
+
+    async def segment(
+        self, org: uuid.UUID, project: uuid.UUID, segment_id: uuid.UUID, *, lock: bool = False
+    ) -> LeadSegment | None:
+        statement = select(LeadSegment).where(
+            LeadSegment.id == segment_id,
+            LeadSegment.organization_id == org,
+            LeadSegment.project_id == project,
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return cast("LeadSegment | None", await self.session.scalar(statement))

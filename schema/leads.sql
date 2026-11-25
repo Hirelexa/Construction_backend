@@ -238,6 +238,63 @@ CREATE TABLE lead_favourites (
 );
 
 -- ---------------------------------------------------------------------------
+-- Lists and segments (migration 0024): ways of grouping the same leads, never copies
+-- ---------------------------------------------------------------------------
+
+-- A static audience. Membership changes only when someone adds, imports or removes leads.
+CREATE TABLE lead_lists (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
+  name             citext       NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+  category         varchar(20)  NOT NULL CHECK (category IN ('event', 'database', 'project',
+                     'partner', 'sales', 'vip', 'import', 'referral', 'other')),
+  description      varchar(500) NOT NULL DEFAULT '',
+  created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
+  version          integer      NOT NULL DEFAULT 1,
+  created_at       timestamptz  NOT NULL DEFAULT now(),
+  updated_at       timestamptz  NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name),                     -- one "November Expo" per project, any case
+  UNIQUE (id, project_id, organization_id),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
+);
+
+-- The primary key is the duplicate rule: a lead is in a list at most once. A merge moves the merged
+-- lead's rows to the survivor (ON CONFLICT DO NOTHING) and deletes the rest.
+CREATE TABLE lead_list_members (
+  organization_id  uuid        NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid        NOT NULL,
+  list_id          uuid        NOT NULL,
+  lead_id          uuid        NOT NULL,
+  added_by         uuid REFERENCES users (id) ON DELETE SET NULL,
+  added_at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (list_id, lead_id),
+  FOREIGN KEY (list_id, project_id, organization_id)
+    REFERENCES lead_lists (id, project_id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (lead_id, project_id, organization_id)
+    REFERENCES leads (id, project_id, organization_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_lead_list_members_lead_id ON lead_list_members (lead_id);
+
+-- A dynamic audience: rules (see SegmentRules in app/modules/leads/schemas.py), evaluated when read.
+-- Who matched is never stored here.
+CREATE TABLE lead_segments (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
+  name             citext       NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+  description      varchar(500) NOT NULL DEFAULT '',
+  rules            jsonb        NOT NULL
+                     CHECK (jsonb_typeof(rules) = 'object' AND octet_length(rules::text) <= 8192),
+  created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
+  version          integer      NOT NULL DEFAULT 1,
+  created_at       timestamptz  NOT NULL DEFAULT now(),
+  updated_at       timestamptz  NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
+);
+
+-- ---------------------------------------------------------------------------
 -- Duplicates, intake log, activity
 -- ---------------------------------------------------------------------------
 
