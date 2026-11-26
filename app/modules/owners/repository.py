@@ -991,6 +991,7 @@ class OwnersRepository:
         project_id: uuid.UUID | None = None,
         types: Sequence[str] | None = None,
         not_types: Sequence[str] | None = None,
+        unit_id: uuid.UUID | None = None,
     ) -> tuple[list[Document], str | None]:
         stmt = select(Document).where(
             Document.organization_id == org, Document.deleted_at.is_(None)
@@ -1001,6 +1002,8 @@ class OwnersRepository:
             stmt = stmt.where(Document.booking_id == booking_id)
         if project_id is not None:
             stmt = stmt.where(Document.project_id == project_id)
+        if unit_id is not None:
+            stmt = stmt.where(Document.unit_id == unit_id)
         if types:
             stmt = stmt.where(Document.doc_type.in_(types))
         if not_types:

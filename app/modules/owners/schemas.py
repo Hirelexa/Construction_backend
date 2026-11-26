@@ -192,6 +192,7 @@ class DocumentOut(_Out):
     booking_id: uuid.UUID | None
     project_id: uuid.UUID | None  # set on the files a project keeps for its sales team
     tower_id: uuid.UUID | None  # the tower a drawing is of, when it is of one
+    unit_id: uuid.UUID | None  # the flat a drawing is of
     contract_id: uuid.UUID | None
     doc_type: DocType
     file_name: str

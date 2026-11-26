@@ -398,6 +398,7 @@ class Document(UUIDPrimaryKeyMixin, Base):
             name="library_on_project",
         ),
         CheckConstraint("tower_id IS NULL OR project_id IS NOT NULL", name="tower_on_project"),
+        CheckConstraint("unit_id IS NULL OR project_id IS NOT NULL", name="unit_on_project"),
         CheckConstraint(
             "doc_type NOT LIKE 'kyc\\_%' OR customer_id IS NOT NULL", name="kyc_on_customer"
         ),
@@ -430,6 +431,18 @@ class Document(UUIDPrimaryKeyMixin, Base):
             ["towers.id", "towers.organization_id"],
             ondelete="RESTRICT",
             name="fk_documents_tower_id_towers",
+        ),
+        ForeignKeyConstraint(
+            ["unit_id", "organization_id"],
+            ["units.id", "units.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_documents_unit_id_units",
+        ),
+        Index(
+            "ix_documents_unit",
+            "unit_id",
+            text("created_at DESC"),
+            postgresql_where=text("unit_id IS NOT NULL AND deleted_at IS NULL"),
         ),
         ForeignKeyConstraint(
             ["contract_id", "organization_id"],
@@ -470,6 +483,8 @@ class Document(UUIDPrimaryKeyMixin, Base):
     project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     # A drawing of one tower (its floor plan); empty for a plan of the whole project.
     tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # The flat a drawing is of (migration 0041). Site and parking layouts have no flat.
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     contract_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     doc_type: Mapped[str] = mapped_column(String(30))
     file_name: Mapped[str] = mapped_column(String(255))

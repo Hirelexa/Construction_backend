@@ -631,6 +631,7 @@ async def delete_project_document(
 # --- drawings, site layouts and the parking layout of the Inventory page ----------------------
 # The same project files, kept apart from the sales team's: they follow the Inventory permissions.
 
+MediaKind = Literal["drawing", "site_layout", "parking_layout"]
 MediaReader = require_permission("inventory:view")
 MediaEditor = require_permission("inventory:open")
 
@@ -644,11 +645,14 @@ async def list_inventory_media(
     project_id: uuid.UUID,
     service: DocumentsDep,
     auth: CurrentAuth,
+    kind: Annotated[list[MediaKind] | None, Query()] = None,
+    unit_id: Annotated[uuid.UUID | None, Query()] = None,
     cursor: Cursor = None,
     limit: Limit = 50,
 ) -> KeysetPage[DocumentOut]:
+    """Newest first. ``kind`` narrows to some types; ``unit_id`` to one flat's drawings."""
     return await service.list_project_documents(
-        auth, project_id, media=True, cursor=cursor, limit=limit
+        auth, project_id, media=True, kinds=kind, unit_id=unit_id, cursor=cursor, limit=limit
     )
 
 
@@ -670,11 +674,11 @@ async def upload_inventory_media(
     client: ClientDep,
     file: Annotated[UploadFile, File()],
     doc_type: Annotated[DocType, Form()],
-    tower_id: Annotated[uuid.UUID | None, Form()] = None,
+    unit_id: Annotated[uuid.UUID | None, Form()] = None,
 ) -> DocumentOut:
-    """A drawing, a site layout or the parking layout. A drawing may be of one tower."""
+    """A drawing (of one flat, so ``unit_id`` is required), a site layout or the parking layout."""
     return await service.upload_project_document(
-        auth, client, project_id, file, doc_type=doc_type, media=True, tower_id=tower_id
+        auth, client, project_id, file, doc_type=doc_type, media=True, unit_id=unit_id
     )
 
 

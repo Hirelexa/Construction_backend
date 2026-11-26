@@ -6,7 +6,7 @@ no inline display. The controllers never touch storage; this service is the only
 """
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import text
@@ -142,6 +142,7 @@ class DocumentService:
         contract_id: uuid.UUID | None = None,
         project_id: uuid.UUID | None = None,
         tower_id: uuid.UUID | None = None,
+        unit_id: uuid.UUID | None = None,
     ) -> Document:
         """Validate, write the file and add the row. The caller audits and commits."""
         org = ctx.organization.id
@@ -154,8 +155,10 @@ class DocumentService:
                 raise NotFoundError("Project not found.")
             if tower_id is not None and not await self._tower_of(org, project_id, tower_id):
                 raise NotFoundError("Tower not found.")
-        elif tower_id is not None:
-            raise UnprocessableError("A tower is only given for a project file.")
+            if unit_id is not None and not await self._unit_of(org, project_id, unit_id):
+                raise NotFoundError("Flat not found.")
+        elif tower_id is not None or unit_id is not None:
+            raise UnprocessableError("A tower or flat is only given for a project file.")
         elif doc_type in (*LIBRARY_DOC_TYPES, *MEDIA_DOC_TYPES):
             raise UnprocessableError("This type of document belongs to a project.")
         elif customer_id is None and booking_id is None:
@@ -180,6 +183,7 @@ class DocumentService:
             booking_id=booking_id,
             project_id=project_id,
             tower_id=tower_id,
+            unit_id=unit_id,
             contract_id=contract_id,
             doc_type=doc_type,
             file_name=display_name(upload.filename),
@@ -239,6 +243,7 @@ class DocumentService:
             contract_id=old.contract_id,
             project_id=old.project_id,
             tower_id=old.tower_id,
+            unit_id=old.unit_id,
         )
         old.replaced_by = new.id  # the old row and its file stay until purged
         await self.session.flush()
@@ -283,6 +288,13 @@ class DocumentService:
         )
         return found is not None
 
+    async def _unit_of(self, org: uuid.UUID, project_id: uuid.UUID, unit_id: uuid.UUID) -> bool:
+        found = await self.session.scalar(
+            text("SELECT 1 FROM units WHERE id = :u AND project_id = :p AND organization_id = :o"),
+            {"u": unit_id, "p": project_id, "o": org},
+        )
+        return found is not None
+
     async def list_project_documents(
         self,
         ctx: AuthContext,
@@ -291,6 +303,8 @@ class DocumentService:
         media: bool,
         cursor: str | None,
         limit: int,
+        kinds: Sequence[str] | None = None,
+        unit_id: uuid.UUID | None = None,
     ) -> KeysetPage[DocumentOut]:
         """The sales team's files, or (``media``) the drawings and layouts of the Inventory page."""
         if not await project_exists(self.session, ctx.organization.id, project_id):
@@ -300,8 +314,9 @@ class DocumentService:
             customer_id=None,
             booking_id=None,
             project_id=project_id,
-            types=MEDIA_DOC_TYPES if media else None,
+            types=(kinds or MEDIA_DOC_TYPES) if media else None,
             not_types=None if media else MEDIA_DOC_TYPES,
+            unit_id=unit_id,
             history=False,
             cursor=cursor,
             limit=limit,
@@ -320,7 +335,12 @@ class DocumentService:
         doc_type: str,
         media: bool,
         tower_id: uuid.UUID | None = None,
+        unit_id: uuid.UUID | None = None,
     ) -> DocumentOut:
+        if media and (doc_type == "drawing") != (unit_id is not None):
+            raise UnprocessableError(
+                "A drawing belongs to a flat; a site or parking layout belongs to the project."
+            )
         if (doc_type in MEDIA_DOC_TYPES) != media:
             raise UnprocessableError(
                 "Choose a drawing or a layout here."
@@ -335,6 +355,7 @@ class DocumentService:
             booking_id=None,
             project_id=project_id,
             tower_id=tower_id,
+            unit_id=unit_id,
         )
         await audit(
             self.session,
