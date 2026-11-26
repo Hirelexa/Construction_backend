@@ -222,6 +222,70 @@ class UnitUpdate(Strict):
         return self
 
 
+Label = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40, pattern=r"^[^,]+$")
+]
+Side = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+
+
+class UnitDetailsUpdate(Strict):
+    """Facts and tags of a flat. They do not price it, so a booked flat can have them too. Send
+    only what changes; ``null`` clears a dimension, a deposit or the associate."""
+
+    nullable_fields: ClassVar[frozenset[str]] = frozenset(
+        {
+            "corpus_fund",
+            "maintenance_deposit",
+            "north",
+            "south",
+            "east",
+            "west",
+            "associate_id",
+        }
+    )
+    labels: Annotated[list[Label], Field(max_length=20)] | None = None
+    is_mortgaged: bool | None = None
+    is_corner: bool | None = None
+    ready_to_move_in: bool | None = None
+    corpus_fund: Money | None = None
+    maintenance_deposit: Money | None = None
+    north: Side | None = None
+    south: Side | None = None
+    east: Side | None = None
+    west: Side | None = None
+    associate_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        _needs_a_change(self, set())
+        for name in self.model_fields_set:
+            if getattr(self, name) is None and name not in self.nullable_fields:
+                raise ValueError(f"{name} cannot be null")
+        if self.labels is not None and len(set(self.labels)) != len(self.labels):
+            raise ValueError("labels must not repeat")
+        return self
+
+
+class BulkLabels(Strict):
+    """Add and remove labels on many flats at once."""
+
+    ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=1000)]
+    add: Annotated[list[Label], Field(max_length=20)] = []
+    remove: Annotated[list[Label], Field(max_length=20)] = []
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if not self.add and not self.remove:
+            raise ValueError("Send labels to add or to remove")
+        if set(self.add) & set(self.remove):
+            raise ValueError("A label cannot be both added and removed")
+        return self
+
+
+class BulkLabelsResult(BaseModel):
+    changed: int
+
+
 class UnitGrid(BaseModel):
     """What the elevation grid and the list need, and nothing more."""
 
@@ -240,12 +304,26 @@ class UnitGrid(BaseModel):
 class UnitFull(UnitGrid):
     tower_name: str
     unit_type_name: str
+    bedrooms: int | None  # the BHK of the unit type
     view_label: str | None
     carpet_area: Decimal
     base_rate: Decimal
     floor_rise_amount: Decimal
     view_charge_amount: Decimal
     version: int
+    # Facts and tags kept on the flat.
+    labels: list[str]
+    is_mortgaged: bool
+    is_corner: bool
+    ready_to_move_in: bool
+    corpus_fund: Decimal | None
+    maintenance_deposit: Decimal | None
+    north: str | None
+    south: str | None
+    east: str | None
+    west: str | None
+    associate_id: uuid.UUID | None
+    associate_name: str | None
 
 
 class PriceBreakup(BaseModel):
@@ -276,6 +354,8 @@ class ParkingSlotOut(BaseModel):
     area_id: uuid.UUID
     area_name: str
     bay_number: int
+    vehicle_type: Literal["car", "bike"]
+    floor: int | None
     status: ParkingStatus
     unit_id: uuid.UUID | None
     unit_number: str | None
@@ -358,6 +438,8 @@ class TransitionResult(BaseModel):
 class ParkingSlotCreate(Strict):
     area_id: uuid.UUID
     bay_number: Annotated[int, Field(ge=1, le=100000)]
+    vehicle_type: Literal["car", "bike"] = "car"
+    floor: Annotated[int, Field(ge=0, le=200)] | None = None
     status: Literal["free", "separate_sale"] = "free"
     sale_price: Money | None = None
 

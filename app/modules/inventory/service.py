@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
@@ -23,6 +23,8 @@ from app.modules.inventory import importer
 from app.modules.inventory.models import ParkingArea, ParkingSlot, Tower, Unit, UnitType
 from app.modules.inventory.repository import InventoryRepository, UnitFilters
 from app.modules.inventory.schemas import (
+    BulkLabels,
+    BulkLabelsResult,
     ChangedUnit,
     HistoryOut,
     HoldOut,
@@ -47,6 +49,7 @@ from app.modules.inventory.schemas import (
     TransitionResult,
     UnitCreate,
     UnitDetail,
+    UnitDetailsUpdate,
     UnitFull,
     UnitTypeCreate,
     UnitTypeOut,
@@ -55,6 +58,7 @@ from app.modules.inventory.schemas import (
 )
 
 MAX_BULK = 1000
+EXPORT_MAX_ROWS = 50_000
 HISTORY_LIMIT = 20
 FROZEN = ("booked", "registered")
 STATUS_ORDER = ("not_released", "open", "hold", "booked", "registered")
@@ -410,6 +414,87 @@ class InventoryService:
         await self.session.commit()
         return await self.unit_detail(ctx, project_id, unit_id, history=False)
 
+    async def update_details(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        unit_id: uuid.UUID,
+        data: UnitDetailsUpdate,
+        client: ClientInfo,
+    ) -> UnitDetail:
+        """Labels, flags, deposits, side dimensions and the associate: allowed on a booked flat."""
+        org = await self._project(ctx, project_id)
+        values = data.model_dump(exclude_unset=True)
+        associate = values.get("associate_id")
+        if associate is not None and not await self.repo.active_user(org, associate):
+            raise UnprocessableError("The associate is not an active user.")
+        number = await self.repo.update_details(org, project_id, unit_id, values)
+        if number is None:
+            raise NotFoundError("Unit not found.")
+        await self._audit(
+            ctx, client, "Edited unit details", f"{number}: " + ", ".join(sorted(values)), unit_id
+        )
+        await self.session.commit()
+        return await self.unit_detail(ctx, project_id, unit_id, history=False)
+
+    async def bulk_labels(
+        self, ctx: AuthContext, project_id: uuid.UUID, data: BulkLabels, client: ClientInfo
+    ) -> BulkLabelsResult:
+        org = await self._project(ctx, project_id)
+        try:
+            changed = await self.repo.bulk_labels(org, project_id, data.ids, data.add, data.remove)
+        except DBAPIError as exc:  # a flat would hold more than 20 labels
+            await self.session.rollback()
+            raise UnprocessableError("A flat can have at most 20 labels.") from exc
+        parts = []
+        if data.add:
+            parts.append("added " + ", ".join(data.add))
+        if data.remove:
+            parts.append("removed " + ", ".join(data.remove))
+        await self._audit(
+            ctx, client, "Changed unit labels", f"{changed} flats: " + "; ".join(parts)
+        )
+        await self.session.commit()
+        return BulkLabelsResult(changed=changed)
+
+    async def export_units(
+        self, ctx: AuthContext, project_id: uuid.UUID, f: UnitFilters, client: ClientInfo
+    ) -> list[list[Any]]:
+        """The inventory list as rows for a CSV: the list's filters and columns, audited."""
+        org = await self._project(ctx, project_id)
+        found = await self.repo.list_units(
+            org, project_id, f, full=True, limit=EXPORT_MAX_ROWS + 1, offset=0
+        )
+        if len(found) > EXPORT_MAX_ROWS:
+            raise UnprocessableError(
+                f"That is more than {EXPORT_MAX_ROWS} flats. Narrow the filters."
+            )
+        await self._audit(ctx, client, "Exported inventory", f"{len(found)} flats")
+        await self.session.commit()
+        return [
+            [
+                r.number,
+                r.tower_name,
+                r.floor,
+                r.unit_type_name,
+                r.facing,
+                r.saleable_area,
+                r.status,
+                ", ".join(r.labels or []),
+                "yes" if r.is_mortgaged else "no",
+                "yes" if r.is_corner else "no",
+                "yes" if r.ready_to_move_in else "no",
+                r.corpus_fund,
+                r.maintenance_deposit,
+                r.north,
+                r.south,
+                r.east,
+                r.west,
+                r.associate_name,
+            ]
+            for r in found
+        ]
+
     async def delete_unit(
         self, ctx: AuthContext, project_id: uuid.UUID, unit_id: uuid.UUID, client: ClientInfo
     ) -> None:
@@ -607,6 +692,8 @@ class InventoryService:
         unit_id: uuid.UUID | None,
         limit: int,
         offset: int,
+        vehicle_type: str | None = None,
+        floors: Sequence[int] = (),
     ) -> tuple[list[ParkingSlotOut], int]:
         org = await self._project(ctx, project_id)
         rows, total = await self.repo.list_slots(
@@ -617,6 +704,8 @@ class InventoryService:
             unit_id=unit_id,
             limit=limit,
             offset=offset,
+            vehicle_type=vehicle_type,
+            floors=floors,
         )
         return [ParkingSlotOut.model_validate(dict(r._mapping)) for r in rows], total
 
