@@ -55,11 +55,29 @@ $30). For real customer data prefer RDS (about $15 to 20 more) over Postgres on 
    ```bash
    (crontab -l 2>/dev/null; echo '15 2 * * * bash /opt/construction/deploy/backup.sh >> /var/log/construction-backup.log 2>&1') | crontab -
    ```
-7. **Daily cleanup job** (expired tokens, intake payloads), the database role must see every organization,
-   so run it as the superuser:
-   ```bash
-   (crontab -l; echo '30 3 * * * cd /opt/construction/deploy && set -a && . ./.env.prod && set +a && docker compose run --rm -e DATABASE_URL="postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@db:5432/construction" api python -m app.cli purge-expired >> /var/log/construction-purge.log 2>&1') | crontab -
+7. **Scheduled jobs.** These commands work across every organization, so `deploy/run-job.sh` runs them as
+   the database superuser, and never lets one overlap itself (a minute job still busy skips the next minute).
+   Add them all at once with `crontab -e`:
+   ```cron
+   # Messages and calls queued by campaigns and automations (docs/OUTREACH.md)
+   * * * * *   /opt/construction/deploy/run-job.sh send-messages   >> /var/log/construction-jobs.log 2>&1
+   # Automations: "when this happens to a lead, do that" (docs/AUTOMATIONS.md)
+   * * * * *   /opt/construction/deploy/run-job.sh run-automations >> /var/log/construction-jobs.log 2>&1
+   # Campaign calendar: start/complete/repeat campaigns, planned sends, content file scan (CAMPAIGNS.md)
+   * * * * *   /opt/construction/deploy/run-job.sh run-campaigns   >> /var/log/construction-jobs.log 2>&1
+   # Virus scan of uploaded owner documents (a file cannot be downloaded until it is clean)
+   * * * * *   /opt/construction/deploy/run-job.sh scan-documents  >> /var/log/construction-jobs.log 2>&1
+   # In-app reminders that have come due (docs/NOTIFICATIONS.md)
+   */5 * * * * /opt/construction/deploy/run-job.sh notify-due      >> /var/log/construction-jobs.log 2>&1
+   # Release unit holds that have expired
+   */5 * * * * /opt/construction/deploy/run-job.sh sweep-holds     >> /var/log/construction-jobs.log 2>&1
+   # Daily cleanup: spent tokens, old rate limit counters, old notifications, intake payloads
+   30 3 * * *  /opt/construction/deploy/run-job.sh purge-expired   >> /var/log/construction-jobs.log 2>&1
+   # Daily: files of owner documents deleted more than 30 days ago
+   45 3 * * *  /opt/construction/deploy/run-job.sh purge-documents >> /var/log/construction-jobs.log 2>&1
    ```
+   Without the first two, messages sent from a campaign page still go out (the first 50 are sent at once),
+   but larger sends, paced AI calls, retries and every automation wait until the jobs run.
 8. **First deploy.** Merge to `main` (or re-run the workflow). When it is green, check
    `https://api.yourdomain.com/health/ready`.
 9. **First organization.** Support creates it from the server (replaces the local seed commands, which refuse

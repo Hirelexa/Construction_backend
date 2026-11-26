@@ -237,6 +237,184 @@ CREATE TABLE lead_favourites (
   FOREIGN KEY (lead_id, organization_id) REFERENCES leads (id, organization_id) ON DELETE CASCADE
 );
 
+-- Migration 0025: what the buyer can spend, in rupees. Segments filter on it ("budget above 1 Cr").
+-- Not personal data, so anonymising a lead keeps it.
+ALTER TABLE leads ADD COLUMN budget numeric(14, 2)
+  CHECK (budget IS NULL OR (budget > 0 AND budget <= 10000000000));
+CREATE INDEX ix_leads_budget ON leads (project_id, budget) WHERE budget IS NOT NULL;
+
+-- Migration 0028: what the buyer is looking for. Lead filters and segments use all four.
+-- Anonymising erases the city (where the person lives) and keeps the other three, like the budget.
+ALTER TABLE leads
+  ADD COLUMN property_types varchar(20)[] NOT NULL DEFAULT '{}'
+    CHECK (property_types <@ ARRAY['1 BHK', '2 BHK', '3 BHK', '4 BHK', '5+ BHK', 'Villa', 'Plot',
+                                   'Commercial']::varchar(20)[]),
+  ADD COLUMN purchase_timeline varchar(12)
+    CHECK (purchase_timeline IN ('immediate', '30_days', '90_days', '6_months', 'later')),
+  ADD COLUMN city varchar(80),          -- where the buyer lives; trimmed, NULL when not known
+  ADD COLUMN nri boolean NOT NULL DEFAULT false;
+
+-- ---------------------------------------------------------------------------
+-- Lists and segments (migration 0024): ways of grouping the same leads, never copies
+-- ---------------------------------------------------------------------------
+
+-- A static audience. Membership changes only when someone adds, imports or removes leads.
+CREATE TABLE lead_lists (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
+  name             citext       NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+  category         varchar(20)  NOT NULL CHECK (category IN ('event', 'database', 'project',
+                     'partner', 'sales', 'vip', 'import', 'referral', 'other')),
+  description      varchar(500) NOT NULL DEFAULT '',
+  created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
+  version          integer      NOT NULL DEFAULT 1,
+  created_at       timestamptz  NOT NULL DEFAULT now(),
+  updated_at       timestamptz  NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name),                     -- one "November Expo" per project, any case
+  UNIQUE (id, project_id, organization_id),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
+);
+
+-- The primary key is the duplicate rule: a lead is in a list at most once. A merge moves the merged
+-- lead's rows to the survivor (ON CONFLICT DO NOTHING) and deletes the rest.
+CREATE TABLE lead_list_members (
+  organization_id  uuid        NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid        NOT NULL,
+  list_id          uuid        NOT NULL,
+  lead_id          uuid        NOT NULL,
+  added_by         uuid REFERENCES users (id) ON DELETE SET NULL,
+  added_at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (list_id, lead_id),
+  FOREIGN KEY (list_id, project_id, organization_id)
+    REFERENCES lead_lists (id, project_id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (lead_id, project_id, organization_id)
+    REFERENCES leads (id, project_id, organization_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_lead_list_members_lead_id ON lead_list_members (lead_id);
+
+-- A dynamic audience: rules (see SegmentRules in app/modules/leads/schemas.py), evaluated when read.
+-- The rules are conditions combined by "match" (all/any), up to 5 one-level "groups" and an optional
+-- "exclude" block (docs/LISTS_AND_SEGMENTS.md). Who matched is never stored here.
+CREATE TABLE lead_segments (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
+  name             citext       NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+  description      varchar(500) NOT NULL DEFAULT '',
+  rules            jsonb        NOT NULL
+                     CHECK (jsonb_typeof(rules) = 'object' AND octet_length(rules::text) <= 8192),
+  created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
+  version          integer      NOT NULL DEFAULT 1,
+  created_at       timestamptz  NOT NULL DEFAULT now(),
+  updated_at       timestamptz  NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name),
+  UNIQUE (id, project_id, organization_id),       -- added by migration 0026, for campaign audiences
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
+);
+
+-- ---------------------------------------------------------------------------
+-- Campaigns (migration 0026): planned and tracked; sending is outreach (docs/OUTREACH.md). See docs/CAMPAIGNS.md.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE lead_campaigns (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL,
+  name             citext       NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+  kind             varchar(12)  NOT NULL CHECK (kind IN ('engagement', 'acquisition')),
+  status           varchar(12)  NOT NULL DEFAULT 'draft'
+                     CHECK (status IN ('draft', 'scheduled', 'running', 'completed', 'cancelled')),
+  objective        varchar(300) NOT NULL DEFAULT '',
+  channels         varchar(20)[] NOT NULL,       -- 1 to 6 of whatsapp, email, sms, ai_calling, ...
+  owner_id         uuid REFERENCES users (id) ON DELETE SET NULL,
+  budget           numeric(14, 2),               -- planned, rupees
+  start_date       date,
+  end_date         date,                         -- not before start_date
+  message          text         NOT NULL DEFAULT '',
+  tracking_name    varchar(200),                 -- acquisition: the campaign name its leads arrive with
+  tracking_key     varchar(200) GENERATED ALWAYS AS
+                     (lower(regexp_replace(btrim(tracking_name), '\s+', ' ', 'g'))) STORED,
+  skip_converted   boolean      NOT NULL DEFAULT true,
+  skip_lost        boolean      NOT NULL DEFAULT true,
+  sent             integer,                      -- recorded by hand
+  delivered        integer,
+  responded        integer,
+  actual_spend     numeric(14, 2),
+  started_at       timestamptz,
+  completed_at     timestamptz,
+  created_by       uuid REFERENCES users (id) ON DELETE SET NULL,
+  version          integer      NOT NULL DEFAULT 1,
+  created_at       timestamptz  NOT NULL DEFAULT now(),
+  updated_at       timestamptz  NOT NULL DEFAULT now(),
+  UNIQUE (project_id, name),
+  UNIQUE (id, project_id, organization_id),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
+);
+
+-- An engagement campaign's lists and segments, included or left out. One row per source and campaign.
+CREATE TABLE lead_campaign_audiences (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid    NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid    NOT NULL,
+  campaign_id      uuid    NOT NULL,
+  list_id          uuid,
+  segment_id       uuid,
+  include          boolean NOT NULL,
+  CHECK (num_nonnulls(list_id, segment_id) = 1),
+  FOREIGN KEY (campaign_id, project_id, organization_id)
+    REFERENCES lead_campaigns (id, project_id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (list_id, project_id, organization_id)
+    REFERENCES lead_lists (id, project_id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (segment_id, project_id, organization_id)
+    REFERENCES lead_segments (id, project_id, organization_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX uq_lead_campaign_audiences_list
+  ON lead_campaign_audiences (campaign_id, list_id) WHERE list_id IS NOT NULL;
+CREATE UNIQUE INDEX uq_lead_campaign_audiences_segment
+  ON lead_campaign_audiences (campaign_id, segment_id) WHERE segment_id IS NOT NULL;
+
+-- The people a started engagement campaign reached, each once, with where the lead stood at the start.
+CREATE TABLE lead_campaign_members (
+  organization_id       uuid        NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id            uuid        NOT NULL,
+  campaign_id           uuid        NOT NULL,
+  lead_id               uuid        NOT NULL,
+  status_at_start       varchar(30) NOT NULL,
+  qualified_at_start    boolean     NOT NULL,
+  site_visits_at_start  integer     NOT NULL,
+  added_at              timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (campaign_id, lead_id),
+  FOREIGN KEY (campaign_id, project_id, organization_id)
+    REFERENCES lead_campaigns (id, project_id, organization_id) ON DELETE CASCADE,
+  FOREIGN KEY (lead_id, project_id, organization_id)
+    REFERENCES leads (id, project_id, organization_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_lead_campaign_members_lead_id ON lead_campaign_members (lead_id);
+
+-- ---------------------------------------------------------------------------
+-- Lead scoring (migration 0029). See docs/LEAD_SCORING.md.
+-- ---------------------------------------------------------------------------
+
+-- How a project scores its leads: points per factor and where the High and Medium bands start. At most
+-- one per project; without one the built-in defaults apply. The score itself is never stored: it is a
+-- CASE expression built from these weights and worked out whenever leads are read.
+CREATE TABLE lead_scoring_models (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id  uuid         NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  project_id       uuid         NOT NULL UNIQUE,
+  weights          jsonb        NOT NULL               -- {"rating_hot": 30, ...}, each -50 to 50
+                     CHECK (jsonb_typeof(weights) = 'object' AND octet_length(weights::text) <= 8192),
+  high_from        smallint     NOT NULL DEFAULT 70,
+  medium_from      smallint     NOT NULL DEFAULT 40,
+  updated_by       uuid REFERENCES users (id) ON DELETE SET NULL,
+  version          integer      NOT NULL DEFAULT 1,
+  created_at       timestamptz  NOT NULL DEFAULT now(),
+  updated_at       timestamptz  NOT NULL DEFAULT now(),
+  CHECK (medium_from > 0 AND medium_from < high_from AND high_from <= 100),
+  FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id) ON DELETE CASCADE
+);
+
 -- ---------------------------------------------------------------------------
 -- Duplicates, intake log, activity
 -- ---------------------------------------------------------------------------

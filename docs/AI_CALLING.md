@@ -43,8 +43,9 @@ that lead and preserves its original source.
   booking in the Construction OS site-visit calendar.
 - Call history is tenant-scoped. Transcript access requires the same lead visibility as the lead
   detail API. Anonymizing a lead scrubs its transcript, summary, qualification details, callback,
-  site-visit context, and provider interaction reference. Bulk AI calling and automated retries
-  are intentionally not available.
+  site-visit context, and provider interaction reference. Calls for many leads exist only through
+  campaigns and automations: they are queued and placed a few at a time within the calling hours by
+  ``send-messages`` (docs/OUTREACH.md §4), never all at once. Automated retries are not available.
 
 The API credential and hosted agent setup are deployment configuration, not source-controlled
 values. Never copy secrets from Build Connect into this repository.

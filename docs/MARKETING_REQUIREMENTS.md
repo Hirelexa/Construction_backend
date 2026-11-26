@@ -167,6 +167,10 @@ list. Marketing adds no separate endpoints for them.
 | `POST /assets` | Upload a project asset (raw PDF/PNG/JPEG body, max 5 MB). Needs `marketing.campaign`. |
 | `DELETE /assets/{id}` | Remove a project asset. Needs `marketing.campaign`. |
 
+Permission keys follow the frontend catalogue: `marketing.view` and `marketing.spend`. The frontend also lists
+`marketing.campaign` and `marketing.connect`. `marketing:campaign` is now the permission for the Campaign
+page (lists, segments, campaigns, templates, content, automations; docs/CAMPAIGNS.md). `marketing.connect` is
+not used (connecting a channel is managing its intake key in the leads feature).
 Permission keys follow the frontend catalogue: `marketing.view`, `marketing.spend`,
 `marketing.campaign` (asset management), and `marketing.connect` (intake-key management). Existing
 `sales.sources` permission also continues to allow intake-key management.

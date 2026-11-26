@@ -8,7 +8,8 @@ never goes into logs or audit text.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -16,12 +17,14 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Computed,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -48,6 +51,8 @@ LEAD_STATUSES = (
 )
 QUALIFICATIONS = ("Qualification Pending", "Qualified", "Unqualified")
 RATINGS = ("Cold", "Warm", "Hot", "Hold", "Booked")
+PROPERTY_TYPES = ("1 BHK", "2 BHK", "3 BHK", "4 BHK", "5+ BHK", "Villa", "Plot", "Commercial")
+PURCHASE_TIMELINES = ("immediate", "30_days", "90_days", "6_months", "later")
 ACTIVITY_TYPES = (
     "note",
     "call",
@@ -64,6 +69,34 @@ ACTIVITY_TYPES = (
     "restore",
 )
 IMPORT_STATUSES = ("validated", "completed", "failed")
+CAMPAIGN_KINDS = ("engagement", "acquisition")
+CAMPAIGN_STATUSES = ("draft", "scheduled", "running", "completed", "cancelled")
+CAMPAIGN_CHANNELS = (
+    "whatsapp",
+    "email",
+    "sms",
+    "ai_calling",
+    "phone_call",
+    "site_visit_event",
+    "google_ads",
+    "meta_ads",
+    "property_portals",
+    "website",
+    "exhibition",
+    "print",
+    "other",
+)
+LIST_CATEGORIES = (
+    "event",
+    "database",
+    "project",
+    "partner",
+    "sales",
+    "vip",
+    "import",
+    "referral",
+    "other",
+)
 INTAKE_OUTCOMES = ("created", "duplicate", "rejected")
 
 
@@ -285,6 +318,14 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("age BETWEEN 0 AND 130", name="age"),
         CheckConstraint("site_visit_count >= 0", name="site_visit_count"),
         CheckConstraint("re_engaged_count >= 0", name="re_engaged_count"),
+        CheckConstraint("budget IS NULL OR (budget > 0 AND budget <= 10000000000)", name="budget"),
+        CheckConstraint(
+            f"property_types <@ ARRAY[{_sql(PROPERTY_TYPES)}]::varchar(20)[]",
+            name="property_types",
+        ),
+        CheckConstraint(
+            f"purchase_timeline IN ({_sql(PURCHASE_TIMELINES)})", name="purchase_timeline"
+        ),
         UniqueConstraint(
             "organization_id", "lead_number", name="uq_leads_organization_id_lead_number"
         ),
@@ -343,6 +384,9 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text("next_follow_up_at IS NOT NULL AND archived_at IS NULL"),
         ),
         Index("ix_leads_import", "import_id", postgresql_where=text("import_id IS NOT NULL")),
+        Index(
+            "ix_leads_budget", "project_id", "budget", postgresql_where=text("budget IS NOT NULL")
+        ),
         Index(
             "ix_leads_project_campaign_key",
             "project_id",
@@ -404,6 +448,16 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     age: Mapped[int | None] = mapped_column(SmallInteger)
     annual_income: Mapped[str | None] = mapped_column(String(40))
+    # What the buyer can spend on a home, in rupees. Not personal data: kept when anonymised.
+    budget: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    # What the buyer is looking for (migration 0028). Not personal data either: kept when
+    # anonymised. The city they live in is, and is erased with the rest.
+    property_types: Mapped[list[str]] = mapped_column(
+        ARRAY(String(20)), server_default=text("'{}'"), default=list
+    )
+    purchase_timeline: Mapped[str | None] = mapped_column(String(12))
+    city: Mapped[str | None] = mapped_column(String(80))
+    nri: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     company: Mapped[str | None] = mapped_column(String(150))
     designation: Mapped[str | None] = mapped_column(String(150))
     activity_at: Mapped[datetime] = mapped_column(
@@ -551,6 +605,12 @@ class LeadActivity(UUIDPrimaryKeyMixin, Base):
             "ref_id",
             postgresql_where=text("ref_id IS NOT NULL"),
         ),
+        # Recent status changes, for automations on "the status changed to" (migration 0031).
+        Index(
+            "ix_lead_activities_status_changes",
+            "created_at",
+            postgresql_where=text("type = 'status_change'"),
+        ),
         ForeignKeyConstraint(
             ["lead_id", "organization_id"],
             ["leads.id", "leads.organization_id"],
@@ -577,3 +637,315 @@ class LeadActivity(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
     )
+
+
+class LeadList(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A static audience: leads picked by hand or imported. Membership changes only when someone
+    adds or removes a lead. Deleting a list never touches its leads."""
+
+    __tablename__ = "lead_lists"
+    __table_args__ = (
+        CheckConstraint(f"category IN ({_sql(LIST_CATEGORIES)})", name="category"),
+        CheckConstraint("char_length(name) BETWEEN 1 AND 80", name="name"),
+        UniqueConstraint("project_id", "name", name="uq_lead_lists_project_id_name"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_lead_lists_id_project"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_lists_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(CITEXT)
+    category: Mapped[str] = mapped_column(String(20))
+    description: Mapped[str] = mapped_column(String(500), server_default="", default="")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+
+
+class LeadListMember(Base):
+    """One lead in one list. The primary key makes a second copy of the same lead impossible."""
+
+    __tablename__ = "lead_list_members"
+    __table_args__ = (
+        Index("ix_lead_list_members_lead_id", "lead_id"),
+        ForeignKeyConstraint(
+            ["list_id", "project_id", "organization_id"],
+            ["lead_lists.id", "lead_lists.project_id", "lead_lists.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_list_members_list_id_lead_lists",
+        ),
+        ForeignKeyConstraint(
+            ["lead_id", "project_id", "organization_id"],
+            ["leads.id", "leads.project_id", "leads.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_list_members_lead_id_leads",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    list_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    lead_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    added_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    added_at: Mapped[datetime] = _created_at()
+
+
+class LeadSegment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A dynamic audience: saved rules over the leads, evaluated when read, so membership is
+    always current. Nothing about who matched is stored here."""
+
+    __tablename__ = "lead_segments"
+    __table_args__ = (
+        CheckConstraint("char_length(name) BETWEEN 1 AND 80", name="name"),
+        CheckConstraint(
+            "jsonb_typeof(rules) = 'object' AND octet_length(rules::text) <= 8192", name="rules"
+        ),
+        UniqueConstraint("project_id", "name", name="uq_lead_segments_project_id_name"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_lead_segments_id_project"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_segments_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(CITEXT)
+    description: Mapped[str] = mapped_column(String(500), server_default="", default="")
+    rules: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+
+
+class LeadCampaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A planned marketing activity, tracked here (sending is the outreach module's). An engagement
+    campaign reaches leads through lists and segments; an acquisition campaign brings in new leads
+    and is followed through the campaign name they arrive with (``tracking_key``)."""
+
+    __tablename__ = "lead_campaigns"
+    __table_args__ = (
+        CheckConstraint("char_length(name) BETWEEN 1 AND 120", name="name"),
+        CheckConstraint(f"kind IN ({_sql(CAMPAIGN_KINDS)})", name="kind"),
+        CheckConstraint(f"status IN ({_sql(CAMPAIGN_STATUSES)})", name="status"),
+        CheckConstraint(
+            "cardinality(channels) BETWEEN 1 AND 6 "
+            f"AND channels <@ ARRAY[{_sql(CAMPAIGN_CHANNELS)}]::varchar(20)[]",
+            name="channels",
+        ),
+        CheckConstraint("budget IS NULL OR (budget > 0 AND budget <= 10000000000)", name="budget"),
+        CheckConstraint(
+            "actual_spend IS NULL OR (actual_spend >= 0 AND actual_spend <= 10000000000)",
+            name="actual_spend",
+        ),
+        CheckConstraint(
+            "start_date IS NULL OR end_date IS NULL OR end_date >= start_date", name="dates"
+        ),
+        CheckConstraint("char_length(message) <= 4000", name="message"),
+        CheckConstraint(
+            "skip_contacted_days IS NULL OR skip_contacted_days BETWEEN 1 AND 30",
+            name="skip_contacted_days",
+        ),
+        CheckConstraint(
+            "(repeat_every_days IS NULL OR repeat_every_days BETWEEN 1 AND 90) "
+            "AND (repeat_until IS NULL OR repeat_every_days IS NOT NULL)",
+            name="repeat",
+        ),
+        Index(
+            "ix_lead_campaigns_series_id",
+            "series_id",
+            postgresql_where=text("series_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "(sent IS NULL OR sent >= 0) AND (delivered IS NULL OR delivered >= 0) "
+            "AND (responded IS NULL OR responded >= 0)",
+            name="recorded",
+        ),
+        UniqueConstraint("project_id", "name", name="uq_lead_campaigns_project_id_name"),
+        UniqueConstraint(
+            "id", "project_id", "organization_id", name="uq_lead_campaigns_id_project"
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_campaigns_project_id_projects",
+        ),
+        Index("ix_lead_campaigns_project_created", "project_id", text("created_at DESC")),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(CITEXT)
+    kind: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(12), server_default="draft", default="draft")
+    objective: Mapped[str] = mapped_column(String(300), server_default="", default="")
+    channels: Mapped[list[str]] = mapped_column(ARRAY(String(20)))
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    budget: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    message: Mapped[str] = mapped_column(Text, server_default="", default="")
+    tracking_name: Mapped[str | None] = mapped_column(String(200))
+    # Matches leads.campaign_key and spend_entries.campaign_key (same normalisation).
+    tracking_key: Mapped[str | None] = mapped_column(
+        String(200),
+        Computed(r"lower(regexp_replace(btrim(tracking_name), '\s+', ' ', 'g'))", persisted=True),
+    )
+    skip_converted: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    skip_lost: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    # Leave out leads with a live booking (or rated Booked), at the start and at every send (0032).
+    skip_booked: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    # Skip a lead another campaign or automation messaged within this many days (at send time).
+    skip_contacted_days: Mapped[int | None] = mapped_column(SmallInteger)
+    # Recurring: every this many days a new occurrence (its own campaign, own fixed members) is
+    # scheduled by ``run-campaigns``, until ``repeat_until``. ``series_id``: the first one.
+    repeat_every_days: Mapped[int | None] = mapped_column(SmallInteger)
+    repeat_until: Mapped[date | None] = mapped_column(Date)
+    series_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    sent: Mapped[int | None] = mapped_column(Integer)
+    delivered: Mapped[int | None] = mapped_column(Integer)
+    responded: Mapped[int | None] = mapped_column(Integer)
+    actual_spend: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+
+
+class LeadCampaignAudience(UUIDPrimaryKeyMixin, Base):
+    """One list or one segment of an engagement campaign's audience, included or left out."""
+
+    __tablename__ = "lead_campaign_audiences"
+    __table_args__ = (
+        CheckConstraint("num_nonnulls(list_id, segment_id) = 1", name="one_source"),
+        ForeignKeyConstraint(
+            ["campaign_id", "project_id", "organization_id"],
+            ["lead_campaigns.id", "lead_campaigns.project_id", "lead_campaigns.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_campaign_audiences_campaign_id_lead_campaigns",
+        ),
+        ForeignKeyConstraint(
+            ["list_id", "project_id", "organization_id"],
+            ["lead_lists.id", "lead_lists.project_id", "lead_lists.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_campaign_audiences_list_id_lead_lists",
+        ),
+        ForeignKeyConstraint(
+            ["segment_id", "project_id", "organization_id"],
+            ["lead_segments.id", "lead_segments.project_id", "lead_segments.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_campaign_audiences_segment_id_lead_segments",
+        ),
+        Index(
+            "uq_lead_campaign_audiences_list",
+            "campaign_id",
+            "list_id",
+            unique=True,
+            postgresql_where=text("list_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_lead_campaign_audiences_segment",
+            "campaign_id",
+            "segment_id",
+            unique=True,
+            postgresql_where=text("segment_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_lead_campaign_audiences_list_id",
+            "list_id",
+            postgresql_where=text("list_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_lead_campaign_audiences_segment_id",
+            "segment_id",
+            postgresql_where=text("segment_id IS NOT NULL"),
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    campaign_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    list_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    segment_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    include: Mapped[bool] = mapped_column(Boolean)
+
+
+class LeadCampaignMember(Base):
+    """A person an engagement campaign reached, fixed when it started, with where the lead stood
+    then. The primary key keeps each person once per campaign."""
+
+    __tablename__ = "lead_campaign_members"
+    __table_args__ = (
+        Index("ix_lead_campaign_members_lead_id", "lead_id"),
+        ForeignKeyConstraint(
+            ["campaign_id", "project_id", "organization_id"],
+            ["lead_campaigns.id", "lead_campaigns.project_id", "lead_campaigns.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_campaign_members_campaign_id_lead_campaigns",
+        ),
+        ForeignKeyConstraint(
+            ["lead_id", "project_id", "organization_id"],
+            ["leads.id", "leads.project_id", "leads.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_campaign_members_lead_id_leads",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    campaign_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    lead_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    status_at_start: Mapped[str] = mapped_column(String(30))
+    qualified_at_start: Mapped[bool] = mapped_column(Boolean)
+    site_visits_at_start: Mapped[int] = mapped_column(Integer)
+    added_at: Mapped[datetime] = _created_at()
+
+
+class LeadScoringModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """How a project scores its leads: points per factor and the two band thresholds. The score
+    itself is never stored; it is worked out from these weights whenever leads are read. A project
+    without a row uses the built-in defaults (``scoring.DEFAULT_WEIGHTS``)."""
+
+    __tablename__ = "lead_scoring_models"
+    __table_args__ = (
+        CheckConstraint(
+            "jsonb_typeof(weights) = 'object' AND octet_length(weights::text) <= 8192",
+            name="weights",
+        ),
+        CheckConstraint(
+            "medium_from > 0 AND medium_from < high_from AND high_from <= 100", name="bands"
+        ),
+        UniqueConstraint("project_id", name="uq_lead_scoring_models_project_id"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_scoring_models_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    weights: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    high_from: Mapped[int] = mapped_column(SmallInteger, server_default="70", default=70)
+    medium_from: Mapped[int] = mapped_column(SmallInteger, server_default="40", default=40)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)

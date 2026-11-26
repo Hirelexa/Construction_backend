@@ -13,6 +13,7 @@ from app.core.security.encryption import parse_key_entry
 Environment = Literal["local", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 CookieSameSite = Literal["lax", "strict", "none"]
+OutreachProvider = Literal["log"]
 
 # Only for local development and tests. Staging and production refuse to start with it.
 DEV_JWT_SECRET = "dev-only-jwt-secret-change-me-before-deploying"  # noqa: S105
@@ -132,6 +133,15 @@ class Settings(BaseSettings):
     sarvam_call_window_start_hour: int = Field(default=10, ge=0, le=23)
     sarvam_call_window_end_hour: int = Field(default=19, ge=1, le=24)
 
+    # --- Outreach (docs/OUTREACH.md). The WhatsApp and SMS providers. The only one built so far is
+    # "log": it writes each message to the server log and marks it delivered, and nothing leaves the
+    # server, so staging and production refuse it. Left unset, local and test use "log" and staging
+    # and production do not send on that channel. AI calls from campaigns are paced: at most this
+    # many are started per dispatcher run (python -m app.cli send-messages).
+    outreach_whatsapp_provider: OutreachProvider | None = None
+    outreach_sms_provider: OutreachProvider | None = None
+    outreach_max_calls_per_run: int = Field(default=5, ge=0, le=100)
+
     # --- Owners (docs/OWNERS_REQUIREMENTS.md). PAN numbers are encrypted by the application with
     # AES-256-GCM. "id:64-hex-chars" entries, the first one encrypts and the others only decrypt, so
     # keys can be rotated. The hash key (separate from the encryption keys) makes the duplicate
@@ -183,6 +193,11 @@ class Settings(BaseSettings):
     @classmethod
     def _split_lists(cls, value: object) -> object:
         return _split_csv(value)
+
+    @field_validator("outreach_whatsapp_provider", "outreach_sms_provider", mode="before")
+    @classmethod
+    def _blank_provider(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("jwt_previous_keys")
     @classmethod
@@ -269,6 +284,14 @@ class Settings(BaseSettings):
             )
         if self.argon2_time_cost < 2 or self.argon2_memory_kib < 19456:
             problems.append("ARGON2_TIME_COST >= 2 and ARGON2_MEMORY_KIB >= 19456 are required")
+        for name, provider in (
+            ("OUTREACH_WHATSAPP_PROVIDER", self.outreach_whatsapp_provider),
+            ("OUTREACH_SMS_PROVIDER", self.outreach_sms_provider),
+        ):
+            if provider == "log":
+                problems.append(
+                    f"{name}=log only writes messages to the log (for development); leave it unset"
+                )
         if problems:
             raise ValueError(
                 f"Unsafe configuration for '{self.environment}': " + "; ".join(problems)
@@ -284,6 +307,15 @@ class Settings(BaseSettings):
     @property
     def email_backend(self) -> Literal["console", "smtp"]:
         return "smtp" if self.smtp_host else "console"
+
+    def outreach_provider(self, channel: str) -> OutreachProvider | None:
+        """The WhatsApp or SMS provider in use; None when the channel is not set up."""
+        chosen = (
+            self.outreach_whatsapp_provider if channel == "whatsapp" else self.outreach_sms_provider
+        )
+        if chosen is None and not self.is_hardened:
+            return "log"
+        return chosen
 
     @property
     def is_production(self) -> bool:
