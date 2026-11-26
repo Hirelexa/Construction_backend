@@ -19,10 +19,17 @@ from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.owners.common import audit
 from app.modules.owners.errors import DocumentNotReadyError
 from app.modules.owners.links import DocumentLinks
-from app.modules.owners.models import CONTENT_TYPES, KYC_DOC_TYPES, MAX_FILE_BYTES, Document
+from app.modules.owners.models import (
+    CONTENT_TYPES,
+    KYC_DOC_TYPES,
+    LIBRARY_DOC_TYPES,
+    MAX_FILE_BYTES,
+    Document,
+)
 from app.modules.owners.projection import document_out
 from app.modules.owners.repository import OwnersRepository
 from app.modules.owners.schemas import DocumentLink, DocumentOut, KeysetPage
+from app.modules.projects.interface import project_exists
 
 _BOOKING_ONLY = ("agreement_signed", "sale_deed")
 
@@ -131,10 +138,20 @@ class DocumentService:
         customer_id: uuid.UUID | None,
         booking_id: uuid.UUID | None,
         contract_id: uuid.UUID | None = None,
+        project_id: uuid.UUID | None = None,
     ) -> Document:
         """Validate, write the file and add the row. The caller audits and commits."""
         org = ctx.organization.id
-        if customer_id is None and booking_id is None:
+        if project_id is not None:
+            if customer_id is not None or booking_id is not None:
+                raise UnprocessableError("A project file has no customer or booking.")
+            if doc_type not in (*LIBRARY_DOC_TYPES, "other"):
+                raise UnprocessableError("This type of document does not belong to a project.")
+            if not await project_exists(self.session, org, project_id):
+                raise NotFoundError("Project not found.")
+        elif doc_type in LIBRARY_DOC_TYPES:
+            raise UnprocessableError("This type of document belongs to a project.")
+        elif customer_id is None and booking_id is None:
             raise UnprocessableError("A document belongs to a customer or a booking.")
         if doc_type in KYC_DOC_TYPES and customer_id is None:
             raise UnprocessableError("KYC documents belong to a customer.")
@@ -154,6 +171,7 @@ class DocumentService:
             organization_id=org,
             customer_id=customer_id,
             booking_id=booking_id,
+            project_id=project_id,
             contract_id=contract_id,
             doc_type=doc_type,
             file_name=display_name(upload.filename),
@@ -211,6 +229,7 @@ class DocumentService:
             customer_id=old.customer_id,
             booking_id=old.booking_id,
             contract_id=old.contract_id,
+            project_id=old.project_id,
         )
         old.replaced_by = new.id  # the old row and its file stay until purged
         await self.session.flush()
@@ -244,3 +263,74 @@ class DocumentService:
             detail=doc.doc_type,
         )
         await self.session.commit()
+
+    # --- the files a project keeps for its sales team ---------------------------------------
+
+    async def list_project_documents(
+        self, ctx: AuthContext, project_id: uuid.UUID, *, cursor: str | None, limit: int
+    ) -> KeysetPage[DocumentOut]:
+        if not await project_exists(self.session, ctx.organization.id, project_id):
+            raise NotFoundError("Project not found.")
+        docs, next_cursor = await self.repo.page_documents(
+            ctx.organization.id,
+            customer_id=None,
+            booking_id=None,
+            project_id=project_id,
+            history=False,
+            cursor=cursor,
+            limit=limit,
+        )
+        return KeysetPage[DocumentOut](
+            items=[document_out(d) for d in docs], next_cursor=next_cursor
+        )
+
+    async def upload_project_document(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        upload: Upload,
+        *,
+        doc_type: str,
+    ) -> DocumentOut:
+        doc = await self.store(
+            ctx,
+            upload,
+            doc_type=doc_type,
+            customer_id=None,
+            booking_id=None,
+            project_id=project_id,
+        )
+        await audit(
+            self.session,
+            ctx,
+            client,
+            "Project document uploaded",
+            target_type="document",
+            target_id=doc.id,
+            detail=f"{doc.doc_type}, {doc.size_bytes} bytes",
+        )
+        await self.session.commit()
+        return document_out(doc)
+
+    async def _of_project(
+        self, ctx: AuthContext, project_id: uuid.UUID, document_id: uuid.UUID
+    ) -> Document:
+        """The document, only when it is one of this project's files (else the same 404)."""
+        doc = await self.repo.get_document(ctx.organization.id, document_id)
+        if doc is None or doc.deleted_at is not None or doc.project_id != project_id:
+            raise NotFoundError("Document not found.")
+        return doc
+
+    async def download_project_document(
+        self, ctx: AuthContext, project_id: uuid.UUID, document_id: uuid.UUID
+    ) -> tuple[Document, AsyncIterator[bytes]]:
+        await self._of_project(ctx, project_id, document_id)
+        doc = await self._servable(ctx.organization.id, document_id)
+        return doc, self.storage.stream(doc.storage_key)
+
+    async def delete_project_document(
+        self, ctx: AuthContext, client: ClientInfo, project_id: uuid.UUID, document_id: uuid.UUID
+    ) -> None:
+        await self._of_project(ctx, project_id, document_id)
+        await self.delete(ctx, client, document_id)

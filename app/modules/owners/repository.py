@@ -988,6 +988,7 @@ class OwnersRepository:
         history: bool,
         cursor: str | None,
         limit: int,
+        project_id: uuid.UUID | None = None,
     ) -> tuple[list[Document], str | None]:
         stmt = select(Document).where(
             Document.organization_id == org, Document.deleted_at.is_(None)
@@ -996,6 +997,8 @@ class OwnersRepository:
             stmt = stmt.where(Document.customer_id == customer_id)
         if booking_id is not None:
             stmt = stmt.where(Document.booking_id == booking_id)
+        if project_id is not None:
+            stmt = stmt.where(Document.project_id == project_id)
         if not history:
             stmt = stmt.where(Document.replaced_by.is_(None))
         if cursor:

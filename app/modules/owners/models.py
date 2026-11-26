@@ -44,13 +44,34 @@ KYC_DOC_TYPES = (
     "kyc_passport",
     "kyc_other",
 )
-DOC_TYPES = (*KYC_DOC_TYPES, "agreement_signed", "sale_deed", "payment_proof", "other")
+# Files a project keeps for its sales team (brochures, plans, agreements): they belong to the
+# project, not to a customer or a booking. "other" is shared with the customer and booking files.
+LIBRARY_DOC_TYPES = (
+    "brochure",
+    "cost_sheet",
+    "application_form",
+    "project_plan",
+    "floor_plan",
+    "unit_plan",
+    "municipal_agreement",
+    "construction_agreement",
+    "rera_document",
+)
+DOC_TYPES = (
+    *KYC_DOC_TYPES,
+    "agreement_signed",
+    "sale_deed",
+    "payment_proof",
+    *LIBRARY_DOC_TYPES,
+    "other",
+)
 CONTENT_TYPES = ("application/pdf", "image/png", "image/jpeg")
 SCAN_STATUSES = ("pending", "clean", "infected")
 MAX_FILE_BYTES = 10 * 1024 * 1024  # the documents.size_bytes check; same as app.core.files
 
 _DOC_TYPE_SQL = ", ".join(f"'{t}'" for t in DOC_TYPES)
 _CONTENT_SQL = ", ".join(f"'{t}'" for t in CONTENT_TYPES)
+_LIBRARY_SQL = ", ".join(f"'{t}'" for t in LIBRARY_DOC_TYPES)
 
 
 def _org() -> Mapped[uuid.UUID]:
@@ -360,7 +381,18 @@ class Document(UUIDPrimaryKeyMixin, Base):
         CheckConstraint(f"content_type IN ({_CONTENT_SQL})", name="content_type"),
         CheckConstraint("size_bytes > 0 AND size_bytes <= 10485760", name="size_bytes"),
         CheckConstraint("scan_status IN ('pending', 'clean', 'infected')", name="scan_status"),
-        CheckConstraint("customer_id IS NOT NULL OR booking_id IS NOT NULL", name="has_owner"),
+        CheckConstraint(
+            "customer_id IS NOT NULL OR booking_id IS NOT NULL OR project_id IS NOT NULL",
+            name="has_owner",
+        ),
+        CheckConstraint(
+            "project_id IS NULL OR (customer_id IS NULL AND booking_id IS NULL)",
+            name="project_alone",
+        ),
+        CheckConstraint(
+            f"doc_type NOT IN ({_LIBRARY_SQL}) OR project_id IS NOT NULL",
+            name="library_on_project",
+        ),
         CheckConstraint(
             "doc_type NOT LIKE 'kyc\\_%' OR customer_id IS NOT NULL", name="kyc_on_customer"
         ),
@@ -381,6 +413,12 @@ class Document(UUIDPrimaryKeyMixin, Base):
             ["bookings.id", "bookings.organization_id"],
             ondelete="RESTRICT",
             name="fk_documents_booking_id_bookings",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_documents_project_id_projects",
         ),
         ForeignKeyConstraint(
             ["contract_id", "organization_id"],
@@ -406,12 +444,19 @@ class Document(UUIDPrimaryKeyMixin, Base):
             text("created_at DESC"),
             postgresql_where=text("booking_id IS NOT NULL AND deleted_at IS NULL"),
         ),
+        Index(
+            "ix_documents_project",
+            "project_id",
+            text("created_at DESC"),
+            postgresql_where=text("project_id IS NOT NULL AND deleted_at IS NULL"),
+        ),
         Index("ix_documents_purge", "deleted_at", postgresql_where=text("deleted_at IS NOT NULL")),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
     customer_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     booking_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     contract_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     doc_type: Mapped[str] = mapped_column(String(30))
     file_name: Mapped[str] = mapped_column(String(255))

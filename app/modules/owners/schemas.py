@@ -27,6 +27,15 @@ DocType = Literal[
     "agreement_signed",
     "sale_deed",
     "payment_proof",
+    "brochure",
+    "cost_sheet",
+    "application_form",
+    "project_plan",
+    "floor_plan",
+    "unit_plan",
+    "municipal_agreement",
+    "construction_agreement",
+    "rera_document",
     "other",
 ]
 ActionName = Literal[
@@ -178,6 +187,7 @@ class DocumentOut(_Out):
     id: uuid.UUID
     customer_id: uuid.UUID | None
     booking_id: uuid.UUID | None
+    project_id: uuid.UUID | None  # set on the files a project keeps for its sales team
     contract_id: uuid.UUID | None
     doc_type: DocType
     file_name: str

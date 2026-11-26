@@ -64,6 +64,7 @@ def document_out(doc: Document) -> DocumentOut:
         id=doc.id,
         customer_id=doc.customer_id,
         booking_id=doc.booking_id,
+        project_id=doc.project_id,
         contract_id=doc.contract_id,
         doc_type=doc.doc_type,
         file_name=doc.file_name,
