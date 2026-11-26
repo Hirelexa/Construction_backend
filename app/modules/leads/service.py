@@ -857,6 +857,7 @@ class LeadService:
         await self.repo.move_duplicates(org, drop.id, keep.id)
         await AudienceRepository(self.session).move_memberships(org, drop.id, keep.id)
         await CampaignRepository(self.session).move_memberships(org, drop.id, keep.id)
+        await CampaignRepository(self.session).merge_consents(org, drop.id, keep.id)
         await self.repo.add_activities(
             [
                 {

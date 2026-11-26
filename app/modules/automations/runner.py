@@ -35,13 +35,18 @@ from app.modules.automations.schemas import (
     SkipCount,
 )
 from app.modules.leads.interface import (
+    CallAnswers,
     active_user_names,
     add_leads_follow_up,
     add_leads_label,
     add_leads_to_list,
+    apply_call_answers,
     assign_leads,
     leads_matching,
     matching_lead_ids,
+    remove_leads_from_list,
+    remove_leads_label,
+    set_leads_qualification,
     set_leads_rating,
     set_leads_status,
 )
@@ -53,6 +58,18 @@ from app.modules.outreach.interface import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Trigger keys of the site visit triggers (``visit_scheduled:<visit id>`` ...): a message sent
+# for one of them can say when the visit is ({visit_date}, {visit_time}, {visit_host}).
+VISIT_KEYS = ("visit_scheduled:", "visit_upcoming:")
+
+
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:200] or None
+
 
 BATCH = 100  # leads per transaction
 PER_RUN = 500  # leads per automation per run; the next run carries on
@@ -212,7 +229,13 @@ class AutomationRunner:
         report.skipped += len(new) - len(acting)
         if not acting:
             return
-        outcomes = await self.act(automation, [r.lead_id for r in acting])
+        keys = dict(picked)
+        visits = {
+            r.lead_id: uuid.UUID(keys[r.lead_id].partition(":")[2])
+            for r in acting
+            if keys.get(r.lead_id, "").startswith(VISIT_KEYS)
+        }
+        outcomes = await self.act(automation, [r.lead_id for r in acting], visits)
         finished = []
         for run in acting:
             outcome = outcomes[run.lead_id]
@@ -224,7 +247,10 @@ class AutomationRunner:
     # --- actions -------------------------------------------------------------------------------
 
     async def act(
-        self, automation: Automation, lead_ids: list[uuid.UUID]
+        self,
+        automation: Automation,
+        lead_ids: list[uuid.UUID],
+        visits: Mapping[uuid.UUID, uuid.UUID] | None = None,
     ) -> dict[uuid.UUID, list[dict[str, Any]]]:
         """Every action for every lead, in order. Each action runs in its own savepoint: when it
         fails, what it did is undone, it is recorded as failed (with why) and the next one runs."""
@@ -233,7 +259,7 @@ class AutomationRunner:
             kind = str(action.get("type"))
             try:
                 async with self.session.begin_nested():
-                    results = await self._do(automation, action, lead_ids)
+                    results = await self._do(automation, action, lead_ids, visits or {})
             except ValueError as exc:  # a refusal in a sentence: the list is gone, ...
                 results = {lead: ("failed", str(exc)[:300]) for lead in lead_ids}
             except Exception:
@@ -245,7 +271,11 @@ class AutomationRunner:
         return outcomes
 
     async def _do(
-        self, automation: Automation, action: Mapping[str, Any], lead_ids: list[uuid.UUID]
+        self,
+        automation: Automation,
+        action: Mapping[str, Any],
+        lead_ids: list[uuid.UUID],
+        visits: Mapping[uuid.UUID, uuid.UUID],
     ) -> Results:
         session = self.session
         org, project = automation.organization_id, automation.project_id
@@ -263,6 +293,7 @@ class AutomationRunner:
                 channel=channel,
                 template_id=uuid.UUID(str(template)) if template else None,
                 lead_ids=lead_ids,
+                site_visits=visits or None,
             )
             done = "Call queued." if channel == "call" else "Message queued."
             return _results(
@@ -321,6 +352,63 @@ class AutomationRunner:
                 actor_label=label,
             )
             return _results(changes, "Follow-up added.")
+        if kind == "remove_from_list":
+            changes = await remove_leads_from_list(
+                session,
+                org=org,
+                project=project,
+                list_id=uuid.UUID(str(action["list_id"])),
+                lead_ids=lead_ids,
+                actor_label=label,
+            )
+            return _results(changes, "Removed from the list.")
+        if kind == "set_qualification":
+            qualification = str(action["qualification"])
+            changes = await set_leads_qualification(
+                session,
+                org=org,
+                project=project,
+                lead_ids=lead_ids,
+                qualification=qualification,
+                actor_label=label,
+            )
+            return _results(changes, f"Marked {qualification}.")
+        if kind == "remove_label":
+            changes = await remove_leads_label(
+                session,
+                org=org,
+                project=project,
+                lead_ids=lead_ids,
+                label=str(action["label"]),
+                actor_label=label,
+            )
+            return _results(changes, "Label removed.")
+        if kind == "apply_call_answers":
+            found = await self.repo.latest_call_answers(org, lead_ids)
+            answers = {
+                lead: CallAnswers(
+                    budget=_text(said.get("budget")),
+                    bhk_preference=_text(said.get("bhk_preference")),
+                    purchase_timeline=_text(said.get("purchase_timeline")),
+                )
+                for lead, said in found.items()
+            }
+            changes = await apply_call_answers(
+                session,
+                org=org,
+                project=project,
+                answers=answers,
+                overwrite=bool(action.get("overwrite")),
+                actor_label=label,
+            )
+            return {
+                lead: ("skipped", "No AI call answers yet.")
+                if lead not in answers
+                else ("ok", "Profile filled from the AI call.")
+                if changes.get(lead) is None
+                else ("skipped", str(changes[lead]))
+                for lead in lead_ids
+            }
         if kind == "stop_messages":
             stopped = await cancel_queued_messages(
                 session, org=org, project=project, lead_ids=lead_ids

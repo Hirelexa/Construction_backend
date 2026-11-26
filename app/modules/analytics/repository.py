@@ -100,6 +100,9 @@ LEAD_CAMPAIGNS = table(
     column("status", String),
     column("tracking_key", String),
     column("actual_spend", Numeric),
+    column("sent", Numeric),
+    column("delivered", Numeric),
+    column("responded", Numeric),
     column("started_at", DateTime(timezone=True)),
     column("created_at", DateTime(timezone=True)),
 )
@@ -128,6 +131,13 @@ BOOKINGS = table(
     column("project_id", Uuid),
     column("lead_id", Uuid),
     column("status", String),
+    column("agreement_value", Numeric),
+)
+OUTREACH_MESSAGES = table(
+    "outreach_messages",
+    column("organization_id", Uuid),
+    column("campaign_id", Uuid),
+    column("status", String),
 )
 SPEND = table(
     "spend_entries",
@@ -150,6 +160,8 @@ RESPONSE_TYPES = ("call", "note", "email", "follow_up", "status_change")
 CREATION_NOTE = "Created (%"
 ONE_HOUR = timedelta(hours=1)
 FUNNEL = ("leads", "contacted", "qualified", "site_visits", "opportunities", "bookings")
+# Summed per group as well: the agreement value of the leads' live bookings.
+SUMMED = (*FUNNEL, "revenue")
 
 
 @dataclass(frozen=True)
@@ -215,7 +227,20 @@ def _flags(org: uuid.UUID, project: uuid.UUID, lead: FromClause) -> list[ColumnE
     is_visited = or_(lead.c.id.in_(visited), is_converted)
     is_qualified = or_(lead.c.qualification_status == QUALIFIED, is_visited)
     is_contacted = or_(lead.c.status != NOT_CONTACTED, is_qualified)
+    # The lead's revenue: the agreement value of its live bookings (GST and parking are not in
+    # the agreement value).
+    revenue = (
+        select(func.coalesce(func.sum(BOOKINGS.c.agreement_value), 0))
+        .where(
+            BOOKINGS.c.organization_id == org,
+            BOOKINGS.c.project_id == project,
+            BOOKINGS.c.lead_id == lead.c.id,
+            BOOKINGS.c.status != "cancelled",
+        )
+        .scalar_subquery()
+    )
     return [
+        revenue.label("revenue"),
         is_contacted.label("contacted"),
         is_qualified.label("qualified"),
         is_visited.label("visited"),
@@ -224,7 +249,25 @@ def _flags(org: uuid.UUID, project: uuid.UUID, lead: FromClause) -> list[ColumnE
     ]
 
 
+def _share(w: ColumnElement[Any], flag: ColumnElement[Any] | None, name: str) -> Any:
+    total = func.sum(w) if flag is None else func.sum(w).filter(flag)
+    return func.coalesce(total, 0).label(name)
+
+
 def _counts(facts: FromClause) -> list[ColumnElement[Any]]:
+    """Per group: how many leads reached each step, and their revenue. With a ``w`` column
+    (linear attribution) each lead counts as its share instead of 1."""
+    if "w" in facts.c:
+        w = facts.c.w
+        return [
+            _share(w, None, "leads"),
+            _share(w, facts.c.contacted, "contacted"),
+            _share(w, facts.c.qualified, "qualified"),
+            _share(w, facts.c.visited, "site_visits"),
+            _share(w, facts.c.converted, "opportunities"),
+            _share(w, facts.c.booked, "bookings"),
+            func.coalesce(func.sum(facts.c.revenue * w), 0).label("revenue"),
+        ]
     return [
         func.count().label("leads"),
         func.count().filter(facts.c.contacted).label("contacted"),
@@ -232,6 +275,7 @@ def _counts(facts: FromClause) -> list[ColumnElement[Any]]:
         func.count().filter(facts.c.visited).label("site_visits"),
         func.count().filter(facts.c.converted).label("opportunities"),
         func.count().filter(facts.c.booked).label("bookings"),
+        func.coalesce(func.sum(facts.c.revenue), 0).label("revenue"),
     ]
 
 
@@ -291,6 +335,21 @@ class AnalyticsRepository:
         ]
         return (await self.session.execute(select(*columns))).one()
 
+    async def visits(self, org: uuid.UUID, project: uuid.UUID, period: Period) -> Row[Any]:
+        """The site visits of the period's leads: planned (any but cancelled) and no-shows."""
+        lead_ids = select(LEADS.c.id).where(*_leads_in(org, project, period))
+        visit = SITE_VISITS.c
+        columns: list[ColumnElement[Any]] = [
+            func.count().filter(visit.status != "cancelled").label("planned"),
+            func.count().filter(visit.status == "no_show").label("no_shows"),
+        ]
+        statement = select(*columns).where(
+            visit.organization_id == org,
+            visit.project_id == project,
+            visit.lead_id.in_(lead_ids),
+        )
+        return (await self.session.execute(statement)).one()
+
     async def spend(self, org: uuid.UUID, project: uuid.UUID, period: Period) -> Decimal:
         total = await self.session.scalar(
             select(func.coalesce(func.sum(SPEND.c.amount), 0)).where(
@@ -318,6 +377,31 @@ class AnalyticsRepository:
         source: ColumnElement[Any] = LEADS.c.source_id
         campaign: ColumnElement[Any] = LEADS.c.campaign
         origin: FromClause = LEADS
+        weight: ColumnElement[Any] | None = None
+        if attribution == "linear":
+            # Every real arrival of the person is a touch: the lead's own source and each
+            # duplicate that is not just "possible". Each touch gets 1/n of the lead.
+            dup = LEAD_DUPLICATES
+            touches = union_all(
+                select(
+                    LEADS.c.id.label("lead_id"),
+                    LEADS.c.source_id.label("source_id"),
+                    LEADS.c.campaign.label("campaign"),
+                ).where(*_leads_in(org, project, period)),
+                select(dup.c.lead_id, dup.c.source_id, dup.c.campaign)
+                .select_from(dup.join(LEADS, LEADS.c.id == dup.c.lead_id))
+                .where(
+                    dup.c.organization_id == org,
+                    dup.c.possible.is_(False),
+                    *_leads_in(org, project, period),
+                ),
+            ).subquery("touches")
+            origin = LEADS.join(touches, touches.c.lead_id == LEADS.c.id)
+            source = touches.c.source_id
+            campaign = touches.c.campaign
+            weight = literal(1, Numeric) / cast(
+                func.count().over(partition_by=touches.c.lead_id), Numeric
+            )
         if attribution == "last":
             # The latest real arrival of the same person, if any (a possible duplicate is a
             # different person until someone merges it).
@@ -351,8 +435,9 @@ class AnalyticsRepository:
             spend_key = func.coalesce(_normalised(SPEND.c.campaign), "")
             spend_label = SPEND.c.campaign
 
+        extra = [] if weight is None else [weight.label("w")]
         facts = (
-            select(*_flags(org, project, LEADS), key.label("k"), label.label("label"))
+            select(*_flags(org, project, LEADS), key.label("k"), label.label("label"), *extra)
             .select_from(origin)
             .where(*_leads_in(org, project, period))
             .subquery("facts")
@@ -380,7 +465,7 @@ class AnalyticsRepository:
             select(
                 func.coalesce(lead_agg.c.k, spend_agg.c.k).label("k"),
                 func.coalesce(lead_agg.c.label, spend_agg.c.label).label("label"),
-                *[func.coalesce(lead_agg.c[name], 0).label(name) for name in FUNNEL],
+                *[func.coalesce(lead_agg.c[name], 0).label(name) for name in SUMMED],
                 func.coalesce(spend_agg.c.spend, 0).label("spend"),
             )
             .select_from(lead_agg.join(spend_agg, lead_agg.c.k == spend_agg.c.k, full=True))
@@ -403,14 +488,14 @@ class AnalyticsRepository:
         banded = select(
             case((kept, ranked.c.k), else_="").label("k"),
             case((kept, ranked.c.label), else_=None).label("label"),
-            *[ranked.c[name] for name in FUNNEL],
+            *[ranked.c[name] for name in SUMMED],
             ranked.c.spend,
             case((kept, 0), else_=1).label("folded"),
         ).subquery("banded")
         columns = [
             banded.c.k,
             func.max(banded.c.label).label("label"),
-            *[func.sum(banded.c[name]).label(name) for name in FUNNEL],
+            *[func.sum(banded.c[name]).label(name) for name in SUMMED],
             func.sum(banded.c.spend).label("spend"),
             func.sum(banded.c.folded).label("folded"),
         ]
@@ -474,6 +559,9 @@ class AnalyticsRepository:
                 c.c.status,
                 c.c.tracking_key,
                 c.c.actual_spend,
+                c.c.sent,
+                c.c.delivered,
+                c.c.responded,
                 c.c.started_at,
                 c.c.created_at,
             )
@@ -544,6 +632,22 @@ class AnalyticsRepository:
             .group_by(page.c.id)
             .subquery("spent")
         )
+        msg = OUTREACH_MESSAGES.c
+        app_sent = (
+            select(
+                page.c.id.label("campaign_id"),
+                func.count().filter(msg.status.in_(("sent", "delivered"))).label("app_sent"),
+                func.count().filter(msg.status == "delivered").label("app_delivered"),
+            )
+            .select_from(
+                page.join(
+                    OUTREACH_MESSAGES,
+                    and_(msg.campaign_id == page.c.id, msg.organization_id == org),
+                )
+            )
+            .group_by(page.c.id)
+            .subquery("app_sent")
+        )
         statement: Select[Any] = (
             select(
                 page.c.id,
@@ -552,14 +656,19 @@ class AnalyticsRepository:
                 page.c.status,
                 page.c.tracking_key,
                 page.c.actual_spend,
+                page.c.sent,
+                page.c.delivered,
+                page.c.responded,
                 page.c.started_at,
-                *[func.coalesce(outcomes.c[name], 0).label(name) for name in FUNNEL],
+                *[func.coalesce(outcomes.c[name], 0).label(name) for name in SUMMED],
                 spent.c.tracked,
+                func.coalesce(app_sent.c.app_sent, 0).label("app_sent"),
+                func.coalesce(app_sent.c.app_delivered, 0).label("app_delivered"),
             )
             .select_from(
-                page.outerjoin(outcomes, outcomes.c.campaign_id == page.c.id).outerjoin(
-                    spent, spent.c.campaign_id == page.c.id
-                )
+                page.outerjoin(outcomes, outcomes.c.campaign_id == page.c.id)
+                .outerjoin(spent, spent.c.campaign_id == page.c.id)
+                .outerjoin(app_sent, app_sent.c.campaign_id == page.c.id)
             )
             .order_by(page.c.created_at.desc(), page.c.id.desc())
         )

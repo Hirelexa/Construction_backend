@@ -31,6 +31,7 @@ TriggerType = Literal[
     "site_visit_completed",
     "site_visit_missed",
     "booking_confirmed",
+    "ai_call_completed",
 ]
 # Triggers on where a lead stands (rather than on something that happened): when one is switched
 # on, the leads that already match are recorded as ``baseline`` unless ``include_existing``.
@@ -94,6 +95,25 @@ class VisitUpcoming(Strict):
     hours_before: int = Field(ge=1, le=168)
 
 
+CallOutcome = Literal["connected", "no_answer", "busy", "failed"]
+CallDisposition = Literal[
+    "hot_lead",
+    "warm_lead",
+    "cold_lead",
+    "not_interested",
+    "callback_requested",
+    "wrong_person",
+    "dnc",
+]
+
+
+class CallCompleted(Strict):
+    """An AI call's result came back. Empty lists: any outcome or disposition."""
+
+    outcomes: list[CallOutcome] = Field(default=[], max_length=4)
+    dispositions: list[CallDisposition] = Field(default=[], max_length=7)
+
+
 TRIGGER_SETTINGS: dict[str, type[Strict]] = {
     "lead_created": NoSettings,
     "no_response": NoResponse,
@@ -106,6 +126,7 @@ TRIGGER_SETTINGS: dict[str, type[Strict]] = {
     "site_visit_completed": NoSettings,
     "site_visit_missed": NoSettings,
     "booking_confirmed": NoSettings,
+    "ai_call_completed": CallCompleted,
 }
 
 
@@ -189,6 +210,29 @@ class CreateFollowUp(Strict):
     due_in_hours: int = Field(ge=0, le=720)
 
 
+class RemoveFromList(Strict):
+    type: Literal["remove_from_list"]
+    list_id: uuid.UUID
+
+
+class SetQualification(Strict):
+    type: Literal["set_qualification"]
+    qualification: Literal["Qualification Pending", "Qualified", "Unqualified"]
+
+
+class RemoveLabel(Strict):
+    type: Literal["remove_label"]
+    label: Annotated[str, StringConstraints(min_length=1, max_length=40)]
+
+
+class ApplyCallAnswers(Strict):
+    """Fill budget, BHK and timeline from the lead's latest AI call that has answers. Off by
+    default, ``overwrite`` keeps what the sales team already entered."""
+
+    type: Literal["apply_call_answers"]
+    overwrite: bool = False
+
+
 class StopMessages(Strict):
     """Stop the lead's queued messages (not yet sent), e.g. after a booking."""
 
@@ -204,7 +248,11 @@ Action = Annotated[
     | SetRating
     | AddLabel
     | CreateFollowUp
-    | StopMessages,
+    | StopMessages
+    | RemoveFromList
+    | SetQualification
+    | RemoveLabel
+    | ApplyCallAnswers,
     Field(discriminator="type"),
 ]
 Actions = Annotated[list[Action], Field(min_length=1, max_length=5)]
@@ -214,10 +262,10 @@ def _action_key(action: Any) -> tuple[Any, ...]:
     """Two actions with the same key would do the same thing twice (or contradict each other)."""
     if isinstance(action, SendMessage):
         return (action.type, action.channel)
-    if isinstance(action, AddToList):
-        return (action.type, action.list_id)
-    if isinstance(action, AddLabel):
-        return (action.type, action.label.casefold())
+    if isinstance(action, AddToList | RemoveFromList):
+        return ("list", action.list_id)
+    if isinstance(action, AddLabel | RemoveLabel):
+        return ("label", action.label.casefold())
     if isinstance(action, CreateFollowUp):
         return (action.type, action.title.casefold())
     return (action.type,)

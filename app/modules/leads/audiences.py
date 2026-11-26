@@ -34,16 +34,21 @@ from app.modules.leads.repository import (
     score_sql,
 )
 from app.modules.leads.schemas import (
+    CampaignRef,
+    LabelCount,
+    LeadAudiences,
     ListCreate,
     ListOut,
     ListUpdate,
     MembersAdded,
     MembersChange,
     MembersRemoved,
+    NamedRef,
     SegmentBlock,
     SegmentConditions,
     SegmentCount,
     SegmentCreate,
+    SegmentOptions,
     SegmentOut,
     SegmentRules,
     SegmentUpdate,
@@ -51,6 +56,8 @@ from app.modules.leads.schemas import (
 from app.modules.leads.scoring import project_scoring
 
 STALE = "Someone else changed this {0} meanwhile. Reload it and try again."
+LABEL_OPTIONS = 200  # labels offered in the segment builder
+SEGMENTS_CHECKED = 100  # segments evaluated for one lead
 
 
 def _together(rules: SegmentConditions, now: datetime, score: Any) -> LeadFilters:
@@ -71,7 +78,22 @@ def _together(rules: SegmentConditions, now: datetime, score: Any) -> LeadFilter
         inactive_since=(
             now - timedelta(days=rules.inactive_for_days) if rules.inactive_for_days else None
         ),
-        site_visit=None if rules.site_visit is None else rules.site_visit == "done",
+        site_visit=rules.site_visit == "done" if rules.site_visit in ("done", "none") else None,
+        site_visit_state=rules.site_visit
+        if rules.site_visit in ("scheduled", "missed", "cancelled")
+        else None,
+        budget_known=None if rules.budget_known is None else rules.budget_known == "yes",
+        property_type_known=None
+        if rules.property_type_known is None
+        else rules.property_type_known == "yes",
+        opportunity_stages=tuple(rules.opportunity_stage or ()),
+        booking=None if rules.booking is None else rules.booking == "yes",
+        email_replied=None if rules.email_replied is None else rules.email_replied == "yes",
+        ai_call_outcomes=tuple(rules.ai_call_outcome or ()),
+        ai_call_dispositions=tuple(rules.ai_call_disposition or ()),
+        in_campaigns=tuple(rules.in_campaigns or ()),
+        message_channel=rules.message_channel,
+        message_statuses=tuple(rules.message_status or ()),
         follow_up_due=bool(rules.follow_up_due),
         list_id=rules.list_id,
         budget_min=rules.budget_min,
@@ -86,7 +108,14 @@ def _together(rules: SegmentConditions, now: datetime, score: Any) -> LeadFilter
     )
 
 
-RANGES = (("budget_min", "budget_max"), ("score_min", "score_max"))
+# Pairs that make one condition for "any of": a range, an AI call's outcome and disposition, and
+# a message's channel and status.
+RANGES = (
+    ("budget_min", "budget_max"),
+    ("score_min", "score_max"),
+    ("ai_call_outcome", "ai_call_disposition"),
+    ("message_channel", "message_status"),
+)
 
 
 def _each(rules: SegmentConditions, now: datetime, score: Any) -> list[LeadFilters]:
@@ -385,6 +414,11 @@ class AudienceService:
         for list_id in rules.list_ids():
             if await self.repo.list_one(org, project_id, list_id) is None:
                 raise UnprocessableError("The list in these rules does not exist in this project.")
+        wanted = rules.campaign_ids()
+        if wanted:
+            found = await CampaignRepository(self.session).campaign_names(org, project_id, wanted)
+            if set(wanted) - set(found):
+                raise UnprocessableError("A campaign in these rules is not in this project.")
 
     async def segments(
         self, ctx: AuthContext, project_id: uuid.UUID, q: str | None, page: PageParams
@@ -410,11 +444,60 @@ class AudienceService:
         self, ctx: AuthContext, project_id: uuid.UUID, rules: SegmentRules
     ) -> SegmentCount:
         org = await self._project(ctx, project_id)
+        await self._check_rules(org, project_id, rules)
         segment = await segment_filters(self.session, org, project_id, rules)
-        count = await self.repo.count_leads(
-            org, project_id, LeadFilters(segment=segment), self.viewer(ctx)
+        viewer = self.viewer(ctx)
+        count = await self.repo.count_leads(org, project_id, LeadFilters(segment=segment), viewer)
+        total = await self.repo.count_leads(org, project_id, LeadFilters(), viewer)
+        return SegmentCount(count=count, of_total=total)
+
+    async def options(self, ctx: AuthContext, project_id: uuid.UUID) -> SegmentOptions:
+        org = await self._project(ctx, project_id)
+        labels = await self.repo.label_counts(org, project_id, LABEL_OPTIONS)
+        return SegmentOptions(
+            labels=[LabelCount(label=r.label, leads=int(r.leads)) for r in labels],
+            opportunity_stages=await self.repo.stage_names(org, project_id),
         )
-        return SegmentCount(count=count)
+
+    async def lead_audiences(
+        self, ctx: AuthContext, project_id: uuid.UUID, lead_id: uuid.UUID
+    ) -> LeadAudiences:
+        """The lists, the segments matched now and the campaigns of one lead the caller may
+        open."""
+        org = await self._project(ctx, project_id)
+        visible = await self.leads.select_ids(
+            org, project_id, LeadFilters(ids=(lead_id,), archived=None), self.viewer(ctx), 1
+        )
+        if not visible:
+            raise NotFoundError("Lead not found.")
+        campaigns = CampaignRepository(self.session)
+        rows, _ = await self.repo.segments(
+            org, project_id, q=None, limit=SEGMENTS_CHECKED, offset=0
+        )
+        scoring = None
+        checks: list[tuple[uuid.UUID, LeadFilters]] = []
+        names: dict[uuid.UUID, str] = {}
+        for r in rows:
+            segment = r[0]
+            rules = SegmentRules.model_validate(segment.rules)
+            if rules.uses_score() and scoring is None:
+                scoring = await project_scoring(self.session, org, project_id)
+            checks.append(
+                (segment.id, await segment_filters(self.session, org, project_id, rules, scoring))
+            )
+            names[segment.id] = segment.name
+        matched = await campaigns.segments_matching(org, project_id, lead_id, checks)
+        return LeadAudiences(
+            lists=[
+                NamedRef(id=r.id, name=r.name) for r in await campaigns.lists_of_lead(org, lead_id)
+            ],
+            segments=[NamedRef(id=i, name=names[i]) for i, _ in checks if i in matched],
+            campaigns=[
+                CampaignRef(id=r.id, name=r.name, status=r.status)
+                for r in await campaigns.campaigns_of_lead(org, lead_id)
+            ],
+            segments_checked=len(checks),
+        )
 
     async def create_segment(
         self, ctx: AuthContext, client: ClientInfo, project_id: uuid.UUID, data: SegmentCreate

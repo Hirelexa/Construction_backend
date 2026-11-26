@@ -32,7 +32,7 @@ from sqlalchemy import (
     true,
     update,
 )
-from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.dialects.postgresql import JSONB, distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -85,10 +85,14 @@ BOOKINGS = table(
 )
 VOICE_CALLS = table(
     "voice_calls",
+    column("id", Uuid),
     column("organization_id", Uuid),
     column("project_id", Uuid),
     column("lead_id", Uuid),
     column("outcome", String),
+    column("disposition", String),
+    column("qualification", JSONB),
+    column("webhook_processed_at", DateTime(timezone=True)),
 )
 USERS = table("users", column("id", Uuid), column("organization_id", Uuid), column("name", String))
 
@@ -370,6 +374,20 @@ class AutomationRepository:
                 visit.updated_at >= since,
                 visit.updated_at > recent,
             )
+        if kind == "ai_call_completed":
+            call = VOICE_CALLS.c
+            where = [
+                *_of_lead(VOICE_CALLS, spec),
+                call.webhook_processed_at >= since,
+                call.webhook_processed_at > recent,
+            ]
+            if config.get("outcomes"):
+                where.append(call.outcome.in_(list(config["outcomes"])))
+            if config.get("dispositions"):
+                where.append(call.disposition.in_(list(config["dispositions"])))
+            return select(
+                call.lead_id, _key("call", call.id), call.webhook_processed_at.label("at")
+            ).where(*where)
         if kind == "booking_confirmed":
             booking = BOOKINGS.c
             return select(
@@ -591,3 +609,23 @@ class AutomationRepository:
             .offset(offset)
         )
         return list((await self.session.execute(statement)).all()), int(total or 0)
+
+    async def latest_call_answers(
+        self, org: uuid.UUID, lead_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, dict[str, Any]]:
+        """Per lead, the answers (``qualification``) of its latest AI call that has any."""
+        if not lead_ids:
+            return {}
+        call = VOICE_CALLS.c
+        rows = await self.session.execute(
+            select(call.lead_id, call.qualification)
+            .where(
+                call.organization_id == org,
+                call.lead_id.in_(set(lead_ids)),
+                call.qualification.is_not(None),
+                call.qualification != cast(literal("{}"), JSONB),
+            )
+            .order_by(call.lead_id, call.webhook_processed_at.desc().nulls_last())
+            .ext(distinct_on(call.lead_id))
+        )
+        return {r.lead_id: dict(r.qualification or {}) for r in rows}

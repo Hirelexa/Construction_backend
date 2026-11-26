@@ -228,3 +228,59 @@ def email_footer(project_name: str, link: str) -> str:
         f"You are getting this email because you enquired about {project_name}.\n"
         f"To stop these emails, open: {link}"
     )
+
+
+# --- tracked links to the content library (0033) ------------------------------------------------
+
+_LINK_VERSION = b"\x02"
+
+
+def _link_key(secret: str) -> bytes:
+    return hashlib.sha256(b"outreach-link:" + secret.encode()).digest()
+
+
+@dataclass(frozen=True)
+class LinkTarget:
+    organization_id: uuid.UUID
+    message_id: uuid.UUID
+    asset_id: uuid.UUID
+
+
+def link_token(secret: str, target: LinkTarget) -> str:
+    """A link token naming the message and the asset (ids only). It does not expire: a brochure
+    link in an old message keeps working while the asset is not archived."""
+    payload = (
+        _LINK_VERSION
+        + target.organization_id.bytes
+        + target.message_id.bytes
+        + target.asset_id.bytes
+    )
+    tag = hmac.new(_link_key(secret), payload, hashlib.sha256).digest()[:_TAG_BYTES]
+    return base64.urlsafe_b64encode(payload + tag).decode().rstrip("=")
+
+
+def read_link_token(secrets: Iterable[str], token: str) -> LinkTarget | None:
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+    except (binascii.Error, ValueError):
+        return None
+    if len(raw) != _PAYLOAD_BYTES + _TAG_BYTES or raw[:1] != _LINK_VERSION:
+        return None
+    payload, tag = raw[:_PAYLOAD_BYTES], raw[_PAYLOAD_BYTES:]
+    for secret in secrets:
+        expected = hmac.new(_link_key(secret), payload, hashlib.sha256).digest()[:_TAG_BYTES]
+        if hmac.compare_digest(expected, tag):
+            return LinkTarget(
+                organization_id=uuid.UUID(bytes=payload[1:17]),
+                message_id=uuid.UUID(bytes=payload[17:33]),
+                asset_id=uuid.UUID(bytes=payload[33:49]),
+            )
+    return None
+
+
+def with_links(body: str, links: list[tuple[str, str]]) -> str:
+    """The message text followed by one line per content link ("Brochure: https://...")."""
+    if not links:
+        return body
+    lines = "\n".join(f"{name}: {url}" for name, url in links)
+    return (body.rstrip() + "\n\n" + lines)[:MAX_RENDERED]

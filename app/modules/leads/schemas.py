@@ -574,6 +574,21 @@ class MembersRemoved(BaseModel):
 
 Match = Literal["all", "any"]
 MAX_GROUPS = 5
+SiteVisitState = Literal["done", "none", "scheduled", "missed", "cancelled"]
+CallOutcome = Literal["connected", "no_answer", "busy", "failed"]
+CallDisposition = Literal[
+    "hot_lead",
+    "warm_lead",
+    "cold_lead",
+    "not_interested",
+    "callback_requested",
+    "wrong_person",
+    "dnc",
+]
+MessageChannel = Literal["whatsapp", "sms", "email", "call"]
+MessageStatus = Literal["queued", "sent", "delivered", "failed", "skipped"]
+StageName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+YesNo = Literal["yes", "no"]
 MAX_RULES_SIZE = 8000  # bytes of stored JSON; lead_segments allows 8192
 
 
@@ -586,7 +601,7 @@ class SegmentConditions(BaseModel):
     source_id: list[uuid.UUID] | None = Field(default=None, max_length=50)
     status: list[LeadStatus] | None = None
     qualification: list[Qualification] | None = None
-    rating: list[Rating] | None = None
+    rating: list[Rating | Literal["Unknown"]] | None = None  # Unknown: not rated
     owner_id: list[uuid.UUID] | None = Field(default=None, max_length=50)
     unassigned: bool | None = None
     labels: list[LabelText] | None = Field(default=None, max_length=20)
@@ -596,17 +611,35 @@ class SegmentConditions(BaseModel):
     ) = None
     created_within_days: int | None = Field(default=None, ge=1, le=3650)
     inactive_for_days: int | None = Field(default=None, ge=1, le=3650)
-    site_visit: Literal["done", "none"] | None = None
+    # done / none: completed visits or not; scheduled: a visit coming up; missed / cancelled:
+    # the lead's latest visit was a no-show / cancelled.
+    site_visit: SiteVisitState | None = None
     follow_up_due: bool | None = None
     list_id: uuid.UUID | None = None
     budget_min: Budget | None = None  # budget at least this
     budget_max: Budget | None = None  # budget at most this
     property_types: list[PropertyType] | None = None  # looking for any of these
-    purchase_timeline: list[PurchaseTimeline] | None = None
+    # unknown: no timeline recorded.
+    purchase_timeline: list[PurchaseTimeline | Literal["unknown"]] | None = None
     cities: list[CityName] | None = Field(default=None, max_length=MAX_CITIES)  # ignoring case
     nri: Literal["yes", "no"] | None = None  # absent: either
     score_min: Score | None = None  # the lead's score at least this
     score_max: Score | None = None  # the lead's score at most this
+    budget_known: YesNo | None = None  # no: no budget recorded
+    property_type_known: YesNo | None = None  # no: no property type recorded
+    # The sales pipeline: the opportunity is in one of these stages (by name, ignoring case);
+    # a live booking (yes) or none (no).
+    opportunity_stage: list[StageName] | None = Field(default=None, max_length=20)
+    booking: YesNo | None = None
+    # Engagement: the lead replied to an email; an AI call ended with one of these outcomes or
+    # dispositions; a member of one of these campaigns; a campaign or automation message on
+    # ``message_channel`` (any channel when absent) has one of ``message_status``.
+    email_replied: YesNo | None = None
+    ai_call_outcome: list[CallOutcome] | None = None
+    ai_call_disposition: list[CallDisposition] | None = None
+    in_campaigns: list[uuid.UUID] | None = Field(default=None, max_length=20)
+    message_channel: MessageChannel | None = None
+    message_status: list[MessageStatus] | None = None
 
     @model_validator(mode="after")
     def _normalise(self) -> Self:
@@ -623,6 +656,13 @@ class SegmentConditions(BaseModel):
             self.cities = list(spellings.values())
         if self.unassigned and self.owner_id:
             raise ValueError("Choose owners or unassigned leads, not both.")
+        if self.message_channel and not self.message_status:
+            raise ValueError("Choose what happened to the messages (message_status).")
+        if self.opportunity_stage:
+            stages: dict[str, str] = {}
+            for stage in self.opportunity_stage:
+                stages.setdefault(stage.casefold(), stage)
+            self.opportunity_stage = list(stages.values())
         if self.budget_min and self.budget_max and self.budget_min > self.budget_max:
             raise ValueError("The lowest budget is above the highest.")
         if (
@@ -680,6 +720,13 @@ class SegmentRules(SegmentConditions):
             blocks.append(self.exclude)
         return {b.list_id for b in blocks if b.list_id is not None}
 
+    def campaign_ids(self) -> set[uuid.UUID]:
+        """Every campaign the rules use ("member of campaign"), at any level."""
+        blocks: list[SegmentConditions] = [self, *(self.groups or ())]
+        if self.exclude is not None:
+            blocks.append(self.exclude)
+        return {c for b in blocks for c in (b.in_campaigns or ())}
+
     def uses_score(self) -> bool:
         """Whether a condition anywhere in the rules is on the lead's score."""
         blocks: list[SegmentConditions] = [self, *(self.groups or ())]
@@ -733,6 +780,41 @@ class SegmentPreview(BaseModel):
 
 class SegmentCount(BaseModel):
     count: int
+    # The current leads the viewer may see, so the screen can say "271 leads, 4.5% of leads".
+    of_total: int = 0
+
+
+class LabelCount(BaseModel):
+    label: str
+    leads: int
+
+
+class SegmentOptions(BaseModel):
+    """Values to choose from in the segment builder: the labels in use (most used first) and the
+    project's opportunity stages."""
+
+    labels: list[LabelCount]
+    opportunity_stages: list[str]
+
+
+class NamedRef(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class CampaignRef(NamedRef):
+    status: str
+
+
+class LeadAudiences(BaseModel):
+    """Where one lead belongs on the Campaign page: the lists it is in, the segments it matches
+    now (the project's first 100 segments by name are checked) and the campaigns it is a member
+    of."""
+
+    lists: list[NamedRef]
+    segments: list[NamedRef]
+    campaigns: list[CampaignRef]
+    segments_checked: int
 
 
 # --- campaigns (planned and tracked; outreach sends) ---------------------------------------------
@@ -776,6 +858,10 @@ class Audience(BaseModel):
     exclude_segments: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
     skip_converted: bool = True
     skip_lost: bool = True
+    # Leave out customers: a live booking, or rated Booked (at the start and at every send).
+    skip_booked: bool = True
+    # At every send: skip a lead another campaign or automation messaged within these days.
+    skip_contacted_within_days: int | None = Field(default=None, ge=1, le=30)
 
     @model_validator(mode="after")
     def _one_side(self) -> Self:
@@ -793,7 +879,9 @@ class Audience(BaseModel):
 
 
 class Recorded(BaseModel):
-    """Numbers the team records by hand, because the app does not send anything itself."""
+    """Numbers the team records by hand for a campaign run in outside tools (an agency, a
+    WhatsApp tool, an event). Messages the app sends itself are counted separately
+    (``outreach``: "Sent from the app")."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -815,12 +903,19 @@ class CampaignFields(BaseModel):
     message: Annotated[str, Field(max_length=4000)] = ""
     tracking_name: TrackingName | None = None
     audience: Audience = Audience()
+    # Recurring: a new occurrence (its own campaign) every this many days, until repeat_until.
+    repeat_every_days: int | None = Field(default=None, ge=1, le=90)
+    repeat_until: date | None = None
 
     @model_validator(mode="after")
     def _dates(self) -> Self:
         self.channels = list(dict.fromkeys(self.channels))
         if self.start_date and self.end_date and self.end_date < self.start_date:
             raise ValueError("The end date is before the start date.")
+        if self.repeat_until is not None and self.repeat_every_days is None:
+            raise ValueError("Choose how often it repeats.")
+        if self.repeat_every_days is not None and self.start_date is None:
+            raise ValueError("A recurring campaign needs a start date.")
         return self
 
 
@@ -849,6 +944,8 @@ class CampaignUpdate(BaseModel):
     tracking_name: TrackingName | None = None
     audience: Audience | None = None
     recorded: Recorded | None = None
+    repeat_every_days: int | None = Field(default=None, ge=1, le=90)
+    repeat_until: date | None = None
 
 
 class CampaignAction(BaseModel):
@@ -865,6 +962,8 @@ class AudienceOut(BaseModel):
     exclude_segments: list[uuid.UUID]
     skip_converted: bool
     skip_lost: bool
+    skip_booked: bool = True
+    skip_contacted_within_days: int | None = None
 
 
 class RecordedOut(BaseModel):
@@ -891,6 +990,9 @@ class CampaignOut(BaseModel):
     audience: AudienceOut
     recorded: RecordedOut
     audience_size: int
+    repeat_every_days: int | None = None
+    repeat_until: date | None = None
+    series_id: uuid.UUID | None = None
     started_at: datetime | None
     completed_at: datetime | None
     created_by_name: str | None

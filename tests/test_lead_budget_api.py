@@ -97,7 +97,7 @@ async def test_a_segment_of_hot_leads_above_one_crore(api: AsyncClient, site: Se
     count = await ok(
         await call(api, "POST", site.path("/lead-segments/preview"), ADMIN, json={"rules": rules})
     )
-    assert count == {"count": 1}
+    assert count["count"] == 1
     segment = await ok(
         await call(
             api, "POST", site.path("/lead-segments"), ADMIN,

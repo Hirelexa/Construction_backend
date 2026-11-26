@@ -1,6 +1,7 @@
 """Message templates: WhatsApp, SMS and email texts with placeholders, and their preview.
 
-A template is archived, never deleted. Placeholders are the fixed list in ``rendering.PLACEHOLDERS``;
+A template is archived, never deleted. Placeholders are the fixed list in
+``rendering.PLACEHOLDERS``;
 anything else in braces is refused when saved, so a lead is never sent a literal ``{price}``. The
 visit placeholders only work in a message about one site visit (an automation on a visit trigger).
 
@@ -21,7 +22,7 @@ from app.core.pagination import Page, PageParams
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.leads.interface import get_lead, lead_owner_name
 from app.modules.outreach.consents import CHANNEL_LABELS
-from app.modules.outreach.models import MessageTemplate
+from app.modules.outreach.models import MessageTemplate, OutreachSettings
 from app.modules.outreach.rendering import (
     Values,
     Visit,
@@ -31,12 +32,15 @@ from app.modules.outreach.rendering import (
     unknown_message,
     unknown_placeholders,
     uses_visit,
+    with_links,
 )
 from app.modules.outreach.repository import OutreachRepository
 from app.modules.outreach.schemas import (
     ApprovalIn,
     PreviewOut,
     PreviewRequest,
+    SettingsIn,
+    SettingsOut,
     TemplateCreate,
     TemplateOut,
     TemplateUpdate,
@@ -47,7 +51,7 @@ TAKEN = "A template with this name already exists."
 SAMPLE = {"first_name": "Asha", "last_name": "Rao"}
 SAMPLE_VISIT = Visit(date="Sat 5 Dec 2026", time="11:00 AM", host=None)
 LINK_SAMPLE = "(unsubscribe link)"
-TEXT_FIELDS = frozenset({"subject", "body", "provider_template_id"})
+TEXT_FIELDS = frozenset({"subject", "body", "provider_template_id", "asset_ids"})
 
 
 def approval_problem(template: MessageTemplate) -> str | None:
@@ -70,6 +74,21 @@ class TemplateService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self.repo = OutreachRepository(session)
+
+    async def _check_assets(
+        self, org: uuid.UUID, project_id: uuid.UUID, ids: list[uuid.UUID]
+    ) -> list[tuple[str, str]]:
+        """The content items must be this project's and not archived. Returns (name, sample
+        link) for the preview."""
+        found = []
+        for asset_id in dict.fromkeys(ids):
+            asset = await self.repo.asset(org, project_id, asset_id)
+            if asset is None:
+                raise UnprocessableError("Choose content from this project's library.")
+            if asset.archived:
+                raise UnprocessableError(f"{asset.name} is archived. Restore it or remove it.")
+            found.append((asset.name, "(tracked link)"))
+        return found
 
     async def _project(self, ctx: AuthContext, project_id: uuid.UUID) -> str:
         name = await self.repo.project_name(ctx.organization.id, project_id)
@@ -175,6 +194,7 @@ class TemplateService:
     ) -> TemplateOut:
         await self._project(ctx, project_id)
         check_placeholders(data.subject, data.body)
+        await self._check_assets(ctx.organization.id, project_id, data.asset_ids)
         row = MessageTemplate(
             organization_id=ctx.organization.id,
             project_id=project_id,
@@ -183,9 +203,12 @@ class TemplateService:
             subject=data.subject,
             body=data.body,
             provider_template_id=data.provider_template_id,
+            asset_ids=data.asset_ids,
             created_by=ctx.user.id,
         )
-        self._approve(row, ctx.user.id, await self._approval_required(ctx.organization.id, project_id))
+        self._approve(
+            row, ctx.user.id, await self._approval_required(ctx.organization.id, project_id)
+        )
         await self._save(row)
         await self._audit(ctx, client, "Created message template", row, "")
         await self.session.commit()
@@ -226,6 +249,11 @@ class TemplateService:
             row.body = data.body
         if "provider_template_id" in sent:
             row.provider_template_id = data.provider_template_id
+        if "asset_ids" in sent:
+            wanted = list(dict.fromkeys(data.asset_ids or ()))
+            if wanted != list(row.asset_ids or ()):
+                await self._check_assets(ctx.organization.id, project_id, wanted)
+            row.asset_ids = wanted
         archiving = data.archived is not None and data.archived != row.archived
         if data.archived is not None:
             row.archived = data.archived
@@ -268,7 +296,9 @@ class TemplateService:
         row.approved_by, row.approved_at = ctx.user.id, datetime.now(UTC)
         row.version += 1
         await self._save()
-        action = "Approved message template" if target == "approved" else "Rejected message template"
+        action = (
+            "Approved message template" if target == "approved" else "Rejected message template"
+        )
         await self._audit(ctx, client, action, row, "")
         await self.session.commit()
         await self.session.refresh(row)
@@ -287,11 +317,13 @@ class TemplateService:
         if data.template_id is not None:
             template = await self._template(ctx, project_id, data.template_id)
             channel, subject, body = template.channel, template.subject, template.body
+            asset_ids = list(template.asset_ids or ())
         else:
             if data.channel is None or data.body is None:  # the schema already refuses this
                 raise UnprocessableError("Send a template_id, or a channel and a body.")
             channel, subject, body = data.channel, data.subject, data.body
             check_placeholders(subject, body)
+            asset_ids = data.asset_ids
         if data.lead_id is not None:
             lead = await get_lead(
                 self.session,
@@ -323,7 +355,8 @@ class TemplateService:
                 owner_name=ctx.user.name,
                 **place,  # type: ignore[arg-type]
             )
-        text = render(body, values)
+        links = await self._check_assets(ctx.organization.id, project_id, asset_ids)
+        text = with_links(render(body, values), links)
         if channel == "email":  # what the lead sees: the unsubscribe footer is added to each email
             text += email_footer(project_name, LINK_SAMPLE)
         return PreviewOut(
@@ -332,3 +365,76 @@ class TemplateService:
             body=text,
             sample=data.lead_id is None,
         )
+
+
+COST_FIELDS = ("cost_whatsapp", "cost_sms", "cost_email", "cost_call")
+
+
+class SettingsService:
+    """A project's sending settings: template approval and the cost of a message per channel."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.repo = OutreachRepository(session)
+
+    async def _project(self, ctx: AuthContext, project_id: uuid.UUID) -> None:
+        if await self.repo.project_name(ctx.organization.id, project_id) is None:
+            raise NotFoundError("Project not found.")
+
+    async def _out(self, row: OutreachSettings | None) -> SettingsOut:
+        if row is None:
+            return SettingsOut(
+                approval_required=False,
+                cost_whatsapp=None,
+                cost_sms=None,
+                cost_email=None,
+                cost_call=None,
+                version=0,
+                updated_at=None,
+                updated_by_name=None,
+            )
+        names = await self.repo.user_names(row.organization_id, [row.updated_by])
+        return SettingsOut(
+            approval_required=row.approval_required,
+            cost_whatsapp=row.cost_whatsapp,
+            cost_sms=row.cost_sms,
+            cost_email=row.cost_email,
+            cost_call=row.cost_call,
+            version=row.version,
+            updated_at=row.updated_at,
+            updated_by_name=names.get(row.updated_by) if row.updated_by else None,
+        )
+
+    async def get(self, ctx: AuthContext, project_id: uuid.UUID) -> SettingsOut:
+        await self._project(ctx, project_id)
+        return await self._out(await self.repo.settings(ctx.organization.id, project_id))
+
+    async def put(
+        self, ctx: AuthContext, client: ClientInfo, project_id: uuid.UUID, data: SettingsIn
+    ) -> SettingsOut:
+        await self._project(ctx, project_id)
+        org = ctx.organization.id
+        row = await self.repo.settings(org, project_id, lock=True)
+        if (row.version if row else 0) != data.version:
+            raise ConflictError("Someone else changed these settings meanwhile. Reload them.")
+        if row is None:
+            row = OutreachSettings(organization_id=org, project_id=project_id, version=0)
+            self.session.add(row)
+        row.approval_required = data.approval_required
+        for name in COST_FIELDS:
+            setattr(row, name, getattr(data, name))
+        row.updated_by = ctx.user.id
+        row.updated_at = datetime.now(UTC)
+        row.version = (row.version or 0) + 1
+        await self.session.flush()
+        await record_audit(
+            self.session,
+            ctx,
+            client,
+            category="Marketing",
+            action="Changed sending settings",
+            detail=f"Approval {'required' if data.approval_required else 'not required'}",
+        )
+        await self.session.commit()
+        await self.session.refresh(row)
+        return await self._out(row)

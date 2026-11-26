@@ -19,15 +19,25 @@ from app.modules.auth.dependencies import (
     record_audit,
     record_system_audit,
 )
-from app.modules.leads.interface import LeadSummary, get_lead, log_activity
+from app.modules.leads.interface import (
+    LeadSummary,
+    get_lead,
+    list_members_query,
+    log_activities,
+    log_activity,
+)
 from app.modules.outreach.models import LeadConsent
 from app.modules.outreach.rendering import UnsubscribeTarget, read_unsubscribe_token
 from app.modules.outreach.repository import OutreachRepository
 from app.modules.outreach.schemas import (
     CHANNEL_ORDER,
+    BulkConsent,
+    BulkConsentOut,
     ConsentOut,
     ConsentsOut,
     ConsentUpdate,
+    LeadMessage,
+    LeadMessagesOut,
     UnsubscribeOut,
 )
 from app.modules.projects.interface import project_exists
@@ -98,6 +108,16 @@ class ConsentService:
         names = await self.repo.user_names(org, [r.changed_by for r in rows])
         return _out(lead_id, rows, names)
 
+    async def messages(
+        self, ctx: AuthContext, project_id: uuid.UUID, lead_id: uuid.UUID
+    ) -> LeadMessagesOut:
+        """What campaigns and automations sent the lead (the newest 100), with skip reasons."""
+        await self._lead(ctx, project_id, lead_id)
+        rows = await self.repo.lead_messages(ctx.organization.id, lead_id, LEAD_MESSAGES)
+        return LeadMessagesOut(
+            items=[LeadMessage.model_validate(r, from_attributes=True) for r in rows]
+        )
+
     async def get(self, ctx: AuthContext, project_id: uuid.UUID, lead_id: uuid.UUID) -> ConsentsOut:
         await self._lead(ctx, project_id, lead_id)
         return await self._read(ctx.organization.id, lead_id)
@@ -163,6 +183,71 @@ class ConsentService:
         )
         await self.session.commit()
         return await self._read(org, lead_id)
+
+
+LEAD_MESSAGES = 100  # the newest messages shown on a lead
+
+
+class BulkConsentService:
+    """One consent for many leads at once (a selection, or every member of a list): the Campaign
+    page's way to record what a form, an event or an import collected. One statement writes them
+    all; each changed lead gets an activity entry; the audit log gets the counts only."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.repo = OutreachRepository(session)
+
+    async def record(
+        self, ctx: AuthContext, client: ClientInfo, project_id: uuid.UUID, data: BulkConsent
+    ) -> BulkConsentOut:
+        org = ctx.organization.id
+        if not await project_exists(self.session, org, project_id):
+            raise NotFoundError("Project not found.")
+        if data.list_id is not None:
+            ids = await list_members_query(self.session, org, project_id, data.list_id)
+            if ids is None:
+                raise NotFoundError("List not found.")
+            asked = await self.repo.count_ids(ids)
+            target: list[uuid.UUID] | object = ids
+        else:
+            wanted = list(dict.fromkeys(data.lead_ids or ()))
+            asked = len(wanted)
+            target = wanted
+        eligible = await self.repo.usable_count(org, project_id, target)  # type: ignore[arg-type]
+        changed = await self.repo.save_consents(
+            org=org,
+            project=project_id,
+            lead_ids=target,  # type: ignore[arg-type]
+            channel=data.channel,
+            status=data.status,
+            source=data.source,
+            note=data.note,
+            changed_by=ctx.user.id,
+            keep_opt_outs=not data.replace_opt_outs,
+        )
+        label = CHANNEL_LABELS[data.channel]
+        detail = f"{label}: {STATUS_LABELS[data.status]} ({SOURCE_LABELS[data.source]})"
+        if changed:
+            note = f". Note: {data.note}" if data.note else ""
+            await log_activities(
+                self.session,
+                org=org,
+                details={lead: f"Consent: {detail}{note}" for lead in changed},
+                actor_id=ctx.user.id,
+                actor_label=ctx.user.name,
+            )
+            await record_audit(
+                self.session,
+                ctx,
+                client,
+                category="Leads",
+                action="Changed consent for many leads",
+                detail=f"{detail}: {len(changed)} lead(s)",
+            )
+        await self.session.commit()
+        return BulkConsentOut(
+            changed=len(changed), unchanged=eligible - len(changed), skipped=asked - eligible
+        )
 
 
 class UnsubscribeService:

@@ -13,14 +13,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from pydantic import ValidationError
-from sqlalchemy import Select, and_, exists, false, func, or_, select, update
+from sqlalchemy import Select, and_, delete, exists, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import UnprocessableError
 from app.modules.leads.assigned import notify_assigned
 from app.modules.leads.audiences import segment_filters
+from app.modules.leads.campaigns import Calendar, live_audience
+from app.modules.leads.campaigns import advance_campaigns as _advance
 from app.modules.leads.models import Lead, LeadActivity, LeadList, LeadListMember, LeadSegment
+from app.modules.leads.normalise import parse_budget, parse_property_types, parse_timeline
 from app.modules.leads.repository import (
     USERS,
     LeadFilters,
@@ -143,6 +146,71 @@ async def log_activity(
             lead.next_follow_up_at is None or follow_up_at < lead.next_follow_up_at
         ):
             lead.next_follow_up_at = follow_up_at
+
+
+async def log_activities(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    details: Mapping[uuid.UUID, str],
+    actor_id: uuid.UUID | None,
+    actor_label: str,
+    kind: str = "note",
+) -> None:
+    """One activity entry per lead (``details``: lead id to text) in one statement, and each
+    lead's last activity moved to now."""
+    if not details:
+        return
+    await session.execute(
+        LeadActivity.__table__.insert(),  # type: ignore[attr-defined]
+        [
+            {
+                "id": uuid.uuid4(),
+                "organization_id": org,
+                "lead_id": lead_id,
+                "type": kind,
+                "actor_id": actor_id,
+                "actor_label": actor_label,
+                "detail": detail[:1000],
+                "follow_up_at": None,
+            }
+            for lead_id, detail in details.items()
+        ],
+    )
+    await session.execute(
+        update(Lead)
+        .where(Lead.organization_id == org, Lead.id.in_(list(details)))
+        .values(activity_at=func.now())
+    )
+
+
+async def list_members_query(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, list_id: uuid.UUID
+) -> Select[Any] | None:
+    """The lead ids in a list of the project; None when the list is not in the project."""
+    found = await session.scalar(
+        select(LeadList.id).where(
+            LeadList.id == list_id, LeadList.organization_id == org, LeadList.project_id == project
+        )
+    )
+    if found is None:
+        return None
+    return select(LeadListMember.lead_id).where(LeadListMember.list_id == list_id)
+
+
+async def campaign_audience_query(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, campaign_id: uuid.UUID
+) -> Select[Any] | None:
+    """The lead ids an engagement campaign that has not started would fix as its members now;
+    None when it has started or has no list or segment yet."""
+    return cast("Select[Any] | None", await live_audience(session, org, project, campaign_id))
+
+
+async def advance_campaigns(session: AsyncSession) -> Calendar:
+    """The campaigns' calendar for the ``run-campaigns`` job (the one function here that
+    commits, batch by batch): start what is due, complete what ended, schedule the next
+    occurrence of recurring campaigns."""
+    return await _advance(session)
 
 
 async def record_ai_call_result(
@@ -889,3 +957,197 @@ async def add_leads_follow_up(
         result[lead_id] = None
     await _write(session, entries)
     return result
+
+
+async def remove_leads_label(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID],
+    label: str,
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Take a label off the leads (any case) and log it as a note."""
+    label = label.strip()
+    leads = await _lock_leads(session, org, project, lead_ids)
+    now = datetime.now(UTC)
+    result: dict[uuid.UUID, str | None] = {}
+    entries: list[dict[str, Any]] = []
+    for lead_id in lead_ids:
+        lead = leads.get(lead_id)
+        reason = _unavailable(lead)
+        if lead is None or reason is not None:
+            result[lead_id] = reason
+            continue
+        kept = [x for x in lead.labels if x.casefold() != label.casefold()]
+        if len(kept) == len(lead.labels):
+            result[lead_id] = "Does not have this label."
+            continue
+        lead.labels = kept
+        lead.version += 1
+        lead.activity_at = now
+        entries.append(_entry(org, lead.id, "note", f"Label removed: {label}", actor_label))
+        result[lead_id] = None
+    await _write(session, entries)
+    return result
+
+
+async def set_leads_qualification(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID],
+    qualification: str,
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Set the leads' qualification (Qualified, Unqualified, Qualification Pending) and log it."""
+    leads = await _lock_leads(session, org, project, lead_ids)
+    now = datetime.now(UTC)
+    result: dict[uuid.UUID, str | None] = {}
+    entries: list[dict[str, Any]] = []
+    for lead_id in lead_ids:
+        lead = leads.get(lead_id)
+        reason = _unavailable(lead)
+        if lead is None or reason is not None:
+            result[lead_id] = reason
+        elif lead.qualification_status == qualification:
+            result[lead_id] = f"Already {qualification}."
+        else:
+            detail = f"Qualification: {lead.qualification_status or 'none'} to {qualification}"
+            entries.append(_entry(org, lead.id, "note", detail, actor_label))
+            lead.qualification_status = qualification
+            lead.version += 1
+            lead.activity_at = now
+            result[lead_id] = None
+    await _write(session, entries)
+    return result
+
+
+async def remove_leads_from_list(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    list_id: uuid.UUID,
+    lead_ids: Sequence[uuid.UUID],
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Take the leads out of a list of the project. ``ValueError`` when the list is gone."""
+    name = await list_name(session, org, project, list_id)
+    if name is None:
+        raise ValueError("The list no longer exists.")
+    removed: set[uuid.UUID] = set()
+    if lead_ids:
+        removed = set(
+            await session.scalars(
+                delete(LeadListMember)
+                .where(
+                    LeadListMember.list_id == list_id,
+                    LeadListMember.lead_id.in_(set(lead_ids)),
+                )
+                .returning(LeadListMember.lead_id)
+            )
+        )
+    if removed:
+        await session.execute(
+            update(LeadList).where(LeadList.id == list_id).values(updated_at=func.now())
+        )
+        await session.execute(
+            update(Lead).where(Lead.id.in_(removed)).values(activity_at=func.now())
+        )
+        await _write(
+            session,
+            [_entry(org, i, "note", f"Removed from the list {name}", actor_label) for i in removed],
+        )
+    return {i: None if i in removed else "Not in the list." for i in lead_ids}
+
+
+BHK_WORDS = {
+    "1": "1 BHK",
+    "2": "2 BHK",
+    "3": "3 BHK",
+    "4": "4 BHK",
+    "5": "5+ BHK",
+}
+
+
+@dataclass(frozen=True)
+class CallAnswers:
+    """What an AI call learned (``voice_calls.qualification``), as text from the call."""
+
+    budget: str | None
+    bhk_preference: str | None
+    purchase_timeline: str | None
+
+
+async def apply_call_answers(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    answers: Mapping[uuid.UUID, CallAnswers],
+    overwrite: bool,
+    actor_label: str,
+) -> dict[uuid.UUID, str | None]:
+    """Fill the leads' budget, property types and purchase timeline from an AI call's answers.
+    Without ``overwrite`` only empty fields are filled, so the sales team's own entries stay.
+    Text that cannot be read ("not sure") is left alone. One note per lead lists what changed."""
+    leads = await _lock_leads(session, org, project, list(answers))
+    now = datetime.now(UTC)
+    result: dict[uuid.UUID, str | None] = {}
+    entries: list[dict[str, Any]] = []
+    for lead_id, said in answers.items():
+        lead = leads.get(lead_id)
+        reason = _unavailable(lead)
+        if lead is None or reason is not None:
+            result[lead_id] = reason
+            continue
+        changed: list[str] = []
+        budget = _safe(parse_budget, said.budget)
+        if budget is not None and (overwrite or lead.budget is None) and lead.budget != budget:
+            lead.budget = budget
+            changed.append(f"budget ₹{budget:,.0f}")
+        types = _bhk_types(said.bhk_preference)
+        if types and (overwrite or not lead.property_types) and lead.property_types != types:
+            lead.property_types = types
+            changed.append("looking for " + ", ".join(types))
+        timeline = _safe(parse_timeline, said.purchase_timeline)
+        if (
+            timeline
+            and (overwrite or lead.purchase_timeline is None)
+            and lead.purchase_timeline != timeline
+        ):
+            lead.purchase_timeline = timeline
+            changed.append(f"timeline {timeline.replace('_', ' ')}")
+        if not changed:
+            result[lead_id] = "Nothing new to fill in."
+            continue
+        lead.version += 1
+        lead.activity_at = now
+        detail = "From the AI call: " + "; ".join(changed)
+        entries.append(_entry(org, lead.id, "note", detail, actor_label))
+        result[lead_id] = None
+    await _write(session, entries)
+    return result
+
+
+def _safe(parse: Any, text: str | None) -> Any:
+    """The parsed value, or None when the call's words cannot be read as one."""
+    if not text:
+        return None
+    try:
+        return parse(text)
+    except ValueError:
+        return None
+
+
+def _bhk_types(text: str | None) -> list[str]:
+    if not text:
+        return []
+    found = _safe(parse_property_types, text)
+    if found:
+        return list(found)
+    digits = [ch for ch in text if ch.isdigit()]
+    return [BHK_WORDS[d] for d in dict.fromkeys(digits) if d in BHK_WORDS]

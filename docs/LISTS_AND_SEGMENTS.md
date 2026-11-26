@@ -96,3 +96,13 @@ Member counts and member rows follow the leads rules: with `sales:view_all` a pe
 only the leads they own or created. The three tables carry `organization_id` with row level security, and every
 parent link is a composite foreign key that includes the project, so a membership can never join a list and a
 lead from different projects. The audit log records list and segment names and counts, never lead details.
+
+## Later additions
+
+New conditions (top level, groups and exclude): rating `Unknown`, timeline `unknown`, `budget_known`,
+`property_type_known`, `site_visit` scheduled / missed / cancelled (besides done / none),
+`opportunity_stage` (names), `booking`, `email_replied`, `ai_call_outcome`, `ai_call_disposition`,
+`in_campaigns`, and `message_channel` + `message_status`. The preview returns `of_total` (current leads
+the viewer may see). `GET /lead-segments/options` lists the labels in use (with counts) and the project's
+opportunity stages. `GET /leads/{id}/audiences` shows a lead's lists, the segments it matches now (first
+100 segments checked) and its campaigns.

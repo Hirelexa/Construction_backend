@@ -63,6 +63,8 @@ $30). For real customer data prefer RDS (about $15 to 20 more) over Postgres on 
    * * * * *   /opt/construction/deploy/run-job.sh send-messages   >> /var/log/construction-jobs.log 2>&1
    # Automations: "when this happens to a lead, do that" (docs/AUTOMATIONS.md)
    * * * * *   /opt/construction/deploy/run-job.sh run-automations >> /var/log/construction-jobs.log 2>&1
+   # Campaign calendar: start/complete/repeat campaigns, planned sends, content file scan (CAMPAIGNS.md)
+   * * * * *   /opt/construction/deploy/run-job.sh run-campaigns   >> /var/log/construction-jobs.log 2>&1
    # Virus scan of uploaded owner documents (a file cannot be downloaded until it is clean)
    * * * * *   /opt/construction/deploy/run-job.sh scan-documents  >> /var/log/construction-jobs.log 2>&1
    # In-app reminders that have come due (docs/NOTIFICATIONS.md)

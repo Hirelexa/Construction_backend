@@ -67,7 +67,9 @@ KEY_TRIGGERS = {
     "visit_completed": "site_visit_completed",
     "visit_missed": "site_visit_missed",
     "booking": "booking_confirmed",
+    "call": "ai_call_completed",
 }
+VISIT_TRIGGERS = frozenset({"site_visit_scheduled", "site_visit_upcoming"})
 
 
 def _rule(values: dict[str, Any]) -> AutomationRule:
@@ -182,10 +184,17 @@ class AutomationService:
                     )
                 template = getattr(action, "template_id", None)
                 if template is not None:
-                    problem = await template_problem(self.session, org, project, template, channel)
+                    problem = await template_problem(
+                        self.session,
+                        org,
+                        project,
+                        template,
+                        channel,
+                        about_visit=rule.trigger_type in VISIT_TRIGGERS,
+                    )
                     if problem is not None:
                         raise UnprocessableError(problem)
-            elif action.type == "add_to_list":
+            elif action.type in ("add_to_list", "remove_from_list"):
                 if await list_name(self.session, org, project, action.list_id) is None:
                     raise UnprocessableError("Choose a list of this project.")
             elif action.type == "assign_owner":

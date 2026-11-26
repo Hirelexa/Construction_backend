@@ -8,30 +8,51 @@ Under ``/api/v1/projects/{project_id}``:
   follow the leads visibility rules).
 
 ``/api/v1/unsubscribe/{token}`` is public (the link in every campaign email): no sign-in, rate
-limited, and it answers with the project's name only.
+limited, and it answers with the project's name only. ``/api/v1/links/{token}`` is public too: the
+tracked link to a content item in a message (it records the first open and serves the file or
+redirects to the page).
 """
 
+import re
 import uuid
 from typing import Annotated, Any
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Depends, File, Form, Path, Query, UploadFile, status
+from fastapi.responses import RedirectResponse, StreamingResponse
 
 from app.api.deps import EmailSenderDep, SessionDep
-from app.core.errors import ErrorResponse
-from app.core.pagination import Page, PageQuery
+from app.core.errors import ErrorResponse, NotFoundError
+from app.core.files import LocalStorage
+from app.core.pagination import Page, PageParams, PageQuery
 from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
-from app.modules.outreach.consents import ConsentService, UnsubscribeService
+from app.modules.outreach.assets import AssetService, LinkService
+from app.modules.outreach.consents import BulkConsentService, ConsentService, UnsubscribeService
 from app.modules.outreach.rendering import LINK_PATTERN
+from app.modules.outreach.scheduling import ScheduleService
 from app.modules.outreach.schemas import (
+    ApprovalIn,
+    AssetKind,
+    AssetLinkCreate,
+    AssetOut,
+    AssetUpdate,
+    BulkConsent,
+    BulkConsentOut,
     Channel,
     ConsentsOut,
     ConsentUpdate,
+    LeadMessagesOut,
     MessagesPage,
     MessageStatus,
     PreviewOut,
     PreviewRequest,
+    ReachPreview,
+    ScheduledSendIn,
+    ScheduledSendsOut,
     SendRequest,
     SendResult,
+    SettingsIn,
+    SettingsOut,
     TemplateChannel,
     TemplateCreate,
     TemplateOut,
@@ -39,7 +60,7 @@ from app.modules.outreach.schemas import (
     UnsubscribeOut,
 )
 from app.modules.outreach.sending import SendService
-from app.modules.outreach.templates import TemplateService
+from app.modules.outreach.templates import SettingsService, TemplateService
 
 ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},
@@ -67,7 +88,12 @@ def send_service(session: SessionDep, settings: SettingsDep, sender: EmailSender
     return SendService(session, settings, sender)
 
 
+def schedule_service(session: SessionDep, settings: SettingsDep) -> ScheduleService:
+    return ScheduleService(session, settings)
+
+
 Consents = Annotated[ConsentService, Depends(consent_service)]
+Schedules = Annotated[ScheduleService, Depends(schedule_service)]
 Templates = Annotated[TemplateService, Depends(template_service)]
 Sending = Annotated[SendService, Depends(send_service)]
 
@@ -101,6 +127,59 @@ async def put_consent(
 ) -> ConsentsOut:
     """One channel at a time; ``status`` null clears it. Written to the lead's activity log."""
     return await service.put(auth, client, project_id, lead_id, data)
+
+
+@projects.get(
+    "/leads/{lead_id}/messages", response_model=LeadMessagesOut, dependencies=[SalesViewer]
+)
+async def lead_messages(
+    project_id: uuid.UUID, lead_id: uuid.UUID, service: Consents, auth: CurrentAuth
+) -> LeadMessagesOut:
+    """What campaigns and automations sent the lead, newest first (100): channel, status, skip
+    reason, campaign or automation and template. Never the text or the address."""
+    return await service.messages(auth, project_id, lead_id)
+
+
+@projects.post(
+    "/lead-consents/bulk",
+    response_model=BulkConsentOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def bulk_consent(
+    project_id: uuid.UUID,
+    data: BulkConsent,
+    session: SessionDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> BulkConsentOut:
+    """One consent for many leads (lead_ids, up to 500) or every member of a list. An opt-out
+    already recorded is kept unless replace_opt_outs."""
+    return await BulkConsentService(session).record(auth, client, project_id, data)
+
+
+# --- sending settings ----------------------------------------------------------------------------
+
+
+@projects.get("/outreach-settings", response_model=SettingsOut, dependencies=[Viewer])
+async def get_outreach_settings(
+    project_id: uuid.UUID, session: SessionDep, auth: CurrentAuth
+) -> SettingsOut:
+    """Template approval and the cost of one message per channel (version 0: never saved)."""
+    return await SettingsService(session).get(auth, project_id)
+
+
+@projects.put(
+    "/outreach-settings", response_model=SettingsOut, dependencies=[Manager], responses=CONFLICT
+)
+async def put_outreach_settings(
+    project_id: uuid.UUID,
+    data: SettingsIn,
+    session: SessionDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> SettingsOut:
+    return await SettingsService(session).put(auth, client, project_id, data)
 
 
 # --- templates -----------------------------------------------------------------------------------
@@ -179,7 +258,85 @@ async def update_template(
     return await service.update(auth, client, project_id, template_id, data)
 
 
+@projects.post(
+    "/message-templates/{template_id}/approval",
+    response_model=TemplateOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def decide_template(
+    project_id: uuid.UUID,
+    template_id: uuid.UUID,
+    data: ApprovalIn,
+    service: Templates,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> TemplateOut:
+    """Approve or reject. The person who last wrote the template cannot approve it."""
+    return await service.decide(auth, client, project_id, template_id, data)
+
+
 # --- sending -------------------------------------------------------------------------------------
+
+
+@projects.post(
+    "/lead-campaigns/{campaign_id}/reach-preview",
+    response_model=ReachPreview,
+    dependencies=[Viewer],
+    responses=CONFLICT,
+)
+async def reach_preview(
+    project_id: uuid.UUID, campaign_id: uuid.UUID, service: Sending, auth: CurrentAuth
+) -> ReachPreview:
+    """Per sending channel: who a send would reach now, who would be skipped and why, and the
+    estimated cost. Before the start it looks at the live audience. Writes nothing."""
+    return await service.reach(auth, project_id, campaign_id)
+
+
+@projects.get(
+    "/lead-campaigns/{campaign_id}/sends", response_model=ScheduledSendsOut, dependencies=[Viewer]
+)
+async def planned_sends(
+    project_id: uuid.UUID, campaign_id: uuid.UUID, service: Schedules, auth: CurrentAuth
+) -> ScheduledSendsOut:
+    return await service.list(auth, project_id, campaign_id)
+
+
+@projects.post(
+    "/lead-campaigns/{campaign_id}/sends",
+    response_model=ScheduledSendsOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def plan_send(
+    project_id: uuid.UUID,
+    campaign_id: uuid.UUID,
+    data: ScheduledSendIn,
+    service: Schedules,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ScheduledSendsOut:
+    """A send at a later moment. It waits for the campaign to start; run-campaigns queues it
+    when it is due."""
+    return await service.plan(auth, client, project_id, campaign_id, data)
+
+
+@projects.delete(
+    "/lead-campaigns/{campaign_id}/sends/{send_id}",
+    response_model=ScheduledSendsOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def cancel_send(
+    project_id: uuid.UUID,
+    campaign_id: uuid.UUID,
+    send_id: uuid.UUID,
+    service: Schedules,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ScheduledSendsOut:
+    return await service.cancel(auth, client, project_id, campaign_id, send_id)
 
 
 @projects.post(
@@ -245,6 +402,144 @@ async def unsubscribe(
     return await UnsubscribeService(session, settings).unsubscribe(token, client.ip)
 
 
+# --- the content library -------------------------------------------------------------------------
+
+
+def asset_service(session: SessionDep, settings: SettingsDep) -> AssetService:
+    return AssetService(session, LocalStorage(settings.storage_dir))
+
+
+Assets = Annotated[AssetService, Depends(asset_service)]
+FILE_ERRORS: dict[int | str, dict[str, Any]] = {
+    **CONFLICT,
+    413: {"model": ErrorResponse},
+    415: {"model": ErrorResponse},
+}
+
+
+def _attachment(name: str, media_type: str, size: int | None) -> dict[str, str]:
+    safe = re.sub(r"[^A-Za-z0-9._ -]", "_", name) or "download"
+    headers = {
+        "Content-Disposition": f"attachment; filename=\"{safe}\"; filename*=UTF-8''{quote(name)}",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+        "Content-Type": media_type,
+    }
+    if size is not None:
+        headers["Content-Length"] = str(size)
+    return headers
+
+
+@projects.get("/campaign-assets", response_model=Page[AssetOut], dependencies=[Viewer])
+async def list_assets(
+    project_id: uuid.UUID,
+    service: Assets,
+    auth: CurrentAuth,
+    archived: bool | None = False,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Page[AssetOut]:
+    """The project's content library (``archived``: false by default; leave it out for all)."""
+    return await service.list(auth, project_id, archived, PageParams(limit=limit, offset=offset))
+
+
+@projects.post(
+    "/campaign-assets/links",
+    response_model=AssetOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def add_asset_link(
+    project_id: uuid.UUID,
+    data: AssetLinkCreate,
+    service: Assets,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> AssetOut:
+    """A video or page kept as a link (https)."""
+    return await service.add_link(auth, client, project_id, data)
+
+
+@projects.post(
+    "/campaign-assets/files",
+    response_model=AssetOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Manager],
+    responses=FILE_ERRORS,
+)
+async def upload_asset(
+    project_id: uuid.UUID,
+    service: Assets,
+    auth: CurrentAuth,
+    client: ClientDep,
+    file: Annotated[UploadFile, File()],
+    name: Annotated[str, Form(min_length=1, max_length=120)],
+    kind: Annotated[AssetKind, Form()],
+) -> AssetOut:
+    """A brochure, floor plan, image or price list: at most 10 MB, PDF, PNG or JPEG (checked
+    from the first bytes). It can be sent once the virus scan marks it clean."""
+    return await service.upload(auth, client, project_id, file, name=name.strip(), kind=kind)
+
+
+@projects.patch(
+    "/campaign-assets/{asset_id}",
+    response_model=AssetOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def update_asset(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    data: AssetUpdate,
+    service: Assets,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> AssetOut:
+    """Rename, change the kind, archive or restore. Nothing is deleted."""
+    return await service.update(auth, client, project_id, asset_id, data)
+
+
+@projects.get("/campaign-assets/{asset_id}/file", dependencies=[Viewer], responses=CONFLICT)
+async def download_asset(
+    project_id: uuid.UUID, asset_id: uuid.UUID, service: Assets, auth: CurrentAuth
+) -> StreamingResponse:
+    row, stream = await service.download(auth, project_id, asset_id)
+    return StreamingResponse(
+        stream,
+        headers=_attachment(row.file_name or row.name, row.content_type or "", row.size_bytes),
+    )
+
+
+links = APIRouter(
+    prefix="/links",
+    tags=["content links"],
+    responses={404: {"model": ErrorResponse}, 429: {"model": ErrorResponse}},
+)
+
+
+@links.get("/{token}", response_model=None)
+async def open_link(
+    token: Token, session: SessionDep, settings: SettingsDep, client: ClientDep
+) -> RedirectResponse | StreamingResponse:
+    """Public: the tracked link to a content item in a message. Records the first open, then
+    redirects to the page or serves the file."""
+    storage = LocalStorage(settings.storage_dir)
+    opened = await LinkService(session, settings, storage).open(token, client.ip)
+    if opened.url is not None:
+        return RedirectResponse(opened.url, status_code=status.HTTP_302_FOUND)
+    asset = opened.asset
+    if opened.stream is None:
+        raise NotFoundError("This link is not valid any more.")
+    return StreamingResponse(
+        opened.stream,
+        headers=_attachment(
+            asset.file_name or asset.name, asset.content_type or "", asset.size_bytes
+        ),
+    )
+
+
 router = APIRouter()
 router.include_router(projects)
 router.include_router(public)
+router.include_router(links)

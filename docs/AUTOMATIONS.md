@@ -173,3 +173,14 @@ audit log.
   sent is on the message (`outreach_messages`).
 - Changes an automation makes do not fire `status_changed` (loop guard). Other triggers (a label that makes a lead
   join a segment, for example) do see them.
+
+## Later additions (migration 0033)
+
+- Trigger `ai_call_completed` (`{outcomes?, dispositions?}`; key `call:<call id>`): an AI call's result
+  came back.
+- Actions `remove_from_list {list_id}`, `set_qualification {qualification}`, `remove_label {label}`, and
+  `apply_call_answers {overwrite}`: fills budget, BHK (property types) and purchase timeline from the
+  lead's latest AI call with answers; by default only empty fields, unreadable answers are left alone.
+  Adding and removing the same list (or label) in one automation is refused.
+- Messages sent for `site_visit_scheduled` / `site_visit_upcoming` carry the visit, so their template may
+  use `{visit_date}`, `{visit_time}`, `{visit_host}`; other automations refuse such a template.

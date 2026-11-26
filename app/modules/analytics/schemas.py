@@ -13,7 +13,9 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-Attribution = Literal["first", "last"]
+Attribution = Literal["first", "last", "linear"]
+# A count: whole leads, or (linear attribution) the leads' shares, 2 places.
+Count = int | float
 GroupBy = Literal["source", "campaign"]
 Interval = Literal["week", "month"]
 CampaignKind = Literal["engagement", "acquisition"]
@@ -24,19 +26,24 @@ SpendBasis = Literal["recorded", "tracked"]
 
 
 class Funnel(BaseModel):
-    """The lead funnel of a set of leads, their spend and what each step costs."""
+    """The lead funnel of a set of leads, their spend and what each step costs. ``revenue`` is
+    the agreement value of their live bookings; ``roas`` is revenue / spend."""
 
-    leads: int
-    contacted: int
-    qualified: int
-    site_visits: int
-    opportunities: int
-    bookings: int
+    leads: Count
+    contacted: Count
+    qualified: Count
+    site_visits: Count
+    opportunities: Count
+    bookings: Count
     spend: Decimal
     cost_per_lead: Decimal | None
     cost_per_qualified_lead: Decimal | None
     cost_per_booking: Decimal | None
     lead_to_booking_rate: Decimal | None
+    revenue: Decimal = Decimal(0)
+    roas: Decimal | None = None
+    contact_rate: Decimal | None = None  # contacted / leads
+    qualification_rate: Decimal | None = None  # qualified / leads
 
 
 class FirstResponse(BaseModel):
@@ -49,8 +56,17 @@ class FirstResponse(BaseModel):
     within_hour_rate: Decimal | None  # of all the leads, answered within 1 hour
 
 
+class Visits(BaseModel):
+    """The site visits of the period's leads (any but cancelled) and how many were no-shows."""
+
+    planned: int
+    no_shows: int
+    no_show_rate: Decimal | None
+
+
 class Totals(Funnel):
     first_response: FirstResponse
+    visits: Visits | None = None
 
 
 class OverviewOut(BaseModel):
@@ -112,3 +128,11 @@ class CampaignRow(BaseModel):
     spend_basis: SpendBasis | None
     cost_per_qualified_lead: Decimal | None
     cost_per_booking: Decimal | None
+    revenue: Decimal = Decimal(0)
+    roas: Decimal | None = None
+    # Messages: sent and delivered from the app, or the numbers recorded by hand when larger
+    # (a campaign run in outside tools); responded is recorded by hand.
+    sent: int = 0
+    delivered: int = 0
+    responded: int | None = None
+    response_rate: Decimal | None = None  # responded / delivered (or sent)

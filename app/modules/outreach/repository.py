@@ -43,8 +43,10 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.modules.outreach.models import (
+    CampaignAsset,
     LeadConsent,
     MessageTemplate,
+    OutreachClick,
     OutreachMessage,
     OutreachSettings,
     ScheduledSend,
@@ -387,7 +389,7 @@ class OutreachRepository:
         *,
         org: uuid.UUID,
         project: uuid.UUID,
-        lead_ids: Sequence[uuid.UUID],
+        lead_ids: Sequence[uuid.UUID] | Select[Any],
         channel: str,
         status: str,
         source: str,
@@ -398,7 +400,8 @@ class OutreachRepository:
         """Record one consent for many leads in one statement: only current leads of the project,
         a lead already holding the same status, source and note is left alone, and (with
         ``keep_opt_outs``) an opt-out is never turned into an opt-in. Returns the leads changed."""
-        if not lead_ids:
+        ids: Any = lead_ids if isinstance(lead_ids, Select) else set(lead_ids)
+        if not isinstance(lead_ids, Select) and not lead_ids:
             return []
         chosen = select(
             literal(org, Uuid),
@@ -412,7 +415,7 @@ class OutreachRepository:
         ).where(
             LEADS.c.organization_id == org,
             LEADS.c.project_id == project,
-            LEADS.c.id.in_(set(lead_ids)),
+            LEADS.c.id.in_(ids),
             _usable(),
         )
         insert = pg_insert(LeadConsent).from_select(
@@ -498,6 +501,22 @@ class OutreachRepository:
                 LeadConsent.lead_id == lead_id,
                 LeadConsent.channel == channel,
             )
+        )
+
+    async def usable_count(
+        self, org: uuid.UUID, project: uuid.UUID, lead_ids: Sequence[uuid.UUID] | Select[Any]
+    ) -> int:
+        ids: Any = lead_ids if isinstance(lead_ids, Select) else set(lead_ids)
+        return int(
+            await self.session.scalar(
+                select(func.count()).where(
+                    LEADS.c.organization_id == org,
+                    LEADS.c.project_id == project,
+                    LEADS.c.id.in_(ids),
+                    _usable(),
+                )
+            )
+            or 0
         )
 
     async def consent_map(self, lead_ids: Sequence[uuid.UUID]) -> dict[tuple[uuid.UUID, str], str]:
@@ -662,6 +681,10 @@ class OutreachRepository:
         )
         return list((await self.session.execute(statement)).all())
 
+    async def count_ids(self, ids: Any) -> int:
+        sub = ids.subquery()
+        return int(await self.session.scalar(select(func.count()).select_from(sub)) or 0)
+
     async def member_count(self, org: uuid.UUID, campaign_id: uuid.UUID) -> int:
         return int(
             await self.session.scalar(
@@ -748,9 +771,7 @@ class OutreachRepository:
     async def call_results(self, org: uuid.UUID, campaign_id: uuid.UUID) -> list[Any]:
         """The campaign's placed AI calls by outcome and disposition (null: no result yet)."""
         statement = (
-            select(
-                VOICE_CALLS.c.outcome, VOICE_CALLS.c.disposition, func.count().label("n")
-            )
+            select(VOICE_CALLS.c.outcome, VOICE_CALLS.c.disposition, func.count().label("n"))
             .select_from(OutreachMessage)
             .join(
                 VOICE_CALLS,
@@ -1018,7 +1039,10 @@ class OutreachRepository:
         visit: Any = literal(None, Uuid)
         if site_visits:
             visit = case(
-                *[(audience.c.lead_id == lead, literal(v, Uuid)) for lead, v in site_visits.items()],
+                *[
+                    (audience.c.lead_id == lead, literal(v, Uuid))
+                    for lead, v in site_visits.items()
+                ],
                 else_=null(),
             )
         chosen = select(
@@ -1079,3 +1103,101 @@ class OutreachRepository:
             )
         )
         return [r.lead_id for r in result]
+
+    # --- the content library and link clicks (0033) ----------------------------------------------
+
+    async def assets(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        *,
+        archived: bool | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[CampaignAsset], int]:
+        where = [CampaignAsset.organization_id == org, CampaignAsset.project_id == project]
+        if archived is not None:
+            where.append(CampaignAsset.archived.is_(archived))
+        total = await self.session.scalar(select(func.count()).where(*where))
+        rows = await self.session.scalars(
+            select(CampaignAsset)
+            .where(*where)
+            .order_by(CampaignAsset.name, CampaignAsset.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(rows), int(total or 0)
+
+    async def asset(
+        self, org: uuid.UUID, project: uuid.UUID, asset_id: uuid.UUID, *, lock: bool = False
+    ) -> CampaignAsset | None:
+        statement = select(CampaignAsset).where(
+            CampaignAsset.id == asset_id,
+            CampaignAsset.organization_id == org,
+            CampaignAsset.project_id == project,
+        )
+        if lock:
+            statement = statement.with_for_update()
+        found: CampaignAsset | None = await self.session.scalar(statement)
+        return found
+
+    async def assets_by_id(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, CampaignAsset]:
+        """For the dispatcher (every organization the role sees): by id."""
+        if not ids:
+            return {}
+        rows = await self.session.scalars(
+            select(CampaignAsset).where(CampaignAsset.id.in_(set(ids)))
+        )
+        return {r.id: r for r in rows}
+
+    async def pending_assets(self, limit: int) -> list[CampaignAsset]:
+        rows = await self.session.scalars(
+            select(CampaignAsset)
+            .where(CampaignAsset.scan_status == "pending")
+            .order_by(CampaignAsset.created_at)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        return list(rows)
+
+    async def message_link(self, org: uuid.UUID, message_id: uuid.UUID) -> Any:
+        row = await self.session.execute(
+            select(
+                OutreachMessage.project_id,
+                OutreachMessage.lead_id,
+                OutreachMessage.campaign_id,
+                OutreachMessage.automation_id,
+            ).where(OutreachMessage.organization_id == org, OutreachMessage.id == message_id)
+        )
+        return row.first()
+
+    async def record_click(self, values: dict[str, Any]) -> None:
+        await self.session.execute(
+            pg_insert(OutreachClick)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=["message_id", "asset_id"])
+        )
+
+    async def campaign_clicks(self, org: uuid.UUID, campaign_id: uuid.UUID) -> list[Any]:
+        statement = (
+            select(
+                OutreachClick.asset_id,
+                cast(CampaignAsset.name, String).label("name"),
+                func.count(func.distinct(OutreachClick.lead_id)).label("people"),
+            )
+            .join(CampaignAsset, CampaignAsset.id == OutreachClick.asset_id)
+            .where(OutreachClick.organization_id == org, OutreachClick.campaign_id == campaign_id)
+            .group_by(OutreachClick.asset_id, CampaignAsset.name)
+            .order_by(func.count(func.distinct(OutreachClick.lead_id)).desc())
+        )
+        return list((await self.session.execute(statement)).all())
+
+    async def message_clicks(self, message_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, int]:
+        if not message_ids:
+            return {}
+        rows = await self.session.execute(
+            select(OutreachClick.message_id, func.count().label("n"))
+            .where(OutreachClick.message_id.in_(set(message_ids)))
+            .group_by(OutreachClick.message_id)
+        )
+        return {r.message_id: int(r.n) for r in rows}

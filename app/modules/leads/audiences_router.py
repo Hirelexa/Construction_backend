@@ -16,6 +16,7 @@ from app.core.pagination import Page, PageParams
 from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
 from app.modules.leads.audiences import AudienceService
 from app.modules.leads.schemas import (
+    LeadAudiences,
     ListCreate,
     ListOut,
     ListUpdate,
@@ -24,6 +25,7 @@ from app.modules.leads.schemas import (
     MembersRemoved,
     SegmentCount,
     SegmentCreate,
+    SegmentOptions,
     SegmentOut,
     SegmentPreview,
     SegmentUpdate,
@@ -172,6 +174,28 @@ async def list_segments(
 ) -> Page[SegmentOut]:
     """Each segment with its current member count, worked out now from its rules."""
     return await service.segments(auth, project_id, (q or "").strip() or None, page)
+
+
+@router.get("/lead-segments/options", response_model=SegmentOptions, dependencies=[Viewer])
+async def segment_options(
+    project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> SegmentOptions:
+    """Values for the segment builder: the labels on the project's leads (most used first, 200)
+    and its opportunity stages."""
+    return await service.options(auth, project_id)
+
+
+@router.get(
+    "/leads/{lead_id}/audiences",
+    response_model=LeadAudiences,
+    dependencies=[require_permission("sales:view")],
+)
+async def lead_audiences(
+    project_id: uuid.UUID, lead_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> LeadAudiences:
+    """The lists the lead is in, the segments it matches now and the campaigns it is a member
+    of. The lead must be one the caller may see."""
+    return await service.lead_audiences(auth, project_id, lead_id)
 
 
 @router.post("/lead-segments/preview", response_model=SegmentCount, dependencies=[Viewer])

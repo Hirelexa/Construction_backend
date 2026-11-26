@@ -28,6 +28,7 @@ from app.modules.outreach.rendering import uses_visit
 from app.modules.outreach.repository import CampaignRules, OutreachRepository, lead_number
 from app.modules.outreach.schemas import (
     CHANNEL_ORDER,
+    AssetClicks,
     CallResult,
     ChannelReach,
     ChannelSummary,
@@ -257,7 +258,7 @@ class SendService:
             each = cost_of(costs, channel)
             channels.append(
                 ChannelReach(
-                    channel=channel,  # type: ignore[arg-type]
+                    channel=channel,
                     will_reach=will,
                     already_sent=already,
                     skipped=cast(dict[SkipReason, int], dict(skipped)),
@@ -326,6 +327,10 @@ class SendService:
                 delivered=sum(s.delivered for s in summary),
             ),
             calls=calls,
+            clicks=[
+                AssetClicks(asset_id=r.asset_id, name=r.name, people=int(r.people))
+                for r in await self.repo.campaign_clicks(org, campaign_id)
+            ],
             items=[
                 MessageRow(
                     id=r.id,

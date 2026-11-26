@@ -19,6 +19,8 @@ from functools import reduce
 from typing import Any, cast
 
 from sqlalchemy import (
+    Boolean,
+    Date,
     DateTime,
     Integer,
     Numeric,
@@ -40,11 +42,14 @@ from sqlalchemy import (
     true,
     tuple_,
     union,
+    union_all,
     update,
 )
+from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.errors import UnprocessableError
 from app.modules.leads.models import (
@@ -79,7 +84,62 @@ USERS = table(
     column("organization_id", Uuid),
 )
 PROJECTS = table(
-    "projects", column("id", Uuid), column("name", String), column("organization_id", Uuid)
+    "projects",
+    column("id", Uuid),
+    column("name", String),
+    column("organization_id", Uuid),
+    column("timezone", String),
+)
+
+# Read by segment conditions on the sales pipeline and on engagement (thin views, never models).
+SITE_VISITS = table(
+    "site_visits",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("status", String),
+    column("scheduled_at", DateTime(timezone=True)),
+)
+OPPORTUNITIES = table(
+    "opportunities",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("stage_id", Uuid),
+)
+OPPORTUNITY_STAGES = table(
+    "opportunity_stages",
+    column("id", Uuid),
+    column("organization_id", Uuid),
+    column("project_id", Uuid),
+    column("name", String),
+    column("sort_order", Integer),
+    column("is_active", Boolean),
+)
+VOICE_CALLS = table(
+    "voice_calls",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("outcome", String),
+    column("disposition", String),
+)
+# The outreach module's consent rows: a merge carries them over (opted-out wins).
+LEAD_CONSENTS = table(
+    "lead_consents",
+    column("organization_id", Uuid),
+    column("project_id", Uuid),
+    column("lead_id", Uuid),
+    column("channel", String),
+    column("status", String),
+    column("source", String),
+    column("note", String),
+    column("changed_by", Uuid),
+    column("changed_at", DateTime(timezone=True)),
+)
+OUTREACH_MESSAGES = table(
+    "outreach_messages",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("channel", String),
+    column("status", String),
 )
 
 PHONE_ONLY = text("phone_e164 IS NOT NULL AND merged_into_id IS NULL AND anonymized_at IS NULL")
@@ -113,6 +173,18 @@ class LeadFilters:
     labels: Sequence[str] = field(default_factory=tuple)  # has any of them
     inactive_since: datetime | None = None  # no activity after this moment
     site_visit: bool | None = None  # True: at least one completed visit, False: none
+    # scheduled: a visit coming up; missed / cancelled: the latest visit was a no-show / cancelled
+    site_visit_state: str | None = None
+    budget_known: bool | None = None
+    property_type_known: bool | None = None
+    opportunity_stages: Sequence[str] = field(default_factory=tuple)  # names, ignoring case
+    booking: bool | None = None  # a live booking (True) or none (False)
+    email_replied: bool | None = None
+    ai_call_outcomes: Sequence[str] = field(default_factory=tuple)
+    ai_call_dispositions: Sequence[str] = field(default_factory=tuple)
+    in_campaigns: Sequence[uuid.UUID] = field(default_factory=tuple)  # a member of any of them
+    message_channel: str | None = None
+    message_statuses: Sequence[str] = field(default_factory=tuple)
     list_id: uuid.UUID | None = None  # members of this list
     budget_min: Decimal | None = None  # leads without a budget never match a budget filter
     budget_max: Decimal | None = None
@@ -131,6 +203,28 @@ class LeadFilters:
     segment_id: uuid.UUID | None = None  # resolved by the service into ``segment``
     # A segment's rules, applied on top of (AND) everything above.
     segment: "LeadFilters | None" = None
+
+
+def _visit_state(state: str) -> Any:
+    """scheduled: a visit coming up; missed / cancelled: the lead's latest visit (by its time)
+    was a no-show / was cancelled."""
+    visit = SITE_VISITS.c
+    if state == "scheduled":
+        return exists().where(
+            visit.organization_id == Lead.organization_id,
+            visit.lead_id == Lead.id,
+            visit.status == "scheduled",
+            visit.scheduled_at >= func.now(),
+        )
+    latest = (
+        select(visit.status)
+        .where(visit.organization_id == Lead.organization_id, visit.lead_id == Lead.id)
+        .order_by(visit.scheduled_at.desc())
+        .limit(1)
+        .correlate(Lead)
+        .scalar_subquery()
+    )
+    return latest == ("no_show" if state == "missed" else "cancelled")
 
 
 def _like(value: str) -> str:
@@ -154,7 +248,12 @@ def _conditions(f: LeadFilters) -> list[Any]:
     if f.qualification:
         clauses.append(Lead.qualification_status.in_(f.qualification))
     if f.rating:
-        clauses.append(Lead.rating.in_(f.rating))
+        rated = [r for r in f.rating if r != "Unknown"]
+        clauses.append(
+            or_(Lead.rating.in_(rated), Lead.rating.is_(None))
+            if "Unknown" in f.rating
+            else Lead.rating.in_(rated)
+        )
     if f.unassigned:
         clauses.append(Lead.owner_id.is_(None))
     elif f.owner_id:
@@ -182,6 +281,58 @@ def _conditions(f: LeadFilters) -> list[Any]:
         clauses.append(Lead.activity_at <= f.inactive_since)
     if f.site_visit is not None:
         clauses.append(Lead.site_visit_count > 0 if f.site_visit else Lead.site_visit_count == 0)
+    if f.site_visit_state is not None:
+        clauses.append(_visit_state(f.site_visit_state))
+    if f.budget_known is not None:
+        clauses.append(Lead.budget.is_not(None) if f.budget_known else Lead.budget.is_(None))
+    if f.property_type_known is not None:
+        known = func.cardinality(Lead.property_types) > 0
+        clauses.append(known if f.property_type_known else ~known)
+    if f.opportunity_stages:
+        stage = OPPORTUNITY_STAGES
+        clauses.append(
+            exists().where(
+                OPPORTUNITIES.c.organization_id == Lead.organization_id,
+                OPPORTUNITIES.c.lead_id == Lead.id,
+                stage.c.id == OPPORTUNITIES.c.stage_id,
+                func.lower(stage.c.name).in_(sorted({s.lower() for s in f.opportunity_stages})),
+            )
+        )
+    if f.booking is not None:
+        booked = exists().where(
+            BOOKINGS.c.organization_id == Lead.organization_id,
+            BOOKINGS.c.lead_id == Lead.id,
+            BOOKINGS.c.status != "cancelled",
+        )
+        clauses.append(booked if f.booking else ~booked)
+    if f.email_replied is not None:
+        clauses.append(Lead.email_replied.is_(f.email_replied))
+    if f.ai_call_outcomes or f.ai_call_dispositions:
+        call: list[Any] = [
+            VOICE_CALLS.c.organization_id == Lead.organization_id,
+            VOICE_CALLS.c.lead_id == Lead.id,
+        ]
+        if f.ai_call_outcomes:
+            call.append(VOICE_CALLS.c.outcome.in_(f.ai_call_outcomes))
+        if f.ai_call_dispositions:
+            call.append(VOICE_CALLS.c.disposition.in_(f.ai_call_dispositions))
+        clauses.append(exists().where(*call))
+    if f.in_campaigns:
+        clauses.append(
+            exists().where(
+                LeadCampaignMember.lead_id == Lead.id,
+                LeadCampaignMember.campaign_id.in_(f.in_campaigns),
+            )
+        )
+    if f.message_statuses:
+        sent: list[Any] = [
+            OUTREACH_MESSAGES.c.organization_id == Lead.organization_id,
+            OUTREACH_MESSAGES.c.lead_id == Lead.id,
+            OUTREACH_MESSAGES.c.status.in_(f.message_statuses),
+        ]
+        if f.message_channel:
+            sent.append(OUTREACH_MESSAGES.c.channel == f.message_channel)
+        clauses.append(exists().where(*sent))
     if f.list_id:
         clauses.append(
             exists().where(LeadListMember.list_id == f.list_id, LeadListMember.lead_id == Lead.id)
@@ -193,7 +344,12 @@ def _conditions(f: LeadFilters) -> list[Any]:
     if f.property_types:
         clauses.append(Lead.property_types.overlap(list(f.property_types)))
     if f.purchase_timeline:
-        clauses.append(Lead.purchase_timeline.in_(f.purchase_timeline))
+        timelines = [t for t in f.purchase_timeline if t != "unknown"]
+        clauses.append(
+            or_(Lead.purchase_timeline.in_(timelines), Lead.purchase_timeline.is_(None))
+            if "unknown" in f.purchase_timeline
+            else Lead.purchase_timeline.in_(timelines)
+        )
     if f.cities:
         clauses.append(func.lower(Lead.city).in_(sorted({c.strip().lower() for c in f.cities})))
     if f.nri is not None:
@@ -1294,6 +1450,41 @@ class AudienceRepository:
             )
         )
 
+    async def label_counts(self, org: uuid.UUID, project: uuid.UUID, limit: int) -> list[Any]:
+        """The labels on the project's current leads, most used first."""
+        label = func.unnest(Lead.labels).label("label")
+        each = (
+            select(label)
+            .where(
+                Lead.organization_id == org,
+                Lead.project_id == project,
+                Lead.merged_into_id.is_(None),
+                Lead.archived_at.is_(None),
+            )
+            .subquery()
+        )
+        rows = await self.session.execute(
+            select(each.c.label, func.count().label("leads"))
+            .group_by(each.c.label)
+            .order_by(func.count().desc(), each.c.label)
+            .limit(limit)
+        )
+        return list(rows)
+
+    async def stage_names(self, org: uuid.UUID, project: uuid.UUID) -> list[str]:
+        stage = OPPORTUNITY_STAGES
+        rows = await self.session.scalars(
+            select(sa_cast(stage.c.name, String))
+            .where(
+                stage.c.organization_id == org,
+                stage.c.project_id == project,
+                stage.c.is_active.is_(True),
+            )
+            .order_by(stage.c.sort_order, stage.c.name)
+            .limit(50)
+        )
+        return list(rows)
+
     async def segments_using_list(
         self, org: uuid.UUID, project: uuid.UUID, list_id: uuid.UUID
     ) -> list[str]:
@@ -1445,6 +1636,16 @@ class CampaignRepository:
             statement = statement.with_for_update()
         return cast("LeadCampaign | None", await self.session.scalar(statement))
 
+    async def campaign_name_taken(self, org: uuid.UUID, project: uuid.UUID, name: str) -> bool:
+        found = await self.session.scalar(
+            select(LeadCampaign.id).where(
+                LeadCampaign.organization_id == org,
+                LeadCampaign.project_id == project,
+                func.lower(LeadCampaign.name) == name.lower(),
+            )
+        )
+        return found is not None
+
     async def user_names(self, ids: Sequence[uuid.UUID | None]) -> dict[uuid.UUID, str]:
         wanted = {i for i in ids if i is not None}
         if not wanted:
@@ -1505,6 +1706,20 @@ class CampaignRepository:
         )
         return {r.id: r.name for r in rows}
 
+    async def campaign_names(
+        self, org: uuid.UUID, project: uuid.UUID, ids: Sequence[uuid.UUID] | set[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        if not ids:
+            return {}
+        rows = await self.session.execute(
+            select(LeadCampaign.id, LeadCampaign.name).where(
+                LeadCampaign.organization_id == org,
+                LeadCampaign.project_id == project,
+                LeadCampaign.id.in_(list(ids)),
+            )
+        )
+        return {r.id: r.name for r in rows}
+
     async def segments_of(
         self, org: uuid.UUID, project: uuid.UUID, ids: Sequence[uuid.UUID]
     ) -> list[LeadSegment]:
@@ -1558,9 +1773,10 @@ class CampaignRepository:
         *,
         skip_converted: bool,
         skip_lost: bool,
+        skip_booked: bool = False,
     ) -> Select[Any]:
         """The lead ids an engagement campaign reaches now: in any included source, in no
-        excluded one, and not skipped. Each lead once."""
+        excluded one, and not skipped (converted, lost, customers). Each lead once."""
         included = _union([_ids(org, project, f) for f in include]).subquery()
         statement: Select[Any] = select(Lead.id).where(
             Lead.organization_id == org,
@@ -1574,6 +1790,15 @@ class CampaignRepository:
             statement = statement.where(Lead.status != CONVERTED)
         if skip_lost:
             statement = statement.where(Lead.status.not_in(LOST))
+        if skip_booked:
+            statement = statement.where(
+                Lead.rating.is_distinct_from("Booked"),
+                ~exists().where(
+                    BOOKINGS.c.organization_id == Lead.organization_id,
+                    BOOKINGS.c.lead_id == Lead.id,
+                    BOOKINGS.c.status != "cancelled",
+                ),
+            )
         return statement
 
     def unique_included(
@@ -1686,6 +1911,168 @@ class CampaignRepository:
                 LeadCampaignMember.organization_id == org, LeadCampaignMember.lead_id == source
             )
         )
+
+    async def merge_consents(self, org: uuid.UUID, source: uuid.UUID, target: uuid.UUID) -> int:
+        """The merged lead's contact consents pass to the lead kept, per channel: an opt-out on
+        either side wins; otherwise the kept lead's own answer stays, and a channel only the
+        merged lead answered is taken over. Returns the channels changed on the kept lead."""
+        c = LEAD_CONSENTS.c
+        moved = select(
+            c.organization_id,
+            c.project_id,
+            literal(target, Uuid).label("lead_id"),
+            c.channel,
+            c.status,
+            c.source,
+            c.note,
+            c.changed_by,
+            c.changed_at,
+        ).where(c.organization_id == org, c.lead_id == source)
+        statement = pg_insert(LEAD_CONSENTS).from_select(
+            [
+                "organization_id",
+                "project_id",
+                "lead_id",
+                "channel",
+                "status",
+                "source",
+                "note",
+                "changed_by",
+                "changed_at",
+            ],
+            moved,
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["lead_id", "channel"],
+            set_={
+                "status": statement.excluded.status,
+                "source": statement.excluded.source,
+                "note": statement.excluded.note,
+                "changed_by": statement.excluded.changed_by,
+                "changed_at": func.now(),
+            },
+            where=and_(
+                statement.excluded.status == "opted_out", LEAD_CONSENTS.c.status != "opted_out"
+            ),
+        )
+        result = await self.session.execute(statement.returning(LEAD_CONSENTS.c.channel))
+        return len(result.all())
+
+    # --- the calendar (run-campaigns) ------------------------------------------------------------
+
+    @staticmethod
+    def _today() -> Any:
+        """Today in the campaign's project timezone (a correlated subquery)."""
+        return (
+            select(sa_cast(func.timezone(PROJECTS.c.timezone, func.now()), Date))
+            .where(PROJECTS.c.id == LeadCampaign.project_id)
+            .correlate(LeadCampaign)
+            .scalar_subquery()
+        )
+
+    async def due_to_start(self, limit: int, after: uuid.UUID | None) -> list[LeadCampaign]:
+        """Scheduled campaigns whose start date has come in their project's timezone, locked
+        (``SKIP LOCKED``), by id from ``after``. Every organization (the job's role sees all)."""
+        statement = select(LeadCampaign).where(
+            LeadCampaign.status == "scheduled",
+            LeadCampaign.start_date <= self._today(),
+        )
+        if after is not None:
+            statement = statement.where(LeadCampaign.id > after)
+        rows = await self.session.scalars(
+            statement.order_by(LeadCampaign.id).limit(limit).with_for_update(skip_locked=True)
+        )
+        return list(rows)
+
+    async def due_to_complete(self, limit: int) -> list[LeadCampaign]:
+        """Running campaigns whose end date has passed, locked (``SKIP LOCKED``)."""
+        rows = await self.session.scalars(
+            select(LeadCampaign)
+            .where(LeadCampaign.status == "running", LeadCampaign.end_date < self._today())
+            .order_by(LeadCampaign.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        return list(rows)
+
+    async def due_to_repeat(self, limit: int) -> list[LeadCampaign]:
+        """Recurring campaigns that have started and have no later occurrence yet, locked."""
+        later = aliased(LeadCampaign)
+        series = func.coalesce(LeadCampaign.series_id, LeadCampaign.id)
+        rows = await self.session.scalars(
+            select(LeadCampaign)
+            .where(
+                LeadCampaign.repeat_every_days.is_not(None),
+                LeadCampaign.started_at.is_not(None),
+                LeadCampaign.start_date.is_not(None),
+                LeadCampaign.status.in_(("running", "completed")),
+                or_(
+                    LeadCampaign.repeat_until.is_(None),
+                    LeadCampaign.start_date + LeadCampaign.repeat_every_days
+                    <= LeadCampaign.repeat_until,
+                ),
+                ~exists().where(
+                    later.organization_id == LeadCampaign.organization_id,
+                    func.coalesce(later.series_id, later.id) == series,
+                    later.start_date > LeadCampaign.start_date,
+                ),
+            )
+            .order_by(LeadCampaign.id)
+            .limit(limit)
+            .with_for_update(of=LeadCampaign, skip_locked=True)
+        )
+        return list(rows)
+
+    # --- one lead's lists and campaigns --------------------------------------------------------
+
+    async def lists_of_lead(self, org: uuid.UUID, lead_id: uuid.UUID) -> list[Any]:
+        rows = await self.session.execute(
+            select(LeadList.id, sa_cast(LeadList.name, String).label("name"))
+            .join(LeadListMember, LeadListMember.list_id == LeadList.id)
+            .where(LeadList.organization_id == org, LeadListMember.lead_id == lead_id)
+            .order_by(LeadList.name)
+            .limit(200)
+        )
+        return list(rows)
+
+    async def campaigns_of_lead(self, org: uuid.UUID, lead_id: uuid.UUID) -> list[Any]:
+        rows = await self.session.execute(
+            select(
+                LeadCampaign.id,
+                sa_cast(LeadCampaign.name, String).label("name"),
+                LeadCampaign.status,
+            )
+            .join(LeadCampaignMember, LeadCampaignMember.campaign_id == LeadCampaign.id)
+            .where(LeadCampaign.organization_id == org, LeadCampaignMember.lead_id == lead_id)
+            .order_by(LeadCampaign.created_at.desc())
+            .limit(200)
+        )
+        return list(rows)
+
+    async def segments_matching(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        lead_id: uuid.UUID,
+        segments: Sequence[tuple[uuid.UUID, LeadFilters]],
+    ) -> set[uuid.UUID]:
+        """Which of the segments the lead matches now: one statement (UNION ALL)."""
+        if not segments:
+            return set()
+        parts = [
+            apply_lead_filters(
+                select(literal(segment_id, Uuid).label("segment_id")).where(
+                    Lead.organization_id == org,
+                    Lead.project_id == project,
+                    Lead.id == lead_id,
+                ),
+                LeadFilters(segment=f),
+                EVERYONE,
+            )
+            for segment_id, f in segments
+        ]
+        statement = parts[0] if len(parts) == 1 else union_all(*parts)
+        return {r[0] for r in await self.session.execute(statement)}
 
     # --- results -------------------------------------------------------------------------------
 

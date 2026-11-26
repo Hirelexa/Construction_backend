@@ -76,3 +76,30 @@ Lead rows (`GET /leads?campaign_id=`) follow the leads visibility rules. The thr
 with row level security; audience rows and members point at lists, segments, leads and the campaign through
 composite keys that include the project. Spend and bookings are read through thin table views, never the
 Marketing or Sales models. The audit log records campaign names, actions and counts, never lead details.
+
+## 8. Later additions (migrations 0032, 0033)
+
+**Audience.** `skip_booked` (default on) leaves out customers: a live booking or rated Booked, at the start
+and again at every send (skip reason `customer`). `skip_contacted_within_days` (1–30) skips, at send time,
+a lead another campaign or automation messaged within that many days (`recently_contacted`).
+Leads picked one by one in the form are added to a list "‹campaign› – picked leads" that the audience
+includes, so there is still one audience model and one duplicate rule.
+
+**Calendar (`run-campaigns`, every minute).** Scheduled campaigns start on their start date in the project's
+timezone (members fixed then, as a manual start); running campaigns complete the day after their end date;
+a campaign with `repeat_every_days` (until `repeat_until`) gets its next occurrence: its own campaign,
+`series_id` = the first one, same audience sources, settings and planned sends, dates moved by the interval.
+Rows are taken with `FOR UPDATE SKIP LOCKED` in bounded batches.
+
+**Planned sends.** `GET/POST /lead-campaigns/{id}/sends` `{channel, template_id, send_at}` and
+`DELETE /lead-campaigns/{id}/sends/{send_id}`. A send waits while the campaign has not started; when due on
+a running campaign it is queued exactly like "Send now" (same consent and skip rules, a member already
+reached is left alone); on a campaign that ended first it is cancelled.
+
+**Before launch.** `POST /lead-campaigns/{id}/reach-preview`: per sending channel, how many would be
+reached now, already sent, skipped by reason, and the estimated cost from the project's sending settings
+(`GET/PUT /outreach-settings`: cost per WhatsApp, SMS, email, call; template approval on or off).
+
+**Results.** The messages page also counts AI call outcomes and dispositions per campaign and the people
+who opened each content link. Analytics adds revenue (agreement value of live bookings), ROAS, sent,
+delivered and response rate per campaign (docs/ANALYTICS.md).

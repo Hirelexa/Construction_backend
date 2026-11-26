@@ -152,8 +152,9 @@ list. Marketing adds no separate endpoints for them.
 | `DELETE /spend/{id}/attachments/{attachment_id}` | Remove an attachment. Refused if it is the last one on an `invoice` entry. |
 
 Permission keys follow the frontend catalogue: `marketing.view` and `marketing.spend`. The frontend also lists
-`marketing.campaign` and `marketing.connect`. They are not used by this feature (no campaigns are sent, and
-connecting a channel is managing its intake key in the leads feature).
+`marketing.campaign` and `marketing.connect`. `marketing:campaign` is now the permission for the Campaign
+page (lists, segments, campaigns, templates, content, automations; docs/CAMPAIGNS.md). `marketing.connect` is
+not used (connecting a channel is managing its intake key in the leads feature).
 
 ## 8. Connectors later (what must not change)
 

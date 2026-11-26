@@ -507,7 +507,8 @@ async def test_template_rules(api: AsyncClient, site: Setup) -> None:
     )
     assert unknown["error"]["message"] == (
         "Unknown placeholder {price}. Use only {first_name}, {last_name}, {project_name}, "
-        "{owner_name}."
+        "{owner_name}, {project_city}, {project_address}, {visit_date}, {visit_time}, "
+        "{visit_host}."
     )
     clash = await template(api, site, name="  OPEN house INVITE ", status=409)
     assert clash["error"]["message"] == "A template with this name already exists."

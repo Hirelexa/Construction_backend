@@ -21,6 +21,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,13 +29,18 @@ from app.core.config import Settings
 from app.core.mailer import Email, EmailSender
 from app.modules.outreach.models import MessageTemplate, OutreachMessage
 from app.modules.outreach.rendering import (
+    LinkTarget,
     UnsubscribeTarget,
     Values,
     email_footer,
+    link_token,
     render,
     render_subject,
     skip_reason,
     unsubscribe_token,
+    uses_visit,
+    visit_text,
+    with_links,
 )
 from app.modules.outreach.repository import LeadFacts, OutreachRepository
 from app.modules.voice.interface import start_lead_call
@@ -124,8 +130,12 @@ class Dispatcher:
         leads = await self.repo.leads(lead_ids)
         consents = await self.repo.consent_map(lead_ids)
         templates = await self.repo.templates_by_id([r.template_id for r in rows if r.template_id])
-        projects = await self.repo.project_names([r.project_id for r in rows])
+        projects = await self.repo.project_facts([r.project_id for r in rows])
         owners = await self.repo.user_names(None, [lead.owner_id for lead in leads.values()])
+        visits = await self.repo.visits([r.site_visit_id for r in rows if r.site_visit_id])
+        assets = await self.repo.assets_by_id(
+            [a for t in templates.values() for a in (t.asset_ids or ())]
+        )
         for row in rows:
             lead = leads.get(row.lead_id)
             reason = (
@@ -146,14 +156,31 @@ class Dispatcher:
             if template is None or template.archived:
                 self._fail(row, "The template was archived before the message went out.", report)
                 continue
-            project_name = projects.get(row.project_id, "")
+            if template.approval != "approved":
+                self._fail(row, "The template was changed and is not approved any more.", report)
+                continue
+            project = projects.get(row.project_id)
+            project_name = project.name if project else ""
+            visit = visits.get(row.site_visit_id) if row.site_visit_id else None
+            if uses_visit(template.subject, template.body) and (
+                visit is None or visit.status != "scheduled"
+            ):
+                self._fail(
+                    row, "The site visit this message is about is no longer planned.", report
+                )
+                continue
             values = Values.of(
                 first_name=lead.first_name,
                 last_name=lead.last_name,
                 project_name=project_name,
                 owner_name=owners.get(lead.owner_id) if lead.owner_id else None,
+                project_city=project.city if project else None,
+                project_address=project.address if project else None,
+                visit=visit_text(visit.scheduled_at, project.timezone, visit.host_name)
+                if visit is not None and project is not None
+                else None,
             )
-            row.body = render(template.body, values)
+            row.body = with_links(render(template.body, values), self._links(row, template, assets))
             row.subject = render_subject(template.subject, values) if template.subject else None
             row.attempts += 1
             try:
@@ -171,6 +198,22 @@ class Dispatcher:
             else:
                 row.error = None
                 report.sent += 1
+
+    def _links(
+        self, row: OutreachMessage, template: MessageTemplate, assets: dict[uuid.UUID, Any]
+    ) -> list[tuple[str, str]]:
+        """One tracked link per usable content item of the template (archived or not yet
+        scanned items are left out)."""
+        base = self.settings.app_base_url.rstrip("/")
+        secret = self.settings.jwt_secret.get_secret_value()
+        links = []
+        for asset_id in template.asset_ids or ():
+            asset = assets.get(asset_id)
+            if asset is None or asset.archived or asset.scan_status != "clean":
+                continue
+            token = link_token(secret, LinkTarget(row.organization_id, row.id, asset.id))
+            links.append((asset.name, f"{base}/l/{token}"))
+        return links
 
     async def _deliver(
         self, row: OutreachMessage, lead: LeadFacts, template: MessageTemplate, project_name: str

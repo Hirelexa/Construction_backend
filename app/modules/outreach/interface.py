@@ -9,14 +9,16 @@ commits.
 
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.modules.outreach.dispatcher import LABELS
+from app.modules.outreach.rendering import uses_visit
 from app.modules.outreach.repository import OutreachRepository
-from app.modules.outreach.sending import delivery_for
+from app.modules.outreach.sending import VISIT_ONLY, delivery_for
+from app.modules.outreach.templates import approval_problem
 
 # Why a lead was not messaged, in a sentence (the codes are ``rendering.skip_reason``'s).
 SKIP_TEXT = {
@@ -25,6 +27,9 @@ SKIP_TEXT = {
     "no_consent": "No {channel} consent recorded.",
     "no_phone": "No phone number.",
     "no_email": "No email address.",
+    "cancelled": "Stopped before it went out.",
+    "customer": "Already a customer (booked).",
+    "recently_contacted": "Contacted recently by another campaign or automation.",
 }
 
 
@@ -48,8 +53,12 @@ async def template_problem(
     project: uuid.UUID,
     template_id: uuid.UUID,
     channel: str,
+    *,
+    about_visit: bool | None = None,
 ) -> str | None:
-    """Why this template cannot be used to send on ``channel``; None when it can."""
+    """Why this template cannot be used to send on ``channel``; None when it can. It has to be
+    approved; with ``about_visit`` False (a message that is not about one site visit) it may not
+    use the visit placeholders."""
     template = await OutreachRepository(session).template(org, project, template_id)
     if template is None:
         return "Choose a template of this project."
@@ -60,6 +69,11 @@ async def template_problem(
         )
     if template.archived:
         return "This template is archived. Restore it or choose another."
+    problem = approval_problem(template)
+    if problem is not None:
+        return problem
+    if about_visit is False and uses_visit(template.subject, template.body):
+        return VISIT_ONLY
     return None
 
 
@@ -73,11 +87,13 @@ async def queue_lead_messages(
     channel: str,
     template_id: uuid.UUID | None,
     lead_ids: Sequence[uuid.UUID],
+    site_visits: Mapping[uuid.UUID, uuid.UUID] | None = None,
 ) -> dict[uuid.UUID, str | None]:
     """Queue one message on ``channel`` (``call``: an AI call, no template) for each lead, marked
-    with the automation. Returns, per lead, None when it was queued or the skip reason code.
-    ``ValueError`` (with a sentence) when the channel is not set up on this server or the template
-    cannot be used: nothing is written then."""
+    with the automation and, from ``site_visits``, the visit it is about (the visit placeholders
+    are filled from it when the message goes out). Returns, per lead, None when it was queued or
+    the skip reason code. ``ValueError`` (with a sentence) when the channel is not set up on this
+    server or the template cannot be used: nothing is written then."""
     if not lead_ids:
         return {}
     if not channel_ready(settings, channel):
@@ -87,11 +103,13 @@ async def queue_lead_messages(
     else:
         if template_id is None:
             raise ValueError("A message needs a template.")
-        problem = await template_problem(session, org, project, template_id, channel)
+        problem = await template_problem(
+            session, org, project, template_id, channel, about_visit=bool(site_visits) or None
+        )
         if problem is not None:
             raise ValueError(problem)
     written = await OutreachRepository(session).queue_for_leads(
-        org, project, automation_id, channel, template_id, lead_ids
+        org, project, automation_id, channel, template_id, lead_ids, site_visits
     )
     return {i: written.get(i, "lead_unavailable") for i in lead_ids}
 

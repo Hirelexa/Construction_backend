@@ -153,3 +153,16 @@ is returned. Another organization's project returns 404. Wrong parameters, `from
 Tests: `tests/test_analytics_api.py` (funnel and costs, first response, previous period, trend, null ratios,
 first versus last touch with every column adding up to the totals, folding past the row limit, campaign rows,
 permissions, tenancy, period checks).
+
+## Later additions
+
+- `revenue`: the agreement value of the leads' live bookings (no GST or parking lines); `roas` = revenue ÷
+  spend (null when no spend). On the funnel, every source row, the totals and every campaign row.
+- `contact_rate` and `qualification_rate`: contacted ÷ leads and qualified ÷ leads.
+- Overview `visits`: site visits of the period's leads that were not cancelled, the no-shows among them,
+  and `no_show_rate`.
+- `attribution=linear`: each real arrival of a person (the lead's own source plus each duplicate that is
+  not just "possible") gets an equal share of the lead, so a lead's shares add up to 1 and the rows still
+  add up to the totals. Counts are then decimals (2 places).
+- Campaign rows: `sent` and `delivered` (from the app, or the hand-recorded numbers when larger),
+  `responded` (recorded) and `response_rate` = responded ÷ delivered (or sent).

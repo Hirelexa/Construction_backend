@@ -33,6 +33,7 @@ from app.modules.analytics.schemas import (
     Totals,
     TrendOut,
     TrendPoint,
+    Visits,
 )
 from app.modules.auth.dependencies import AuthContext
 
@@ -49,19 +50,27 @@ def _money(value: Decimal) -> Decimal:
     return value.quantize(_CENT, rounding=ROUND_HALF_UP)
 
 
-def _per(spend: Decimal | None, count: int) -> Decimal | None:
-    return None if spend is None or count == 0 else _money(spend / count)
+def _per(spend: Decimal | None, count: float) -> Decimal | None:
+    return None if spend is None or count == 0 else _money(spend / Decimal(str(count)))
 
 
-def _ratio(part: int, whole: int) -> Decimal | None:
-    return None if whole == 0 else (Decimal(part) / whole).quantize(_RATIO, ROUND_HALF_UP)
+def _ratio(part: float, whole: float) -> Decimal | None:
+    if whole == 0:
+        return None
+    return (Decimal(str(part)) / Decimal(str(whole))).quantize(_RATIO, ROUND_HALF_UP)
 
 
 def _hours(seconds: Any) -> Decimal | None:
     return None if seconds is None else (Decimal(seconds) / _HOUR).quantize(_CENT, ROUND_HALF_UP)
 
 
-def funnel(counts: dict[str, int], spend: Decimal) -> Funnel:
+def _roas(revenue: Decimal, spend: Decimal | None) -> Decimal | None:
+    if spend is None or spend == 0:
+        return None
+    return (revenue / spend).quantize(_CENT, ROUND_HALF_UP)
+
+
+def funnel(counts: dict[str, Any], spend: Decimal, revenue: Decimal = Decimal(0)) -> Funnel:
     return Funnel(
         **counts,
         spend=_money(spend),
@@ -69,11 +78,27 @@ def funnel(counts: dict[str, int], spend: Decimal) -> Funnel:
         cost_per_qualified_lead=_per(spend, counts["qualified"]),
         cost_per_booking=_per(spend, counts["bookings"]),
         lead_to_booking_rate=_ratio(counts["bookings"], counts["leads"]),
+        revenue=_money(revenue),
+        roas=_roas(revenue, spend),
+        contact_rate=_ratio(counts["contacted"], counts["leads"]),
+        qualification_rate=_ratio(counts["qualified"], counts["leads"]),
     )
 
 
-def _counts(row: Any) -> dict[str, int]:
-    return {name: int(getattr(row, name) or 0) for name in FUNNEL}
+def _count(value: Any) -> int | float:
+    """A whole count, or a linear share rounded to 2 places."""
+    number = Decimal(value or 0)
+    if number == number.to_integral_value():
+        return int(number)
+    return float(number.quantize(_CENT, ROUND_HALF_UP))
+
+
+def _counts(row: Any) -> dict[str, Any]:
+    return {name: _count(getattr(row, name)) for name in FUNNEL}
+
+
+def _revenue(row: Any) -> Decimal:
+    return Decimal(getattr(row, "revenue", 0) or 0)
 
 
 def bucket_start(day: date, interval: str) -> date:
@@ -112,9 +137,15 @@ class AnalyticsService:
     async def _totals(self, org: uuid.UUID, project_id: uuid.UUID, period: Period) -> Totals:
         row = await self.repo.funnel(org, project_id, period)
         counts = _counts(row)
-        base = funnel(counts, await self.repo.spend(org, project_id, period))
+        base = funnel(counts, await self.repo.spend(org, project_id, period), _revenue(row))
+        seen = await self.repo.visits(org, project_id, period)
         return Totals(
             **base.model_dump(),
+            visits=Visits(
+                planned=int(seen.planned),
+                no_shows=int(seen.no_shows),
+                no_show_rate=_ratio(int(seen.no_shows), int(seen.planned)),
+            ),
             first_response=FirstResponse(
                 responded=int(row.responded),
                 median_hours=_hours(row.median_seconds),
@@ -166,12 +197,14 @@ class AnalyticsService:
             names = await self.repo.source_names(org, [uuid.UUID(r.k) for r in rows if r.k])
         out: list[SourceRow] = []
         for r in rows:
-            base = funnel(_counts(r), Decimal(r.spend))
+            base = funnel(_counts(r), Decimal(r.spend), _revenue(r))
             label = (names.get(r.k) if group_by == "source" else r.label) if r.k else None
             out.append(SourceRow(**base.model_dump(), key=r.k or None, label=label or OTHER))
         # Biggest first; the "Other / not set" row last.
         out.sort(key=lambda s: (s.key is None, -s.leads, -s.spend, s.label.lower()))
-        total_counts = {name: sum(getattr(s, name) for s in out) for name in FUNNEL}
+        total_counts = {
+            name: _count(sum(Decimal(str(getattr(s, name))) for s in out)) for name in FUNNEL
+        }
         return SourcesOut(
             date_from=period.start,
             date_to=period.end,
@@ -179,7 +212,11 @@ class AnalyticsService:
             attribution=attribution,
             group_by=group_by,
             rows=out,
-            total=funnel(total_counts, sum((s.spend for s in out), Decimal(0))),
+            total=funnel(
+                total_counts,
+                sum((s.spend for s in out), Decimal(0)),
+                sum((s.revenue for s in out), Decimal(0)),
+            ),
             folded=sum(int(r.folded) for r in rows),
         )
 
@@ -207,10 +244,10 @@ class AnalyticsService:
                 TrendPoint(
                     start=max(start, period.start),
                     end=min(following, period.end),
-                    leads=counts["leads"],
-                    qualified=counts["qualified"],
-                    site_visits=counts["site_visits"],
-                    bookings=counts["bookings"],
+                    leads=int(counts["leads"]),
+                    qualified=int(counts["qualified"]),
+                    site_visits=int(counts["site_visits"]),
+                    bookings=int(counts["bookings"]),
                     spend=_money(spend.get(start, Decimal(0))),
                 )
             )
@@ -254,6 +291,10 @@ class AnalyticsService:
         elif r.tracked is not None:
             spend, spend_basis = Decimal(r.tracked), "tracked"
         counts = _counts(r)
+        revenue = _revenue(r)
+        sent = max(int(r.app_sent or 0), int(r.sent or 0))
+        delivered = max(int(r.app_delivered or 0), int(r.delivered or 0))
+        responded = None if r.responded is None else int(r.responded)
         return CampaignRow(
             id=r.id,
             name=r.name,
@@ -269,4 +310,10 @@ class AnalyticsService:
             spend_basis=spend_basis,
             cost_per_qualified_lead=_per(spend, counts["qualified"]),
             cost_per_booking=_per(spend, counts["bookings"]),
+            revenue=_money(revenue),
+            roas=_roas(revenue, spend),
+            sent=sent,
+            delivered=delivered,
+            responded=responded,
+            response_rate=None if responded is None else _ratio(responded, delivered or sent),
         )

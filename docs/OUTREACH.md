@@ -152,4 +152,27 @@ Locally nothing reaches a real person: WhatsApp and SMS go to the server log (lo
   call, not the message.
 - Inbound replies: a "STOP" reply on WhatsApp or SMS is not read; record it by hand (source `reply`).
 - Sending to a single lead from its page (automations do it per lead, see `docs/AUTOMATIONS.md`).
-- Merging leads does not move consent rows; the lead kept has its own.
+- Merging leads carries consent over per channel: an opt-out on either lead wins; otherwise the kept
+  lead's answer stays and a channel only the merged lead answered is taken over (in
+  the merge transaction).
+
+## 10. Later additions (migrations 0032, 0033)
+
+- **Consent for many leads:** `POST /lead-consents/bulk` `{lead_ids (≤500) | list_id, channel, status,
+  source, note, replace_opt_outs}` (`marketing:campaign`). One statement; an existing opt-out is kept
+  unless `replace_opt_outs`; one activity per changed lead; the audit log gets counts only.
+- **Template approval:** with the project setting on, a new or rewritten template is `pending` until
+  someone other than its last writer approves it (`POST /message-templates/{id}/approval`). Sends,
+  planned sends and automations refuse templates that are not approved.
+- **Placeholders:** `{project_city}`, `{project_address}` everywhere; `{visit_date}`, `{visit_time}`,
+  `{visit_host}` only in automations on a site visit trigger (the message stores `site_visit_id` and is
+  rendered at send time in the project timezone, so a rescheduled visit shows the new time).
+- **Content library:** `GET /campaign-assets`, `POST /campaign-assets/links` (video or page, https),
+  `POST /campaign-assets/files` (PDF/PNG/JPEG ≤10 MB through `core.files`, virus scanned by
+  `run-campaigns` before use), `PATCH /campaign-assets/{id}` (rename, archive), `GET …/{id}/file`.
+  A template carries up to 3 (`asset_ids`); each message gets one signed link per item,
+  `{APP_BASE_URL}/l/{token}` (ids only, HMAC like the unsubscribe link). The public
+  `GET /api/v1/links/{token}` (rate limited) records the first open per message and item
+  (`outreach_clicks`) and redirects to the page or serves the file.
+- **A lead's messages:** `GET /leads/{id}/messages` (`sales:view` and lead visibility): channel, status,
+  skip reason, campaign or automation, template, times. Never the text or the address.

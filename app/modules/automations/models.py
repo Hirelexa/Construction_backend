@@ -41,6 +41,7 @@ TRIGGER_TYPES = (
     "site_visit_completed",
     "site_visit_missed",
     "booking_confirmed",
+    "ai_call_completed",
 )
 RUN_STATUSES = ("done", "partial", "failed", "skipped", "baseline")
 

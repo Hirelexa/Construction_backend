@@ -27,7 +27,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import CITEXT
+from sqlalchemy.dialects.postgresql import ARRAY, CITEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -114,6 +114,7 @@ class MessageTemplate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint(f"approval IN ({_sql(APPROVALS)})", name="approval"),
         CheckConstraint("char_length(approval_note) <= 300", name="approval_note"),
+        CheckConstraint("cardinality(asset_ids) <= 3", name="asset_ids"),
         UniqueConstraint("project_id", "name", name="uq_message_templates_project_id_name"),
         UniqueConstraint(
             "id", "project_id", "organization_id", name="uq_message_templates_id_project"
@@ -139,13 +140,15 @@ class MessageTemplate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
     # Maker-checker (0032): when the project asks for approval, a new or rewritten template is
     # ``pending`` until someone other than its last writer (``changed_by``) approves it.
-    approval: Mapped[str] = mapped_column(
-        String(10), server_default="approved", default="approved"
-    )
+    approval: Mapped[str] = mapped_column(String(10), server_default="approved", default="approved")
     approval_note: Mapped[str] = mapped_column(String(300), server_default="", default="")
     approved_by: Mapped[uuid.UUID | None] = _user()
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     changed_by: Mapped[uuid.UUID | None] = _user()
+    # Content library items sent with it as tracked links (0033), at most 3.
+    asset_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(Uuid), server_default=text("'{}'::uuid[]"), default=list
+    )
 
 
 class OutreachMessage(UUIDPrimaryKeyMixin, Base):
@@ -329,3 +332,95 @@ class ScheduledSend(UUIDPrimaryKeyMixin, Base):
     created_by: Mapped[uuid.UUID | None] = _user()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+ASSET_KINDS = ("brochure", "floor_plan", "image", "price_list", "video", "other")
+SCAN_STATUSES = ("pending", "clean", "infected")
+MAX_TEMPLATE_ASSETS = 3
+
+
+class CampaignAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """The project's content library (0033): a brochure, floor plan, image or price list stored
+    as a file (PDF, PNG, JPEG through ``core.files``), or a video or page as a link. A template
+    carries up to 3; each message then gets its own tracked link to each one."""
+
+    __tablename__ = "campaign_assets"
+    __table_args__ = (
+        CheckConstraint("char_length(name) BETWEEN 1 AND 120", name="name"),
+        CheckConstraint(f"kind IN ({_sql(ASSET_KINDS)})", name="kind"),
+        CheckConstraint(f"scan_status IN ({_sql(SCAN_STATUSES)})", name="scan_status"),
+        CheckConstraint("(url IS NULL) <> (storage_key IS NULL)", name="file_or_link"),
+        CheckConstraint(
+            "url IS NULL OR (char_length(url) <= 500 AND url ~ '^https?://')", name="url"
+        ),
+        CheckConstraint("size_bytes IS NULL OR size_bytes > 0", name="size"),
+        UniqueConstraint("project_id", "name", name="uq_campaign_assets_project_id_name"),
+        UniqueConstraint(
+            "id", "project_id", "organization_id", name="uq_campaign_assets_id_project"
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_campaign_assets_project_id_projects",
+        ),
+        Index(
+            "ix_campaign_assets_pending",
+            "created_at",
+            postgresql_where=text("scan_status = 'pending'"),
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(CITEXT)
+    kind: Mapped[str] = mapped_column(String(12))
+    url: Mapped[str | None] = mapped_column(String(500))
+    storage_key: Mapped[str | None] = mapped_column(String(80))
+    file_name: Mapped[str | None] = mapped_column(String(255))
+    content_type: Mapped[str | None] = mapped_column(String(60))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    # A file waits for the virus scan (``run-campaigns``) before anyone can open it; a link is
+    # ``clean`` from the start.
+    scan_status: Mapped[str] = mapped_column(String(10), server_default="clean", default="clean")
+    archived: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
+    created_by: Mapped[uuid.UUID | None] = _user()
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+
+
+class OutreachClick(UUIDPrimaryKeyMixin, Base):
+    """A lead opened a tracked link in a message (0033): the first open per message and asset is
+    kept, so counts are people, not reloads."""
+
+    __tablename__ = "outreach_clicks"
+    __table_args__ = (
+        UniqueConstraint("message_id", "asset_id", name="uq_outreach_clicks_message_id_asset_id"),
+        ForeignKeyConstraint(
+            ["message_id"],
+            ["outreach_messages.id"],
+            ondelete="CASCADE",
+            name="fk_outreach_clicks_message_id_outreach_messages",
+        ),
+        ForeignKeyConstraint(
+            ["asset_id", "project_id", "organization_id"],
+            [
+                "campaign_assets.id",
+                "campaign_assets.project_id",
+                "campaign_assets.organization_id",
+            ],
+            ondelete="CASCADE",
+            name="fk_outreach_clicks_asset_id_campaign_assets",
+        ),
+        Index("ix_outreach_clicks_campaign_id", "campaign_id"),
+        Index("ix_outreach_clicks_lead_id", "lead_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    message_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    asset_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    lead_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    campaign_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    automation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    clicked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

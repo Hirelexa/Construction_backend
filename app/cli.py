@@ -32,6 +32,10 @@
   docs/AUTOMATIONS.md): at most 500 leads per automation per run, each lead once per trigger event
   (a unique run row), so it is safe to run twice at once. Messages and calls it queues go out with
   ``send-messages``. Run it every minute; it needs a database role that sees every organization.
+- ``run-campaigns`` runs the campaigns' calendar (docs/CAMPAIGNS.md): scheduled campaigns start on
+  their start date (members fixed then), running ones complete after their end date, recurring ones
+  get their next occurrence, and planned sends that are due are queued for ``send-messages``. Run
+  it every minute; bounded, ``SKIP LOCKED``, and it needs a role that sees every organization.
 """
 
 import argparse
@@ -494,6 +498,18 @@ async def run_automations(settings: Settings) -> str:
         await engine.dispose()
 
 
+async def run_campaigns(settings: Settings) -> str:
+    from app.modules.outreach.scheduling import run_campaign_schedule
+
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            report = await run_campaign_schedule(session, settings)
+        return report.text()
+    finally:
+        await engine.dispose()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -534,6 +550,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "send-messages", help="send queued campaign messages and place queued AI calls"
     )
     commands.add_parser("run-automations", help="run every active automation once")
+    commands.add_parser(
+        "run-campaigns", help="start, complete and repeat campaigns; queue planned sends"
+    )
     args = parser.parse_args(argv)
 
     if args.command == "register-organization":
@@ -588,6 +607,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "run-automations":
         sys.stdout.write(asyncio.run(run_automations(get_settings())) + "\n")
+        return 0
+    if args.command == "run-campaigns":
+        sys.stdout.write(asyncio.run(run_campaigns(get_settings())) + "\n")
         return 0
 
     try:

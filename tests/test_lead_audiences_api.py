@@ -215,7 +215,7 @@ async def test_a_segment_follows_the_leads(api: AsyncClient, site: Setup) -> Non
     a, _, c = await three_leads(api, site)
     preview = site.path("/lead-segments/preview")
     count = await ok(await call(api, "POST", preview, ADMIN, json={"rules": {"rating": ["Hot"]}}))
-    assert count == {"count": 2}
+    assert count == {"count": 2, "of_total": 3}
     hot = await make_segment(api, site, {"rating": ["Hot"], "status": []})
     assert hot["rules"] == {"rating": ["Hot"]}  # empty conditions are not stored
     assert hot["member_count"] == 2

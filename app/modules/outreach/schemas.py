@@ -171,9 +171,12 @@ class TemplateCreate(BaseModel):
     subject: Subject = None
     body: Body
     provider_template_id: ProviderTemplateId = None
+    # Content library items sent as tracked links under the text (at most 3).
+    asset_ids: list[uuid.UUID] = Field(default=[], max_length=3)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        self.asset_ids = list(dict.fromkeys(self.asset_ids))
         if self.channel == "email" and self.subject is None:
             raise ValueError("An email template needs a subject.")
         if self.channel != "email" and self.subject is not None:
@@ -196,6 +199,7 @@ class TemplateUpdate(BaseModel):
     body: Body | None = None
     provider_template_id: ProviderTemplateId = None
     archived: bool | None = None
+    asset_ids: list[uuid.UUID] | None = Field(default=None, max_length=3)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -229,6 +233,7 @@ class TemplateOut(BaseModel):
     approved_at: datetime | None
     changed_by_name: str | None = None
     uses_visit: bool = False  # uses {visit_date}, {visit_time} or {visit_host}
+    asset_ids: list[uuid.UUID] = []
 
 
 class ApprovalIn(BaseModel):
@@ -249,6 +254,7 @@ class PreviewRequest(BaseModel):
     channel: TemplateChannel | None = None
     subject: Annotated[str, StringConstraints(max_length=200)] | None = None
     body: Annotated[str, StringConstraints(max_length=4000)] | None = None
+    asset_ids: list[uuid.UUID] = Field(default=[], max_length=3)  # for text being written
     lead_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
@@ -350,10 +356,19 @@ class SentFromApp(BaseModel):
     delivered: int
 
 
+class AssetClicks(BaseModel):
+    """People who opened one content link of the campaign's messages (first open per message)."""
+
+    asset_id: uuid.UUID
+    name: str
+    people: int
+
+
 class MessagesPage(BaseModel):
     summary: list[ChannelSummary]
     sent_from_app: SentFromApp
     calls: list[CallResult] = []
+    clicks: list[AssetClicks] = []
     items: list[MessageRow]
     next_cursor: str | None
 
@@ -426,3 +441,47 @@ class UnsubscribeOut(BaseModel):
 
     project_name: str
     unsubscribed: bool
+
+
+# --- the content library (0033) -------------------------------------------------------------------
+
+AssetKind = Literal["brochure", "floor_plan", "image", "price_list", "video", "other"]
+AssetName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+AssetUrl = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=500, pattern=r"^https?://[^\s]+$"),
+]
+
+
+class AssetLinkCreate(BaseModel):
+    """A video or page kept as a link (files are uploaded as multipart instead)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: AssetName
+    kind: AssetKind
+    url: AssetUrl
+
+
+class AssetUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: AssetName | None = None
+    kind: AssetKind | None = None
+    archived: bool | None = None
+
+
+class AssetOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    kind: AssetKind
+    url: str | None
+    file_name: str | None
+    content_type: str | None
+    size_bytes: int | None
+    scan_status: Literal["pending", "clean", "infected"]
+    archived: bool
+    created_by_name: str | None
+    created_at: datetime
+    version: int

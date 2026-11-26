@@ -11,7 +11,8 @@ from numbers the team records by hand (sent, delivered, responded, actual spend)
 """
 
 import uuid
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -20,7 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.pagination import Page, PageParams
-from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
+from app.modules.auth.dependencies import (
+    AuthContext,
+    ClientInfo,
+    record_audit,
+    record_system_audit,
+)
 from app.modules.leads.audiences import segment_filters
 from app.modules.leads.models import LeadCampaign, LeadCampaignAudience
 from app.modules.leads.repository import CampaignRepository, LeadFilters, LeadRepository
@@ -57,6 +63,8 @@ ALL_FIELDS = frozenset(
         "tracking_name",
         "audience",
         "recorded",
+        "repeat_every_days",
+        "repeat_until",
     }
 )
 # What may change in each status. Once a campaign runs its audience is fixed; once it is over only
@@ -103,6 +111,8 @@ def _audience_of(row: LeadCampaign, sources: list[LeadCampaignAudience]) -> Audi
         exclude_segments=pick(False, "segment_id"),
         skip_converted=row.skip_converted,
         skip_lost=row.skip_lost,
+        skip_booked=row.skip_booked,
+        skip_contacted_within_days=row.skip_contacted_days,
     )
 
 
@@ -179,6 +189,7 @@ class CampaignService:
             exclude,
             skip_converted=audience.skip_converted,
             skip_lost=audience.skip_lost,
+            skip_booked=audience.skip_booked,
         )
 
     async def preview(
@@ -298,6 +309,9 @@ class CampaignService:
                 actual_spend=row.actual_spend,
             ),
             audience_size=size,
+            repeat_every_days=row.repeat_every_days,
+            repeat_until=row.repeat_until,
+            series_id=row.series_id,
             started_at=row.started_at,
             completed_at=row.completed_at,
             created_by_name=names.get(row.created_by) if row.created_by else None,
@@ -447,6 +461,10 @@ class CampaignService:
             tracking_name=None if engagement else data.tracking_name,
             skip_converted=data.audience.skip_converted,
             skip_lost=data.audience.skip_lost,
+            skip_booked=data.audience.skip_booked,
+            skip_contacted_days=data.audience.skip_contacted_within_days,
+            repeat_every_days=data.repeat_every_days,
+            repeat_until=data.repeat_until,
             created_by=ctx.user.id,
         )
         await self._save(row)
@@ -485,8 +503,15 @@ class CampaignService:
         end = data.end_date if "end_date" in sent else row.end_date
         if start and end and end < start:
             raise UnprocessableError("The end date is before the start date.")
+        every = data.repeat_every_days if "repeat_every_days" in sent else row.repeat_every_days
+        until = data.repeat_until if "repeat_until" in sent else row.repeat_until
+        if until is not None and every is None:
+            raise UnprocessableError("Choose how often it repeats.")
+        if every is not None and start is None:
+            raise UnprocessableError("A recurring campaign needs a start date.")
         for name in (
             "name", "objective", "owner_id", "budget", "start_date", "end_date", "tracking_name",
+            "repeat_every_days", "repeat_until",
         ):  # fmt: skip
             if name in sent:
                 setattr(row, name, getattr(data, name))
@@ -509,6 +534,8 @@ class CampaignService:
             await self.repo.replace_audience(org, project_id, row.id, _sources(data.audience))
             row.skip_converted = data.audience.skip_converted
             row.skip_lost = data.audience.skip_lost
+            row.skip_booked = data.audience.skip_booked
+            row.skip_contacted_days = data.audience.skip_contacted_within_days
         if data.recorded is not None:
             self._record(row, data.recorded)
         row.version += 1
@@ -591,3 +618,165 @@ class CampaignService:
         await self.session.commit()
         await self.session.refresh(row)
         return await self._detail(row)
+
+
+# --- the calendar: what ``run-campaigns`` does in this module ------------------------------------
+
+JOB_LABEL = "Campaign schedule"
+BATCH = 50
+ROUNDS = 20  # at most 1,000 campaigns of each kind per run
+
+
+@dataclass
+class Calendar:
+    started: int = 0
+    completed: int = 0
+    # (the occurrence that started, its next occurrence, days between them)
+    repeated: list[tuple[uuid.UUID, uuid.UUID, int]] = field(default_factory=list)
+
+
+def _occurrence_name(base: str, start: date) -> str:
+    suffix = f" · {start.strftime('%d %b %Y')}"
+    return base[: 120 - len(suffix)].rstrip() + suffix
+
+
+async def live_audience(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, campaign_id: uuid.UUID
+) -> Any:
+    """The lead ids an engagement campaign that has not started would reach now; None when it
+    has started, is not an engagement campaign or has no list or segment yet."""
+    service = CampaignService(session)
+    row = await service.repo.campaign(org, project, campaign_id)
+    if row is None or row.kind != "engagement" or row.started_at is not None:
+        return None
+    sources = await service.repo.audience_rows([row.id])
+    return await service._audience_query(org, project, _audience_of(row, sources))
+
+
+async def _start_due(service: CampaignService, calendar: Calendar) -> None:
+    session, repo = service.session, service.repo
+    after: uuid.UUID | None = None
+    for _ in range(ROUNDS):
+        rows = await repo.due_to_start(BATCH, after)
+        if not rows:
+            return
+        for row in rows:
+            after = row.id
+            fixed = 0
+            if row.kind == "engagement":
+                sources = await repo.audience_rows([row.id])
+                query = await service._audience_query(
+                    row.organization_id, row.project_id, _audience_of(row, sources)
+                )
+                if query is not None:
+                    fixed = await repo.freeze(row.organization_id, row.project_id, row.id, query)
+            row.status, row.started_at = "running", datetime.now(UTC)
+            row.version += 1
+            calendar.started += 1
+            await record_system_audit(
+                session,
+                row.organization_id,
+                label=JOB_LABEL,
+                category="Leads",
+                action="Started campaign",
+                detail=f"{row.name}: {fixed} people" if row.kind == "engagement" else row.name,
+            )
+        await session.commit()
+
+
+async def _complete_due(service: CampaignService, calendar: Calendar) -> None:
+    session, repo = service.session, service.repo
+    for _ in range(ROUNDS):
+        rows = await repo.due_to_complete(BATCH)
+        if not rows:
+            return
+        for row in rows:
+            row.status, row.completed_at = "completed", datetime.now(UTC)
+            row.version += 1
+            calendar.completed += 1
+            await record_system_audit(
+                session,
+                row.organization_id,
+                label=JOB_LABEL,
+                category="Leads",
+                action="Completed campaign",
+                detail=row.name,
+            )
+        await session.commit()
+
+
+async def _repeat_due(service: CampaignService, calendar: Calendar) -> None:
+    """Each recurring campaign that has started gets its next occurrence: a scheduled copy (same
+    audience sources, settings and channels) dated the repeat interval later."""
+    session, repo = service.session, service.repo
+    for _ in range(ROUNDS):
+        rows = await repo.due_to_repeat(BATCH)
+        if not rows:
+            return
+        for row in rows:
+            if row.start_date is None or row.repeat_every_days is None:
+                continue  # the query only picks recurring campaigns with a start date
+            days = int(row.repeat_every_days)
+            start = row.start_date + timedelta(days=days)
+            series = row.series_id or row.id
+            first = (
+                row
+                if series == row.id
+                else await repo.campaign(row.organization_id, row.project_id, series)
+            )
+            base = (first or row).name
+            name = _occurrence_name(base, start)
+            taken = await repo.campaign_name_taken(row.organization_id, row.project_id, name)
+            if taken:
+                name = _occurrence_name(f"{base} {uuid.uuid4().hex[:4]}", start)
+            new = LeadCampaign(
+                organization_id=row.organization_id,
+                project_id=row.project_id,
+                name=name,
+                kind=row.kind,
+                status="scheduled",
+                objective=row.objective,
+                channels=list(row.channels),
+                owner_id=row.owner_id,
+                budget=row.budget,
+                start_date=start,
+                end_date=row.end_date + timedelta(days=days) if row.end_date else None,
+                message=row.message,
+                tracking_name=row.tracking_name,
+                skip_converted=row.skip_converted,
+                skip_lost=row.skip_lost,
+                skip_booked=row.skip_booked,
+                skip_contacted_days=row.skip_contacted_days,
+                repeat_every_days=row.repeat_every_days,
+                repeat_until=row.repeat_until,
+                series_id=series,
+                created_by=row.created_by,
+            )
+            session.add(new)
+            await session.flush()
+            sources = await repo.audience_rows([row.id])
+            await repo.replace_audience(
+                row.organization_id, row.project_id, new.id, _sources(_audience_of(row, sources))
+            )
+            calendar.repeated.append((row.id, new.id, days))
+            await record_system_audit(
+                session,
+                row.organization_id,
+                label=JOB_LABEL,
+                category="Leads",
+                action="Scheduled next campaign occurrence",
+                detail=f"{name} (after {row.name})",
+            )
+        await session.commit()
+
+
+async def advance_campaigns(session: AsyncSession) -> Calendar:
+    """Scheduled campaigns whose start date has come (in their project's timezone) start and fix
+    their members, running ones past their end date complete, and each recurring campaign that
+    started gets its next occurrence. Bounded batches, ``FOR UPDATE SKIP LOCKED``."""
+    service = CampaignService(session)
+    calendar = Calendar()
+    await _start_due(service, calendar)
+    await _complete_due(service, calendar)
+    await _repeat_due(service, calendar)
+    return calendar
