@@ -295,7 +295,12 @@ class InventoryService:
             ]
         else:
             rows = [StatRow(key=k, label=label, count=n) for k, label, n in found]
-        return StatsOut(group_by=group_by, total=sum(r.count for r in rows), rows=rows)
+        return StatsOut(
+            group_by=group_by,
+            total=sum(r.count for r in rows),
+            rows=rows,
+            saleable_area=await self.repo.saleable_area(org, project_id, f),
+        )
 
     async def unit_detail(
         self, ctx: AuthContext, project_id: uuid.UUID, unit_id: uuid.UUID, *, history: bool

@@ -381,6 +381,8 @@ class StatsOut(BaseModel):
     group_by: Literal["status", "tower", "unit_type"]
     total: int
     rows: list[StatRow]
+    # The saleable area of the filtered flats, in square feet.
+    saleable_area: Decimal = Decimal(0)
 
 
 # --- transitions -----------------------------------------------------------------------------

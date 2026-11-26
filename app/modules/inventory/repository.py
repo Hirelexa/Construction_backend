@@ -247,6 +247,15 @@ class InventoryRepository:
         )
         return int(await self.session.scalar(statement) or 0)
 
+    async def saleable_area(self, org: uuid.UUID, project: uuid.UUID, f: UnitFilters) -> Decimal:
+        statement = apply_unit_filters(
+            select(func.coalesce(func.sum(Unit.saleable_area), 0))
+            .select_from(Unit)
+            .where(_mine(org, project)),
+            f,
+        )
+        return Decimal(await self.session.scalar(statement) or 0)
+
     async def list_units(
         self,
         org: uuid.UUID,
