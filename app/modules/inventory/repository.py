@@ -20,6 +20,7 @@ from sqlalchemy import (
     func,
     insert,
     literal,
+    literal_column,
     select,
     text,
     update,
@@ -70,6 +71,11 @@ class UnitFilters:
     price_min: Decimal | None = None
     price_max: Decimal | None = None
     q: str | None = None
+    floor: Sequence[int] = field(default_factory=tuple)
+    area_min: Decimal | None = None
+    area_max: Decimal | None = None
+    label: Sequence[str] = field(default_factory=tuple)
+    mortgaged: bool | None = None
 
 
 def apply_unit_filters(statement: Select[Any], f: UnitFilters) -> Select[Any]:
@@ -89,6 +95,16 @@ def apply_unit_filters(statement: Select[Any], f: UnitFilters) -> Select[Any]:
         statement = statement.where(f.price_min <= PRICE)
     if f.price_max is not None:
         statement = statement.where(f.price_max >= PRICE)
+    if f.floor:
+        statement = statement.where(Unit.floor.in_(f.floor))
+    if f.area_min is not None:
+        statement = statement.where(Unit.saleable_area >= f.area_min)
+    if f.area_max is not None:
+        statement = statement.where(Unit.saleable_area <= f.area_max)
+    if f.label:
+        statement = statement.where(Unit.labels.overlap(list(f.label)))
+    if f.mortgaged is not None:
+        statement = statement.where(Unit.is_mortgaged.is_(f.mortgaged))
     if f.q:
         escaped = f.q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         statement = statement.where(Unit.number.ilike(f"%{escaped}%", escape="\\"))
@@ -111,16 +127,31 @@ _GRID = (
     Unit.saleable_area,
     PRICE.label("price"),
 )
-_FULL = (
+_FULL: tuple[Any, ...] = (
     *_GRID,
     Tower.name.label("tower_name"),
     UnitType.name.label("unit_type_name"),
+    UnitType.bedrooms.label("bedrooms"),
     Unit.view_label,
     Unit.carpet_area,
     Unit.base_rate,
     Unit.floor_rise_amount,
     Unit.view_charge_amount,
     Unit.version,
+    Unit.labels,
+    Unit.is_mortgaged,
+    Unit.is_corner,
+    Unit.ready_to_move_in,
+    Unit.corpus_fund,
+    Unit.maintenance_deposit,
+    Unit.north,
+    Unit.south,
+    Unit.east,
+    Unit.west,
+    Unit.associate_id,
+    literal_column("(SELECT u.name FROM users u WHERE u.id = units.associate_id)").label(
+        "associate_name"
+    ),
 )
 
 
@@ -199,6 +230,15 @@ class InventoryRepository:
         self.session.add(entity)
         await self.session.flush()
 
+    async def add_all(self, entities: Sequence[Any]) -> None:
+        self.session.add_all(entities)
+        await self.session.flush()
+
+    async def add_units(self, rows: list[dict[str, Any]]) -> None:
+        """Insert many units in one statement batch (the structure generator)."""
+        if rows:
+            await self.session.execute(insert(Unit), rows)
+
     # --- units: reads ------------------------------------------------------------------------
 
     async def count_units(self, org: uuid.UUID, project: uuid.UUID, f: UnitFilters) -> int:
@@ -206,6 +246,15 @@ class InventoryRepository:
             select(func.count()).select_from(Unit).where(_mine(org, project)), f
         )
         return int(await self.session.scalar(statement) or 0)
+
+    async def saleable_area(self, org: uuid.UUID, project: uuid.UUID, f: UnitFilters) -> Decimal:
+        statement = apply_unit_filters(
+            select(func.coalesce(func.sum(Unit.saleable_area), 0))
+            .select_from(Unit)
+            .where(_mine(org, project)),
+            f,
+        )
+        return Decimal(await self.session.scalar(statement) or 0)
 
     async def list_units(
         self,
@@ -370,6 +419,55 @@ class InventoryRepository:
         )
         return result.scalar_one_or_none()
 
+    async def update_details(
+        self, org: uuid.UUID, project: uuid.UUID, unit_id: uuid.UUID, values: dict[str, Any]
+    ) -> str | None:
+        """The flat's number when it was updated, else None. Not versioned and not frozen: these
+        facts and tags do not price the flat."""
+        result = await self.session.execute(
+            update(Unit)
+            .where(_mine(org, project), Unit.id == unit_id)
+            .values(**values, updated_at=func.now())
+            .returning(Unit.number)
+        )
+        return result.scalar_one_or_none()
+
+    async def active_user(self, org: uuid.UUID, user_id: uuid.UUID) -> bool:
+        found = await self.session.scalar(
+            text(
+                "SELECT 1 FROM users WHERE id = :u AND organization_id = :o AND status = 'active'"
+            ),
+            {"u": user_id, "o": org},
+        )
+        return found is not None
+
+    async def bulk_labels(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        ids: Sequence[uuid.UUID],
+        add: Sequence[str],
+        remove: Sequence[str],
+    ) -> int:
+        """Add and remove labels on many flats in one statement. A flat keeps at most 20 labels."""
+        result = await self.session.execute(
+            text(
+                "UPDATE units SET updated_at = now(), labels = ARRAY(SELECT DISTINCT l FROM "
+                "unnest(units.labels || CAST(:add AS text[])) AS l "
+                "WHERE l <> ALL (CAST(:remove AS text[])) ORDER BY l) "
+                "WHERE organization_id = :org AND project_id = :project AND id = ANY(:ids) "
+                "RETURNING id"
+            ),
+            {
+                "org": org,
+                "project": project,
+                "ids": list(ids),
+                "add": list(add),
+                "remove": list(remove),
+            },
+        )
+        return len(result.all())
+
     async def delete_unit(self, unit: Unit) -> None:
         await self.session.delete(unit)
         await self.session.flush()
@@ -519,11 +617,17 @@ class InventoryRepository:
         unit_id: uuid.UUID | None,
         limit: int,
         offset: int,
+        vehicle_type: str | None = None,
+        floors: Sequence[int] = (),
     ) -> tuple[Sequence[Row[Any]], int]:
         def narrow(statement: Select[Any]) -> Select[Any]:
             statement = statement.where(
                 ParkingSlot.organization_id == org, ParkingArea.project_id == project
             )
+            if vehicle_type:
+                statement = statement.where(ParkingSlot.vehicle_type == vehicle_type)
+            if floors:
+                statement = statement.where(ParkingSlot.floor.in_(floors))
             if area_id:
                 statement = statement.where(ParkingSlot.area_id == area_id)
             if status:
@@ -562,6 +666,8 @@ class InventoryRepository:
                 ParkingSlot.area_id,
                 ParkingArea.name.label("area_name"),
                 ParkingSlot.bay_number,
+                ParkingSlot.vehicle_type,
+                ParkingSlot.floor,
                 ParkingSlot.status,
                 ParkingSlot.unit_id,
                 Unit.number.label("unit_number"),

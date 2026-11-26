@@ -5,12 +5,15 @@ organization; another organization's ids return 404. Each endpoint keeps its own
 permission and limit.
 """
 
+import csv
+import io
 import uuid
+from collections.abc import Iterator
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.deps import SessionDep
 from app.core.errors import AppError, ErrorResponse
@@ -22,9 +25,13 @@ from app.modules.auth.dependencies import (
     require_any_permission,
     require_permission,
 )
+from app.modules.inventory.generator import StructureGenerator
 from app.modules.inventory.importer import MAX_BYTES
+from app.modules.inventory.milestones import router as milestones_router
 from app.modules.inventory.repository import UnitFilters
 from app.modules.inventory.schemas import (
+    BulkLabels,
+    BulkLabelsResult,
     Facing,
     ImportReport,
     ParkingAreaCreate,
@@ -34,6 +41,8 @@ from app.modules.inventory.schemas import (
     ParkingSlotOut,
     ParkingSlotUpdate,
     StatsOut,
+    StructureGenerate,
+    StructureGenerated,
     StructureOut,
     TowerCreate,
     TowerOut,
@@ -42,6 +51,7 @@ from app.modules.inventory.schemas import (
     TransitionResult,
     UnitCreate,
     UnitDetail,
+    UnitDetailsUpdate,
     UnitFull,
     UnitGrid,
     UnitStatus,
@@ -53,6 +63,43 @@ from app.modules.inventory.schemas import (
 from app.modules.inventory.service import InventoryService
 
 GRID_MAX_LIMIT = 1000
+
+
+def _csv(rows: list[list[Any]]) -> Iterator[str]:
+    """The export as CSV text. A cell a spreadsheet could read as a formula gets a leading quote."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(EXPORT_HEADER)
+    for row in rows:
+        writer.writerow(
+            [
+                "'" + str(c) if isinstance(c, str) and c.startswith(("=", "+", "-", "@")) else c
+                for c in row
+            ]
+        )
+    yield buffer.getvalue()
+
+
+EXPORT_HEADER = [
+    "Flat no",
+    "Tower",
+    "Floor",
+    "Type",
+    "Facing",
+    "Total area (sq ft)",
+    "Status",
+    "Labels",
+    "Mortgaged",
+    "Corner",
+    "Ready to move in",
+    "Corpus fund",
+    "Maintenance deposit",
+    "North",
+    "South",
+    "East",
+    "West",
+    "Associate",
+]
 
 
 class UnsupportedMediaTypeError(AppError):
@@ -104,6 +151,11 @@ def unit_filters(
     price_min: Annotated[Decimal | None, Query(ge=0)] = None,
     price_max: Annotated[Decimal | None, Query(ge=0)] = None,
     q: Annotated[str | None, Query(max_length=30)] = None,
+    floor: Annotated[list[int] | None, Query()] = None,
+    area_min: Annotated[Decimal | None, Query(ge=0)] = None,
+    area_max: Annotated[Decimal | None, Query(ge=0)] = None,
+    label: Annotated[list[str] | None, Query()] = None,
+    mortgaged: Annotated[bool | None, Query()] = None,
 ) -> UnitFilters:
     return UnitFilters(
         tower_id=tuple(tower_id or ()),
@@ -115,6 +167,11 @@ def unit_filters(
         price_min=price_min,
         price_max=price_max,
         q=(q or "").strip() or None,
+        floor=tuple(floor or ()),
+        area_min=area_min,
+        area_max=area_max,
+        label=tuple(label or ()),
+        mortgaged=mortgaged,
     )
 
 
@@ -195,6 +252,26 @@ async def unit_stats(
     return await service.stats(auth, project_id, filters, group_by)
 
 
+@router.get("/units/export", dependencies=[Reader], response_class=StreamingResponse)
+async def export_units(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    filters: FiltersDep,
+) -> StreamingResponse:
+    """The inventory list as a CSV: its filters and columns, at most 50,000 flats, audited."""
+    rows = await service.export_units(auth, project_id, filters, client)
+    return StreamingResponse(
+        _csv(rows),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="inventory.csv"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 @router.get("/units/{unit_id}", response_model=UnitDetail, dependencies=[Reader])
 async def get_unit(
     project_id: uuid.UUID,
@@ -218,6 +295,8 @@ async def list_parking_slots(
         Literal["free", "allotted", "separate_sale"] | None, Query(alias="status")
     ] = None,
     unit_id: uuid.UUID | None = None,
+    vehicle_type: Annotated[Literal["car", "bike"] | None, Query()] = None,
+    floor: Annotated[list[int] | None, Query()] = None,
 ) -> Page[ParkingSlotOut]:
     items, total = await service.list_slots(
         auth,
@@ -227,6 +306,8 @@ async def list_parking_slots(
         unit_id=unit_id,
         limit=page.limit,
         offset=page.offset,
+        vehicle_type=vehicle_type,
+        floors=tuple(floor or ()),
     )
     return Page[ParkingSlotOut](items=items, total=total, limit=page.limit, offset=page.offset)
 
@@ -284,6 +365,32 @@ async def update_unit(
     return await service.update_unit(auth, project_id, unit_id, data, client)
 
 
+@router.patch("/units/{unit_id}/details", response_model=UnitDetail, dependencies=[Manager])
+async def update_unit_details(
+    project_id: uuid.UUID,
+    unit_id: uuid.UUID,
+    data: UnitDetailsUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> UnitDetail:
+    """Labels, mortgaged / corner / ready to move in, deposits, side dimensions and the associate.
+    Allowed on a booked flat: none of it prices the flat."""
+    return await service.update_details(auth, project_id, unit_id, data, client)
+
+
+@router.post("/units/bulk-labels", response_model=BulkLabelsResult, dependencies=[Manager])
+async def bulk_labels(
+    project_id: uuid.UUID,
+    data: BulkLabels,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> BulkLabelsResult:
+    """Add and remove labels on many flats at once (the list's Bulk actions)."""
+    return await service.bulk_labels(auth, project_id, data, client)
+
+
 @router.delete(
     "/units/{unit_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -329,6 +436,24 @@ async def update_tower(
     client: ClientDep,
 ) -> TowerOut:
     return await service.update_tower(auth, project_id, tower_id, data, client)
+
+
+@router.post(
+    "/structure/generate",
+    response_model=StructureGenerated,
+    status_code=201,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def generate_structure(
+    project_id: uuid.UUID,
+    data: StructureGenerate,
+    session: SessionDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> StructureGenerated:
+    """Towers and all their flats (``A-0101``...) in one transaction: all of it or nothing."""
+    return await StructureGenerator(session).generate(auth, project_id, data, client)
 
 
 @router.post(
@@ -462,3 +587,7 @@ async def import_inventory(
     return await service.import_csv(
         auth, project_id, kind=kind, raw=bytes(body), dry_run=dry_run, client=client
     )
+
+
+# Construction milestones: their own module, served under the same project path.
+router.include_router(milestones_router)

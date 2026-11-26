@@ -29,7 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.marketing.models import SpendAttachment, SpendEntry
+from app.modules.marketing.models import MarketingAsset, SpendAttachment, SpendEntry
 
 LEAD_SOURCES = table(
     "lead_sources",
@@ -177,12 +177,16 @@ class MarketingRepository:
         date_to: date,
         timezone: str,
         campaign: str | None,
+        source_id: uuid.UUID | None = None,
     ) -> list[Row[Any]]:
         """Per group: the lead counts and the spend. Leads are counted by their created time in
         the project's timezone and spend by its calendar date, so both use the same days. The two
         aggregates are joined only after they are grouped. An empty key means "none"."""
         lead_campaign = f"AND campaign_key = {_NORMALISED_CAMPAIGN}" if campaign else ""
         spend_campaign = lead_campaign
+        if source_id:
+            lead_campaign += " AND source_id = :source"
+            spend_campaign += " AND source_id = :source"
         label = "max(campaign)" if group_by == "campaign" else "NULL::text"
         sql = f"""
             WITH lead_agg AS (
@@ -191,7 +195,12 @@ class MarketingRepository:
                 count(*) FILTER (WHERE qualification_status = 'Qualified') AS qualified_leads,
                 count(*) FILTER (WHERE site_visit_count > 0) AS site_visit_leads,
                 count(*) FILTER (WHERE status = 'Converted to Opportunity') AS converted_leads,
-                count(*) FILTER (WHERE rating = 'Booked') AS booked_leads
+                count(*) FILTER (WHERE rating = 'Booked') AS booked_leads,
+                coalesce(sum((
+                  SELECT sum(b.agreement_value) FROM bookings b
+                  WHERE b.lead_id = leads.id AND b.organization_id = :org
+                    AND b.status <> 'cancelled'
+                )), 0) AS booking_value
               FROM leads
               WHERE organization_id = :org AND project_id = :project AND merged_into_id IS NULL
                 AND created_at >= (CAST(:d_from AS date)::timestamp AT TIME ZONE :tz)
@@ -212,6 +221,7 @@ class MarketingRepository:
               coalesce(l.site_visit_leads, 0) AS site_visit_leads,
               coalesce(l.converted_leads, 0) AS converted_leads,
               coalesce(l.booked_leads, 0) AS booked_leads,
+              coalesce(l.booking_value, 0) AS booking_value,
               coalesce(p.spend, 0) AS spend
             FROM lead_agg l FULL OUTER JOIN spend_agg p ON l.k = p.k
             ORDER BY 1
@@ -225,6 +235,8 @@ class MarketingRepository:
         }
         if campaign:
             params["campaign"] = campaign
+        if source_id:
+            params["source"] = source_id
         return list((await self.session.execute(text(sql), params)).all())
 
     # --- spend entries ---------------------------------------------------------------------------
@@ -370,6 +382,91 @@ class MarketingRepository:
             .where(SpendEntry.id == entry_id, SpendEntry.origin == "manual")
             .values(origin="invoice")
         )
+
+    # --- marketing assets ----------------------------------------------------------------------
+
+    async def assets(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        offset: int,
+        limit: int,
+        source_id: uuid.UUID | None = None,
+    ) -> tuple[list[MarketingAsset], int]:
+        conditions = [
+            MarketingAsset.organization_id == organization_id,
+            MarketingAsset.project_id == project_id,
+            MarketingAsset.deleted_at.is_(None),
+        ]
+        if source_id is not None:
+            conditions.append(MarketingAsset.source_id == source_id)
+        total = await self.session.scalar(
+            select(func.count()).select_from(MarketingAsset).where(*conditions)
+        )
+        items = list(
+            await self.session.scalars(
+                select(MarketingAsset)
+                .where(*conditions)
+                .order_by(MarketingAsset.created_at.desc(), MarketingAsset.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        )
+        return items, int(total or 0)
+
+    async def add_asset(self, asset: MarketingAsset) -> MarketingAsset:
+        self.session.add(asset)
+        await self.session.flush()
+        return asset
+
+    async def asset(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, asset_id: uuid.UUID
+    ) -> MarketingAsset | None:
+        return (
+            await self.session.scalars(
+                select(MarketingAsset).where(
+                    MarketingAsset.id == asset_id,
+                    MarketingAsset.organization_id == organization_id,
+                    MarketingAsset.project_id == project_id,
+                    MarketingAsset.deleted_at.is_(None),
+                )
+            )
+        ).first()
+
+    async def mark_asset_deleted(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, asset_id: uuid.UUID, at: datetime
+    ) -> MarketingAsset | None:
+        return (
+            await self.session.scalars(
+                update(MarketingAsset)
+                .where(
+                    MarketingAsset.id == asset_id,
+                    MarketingAsset.organization_id == organization_id,
+                    MarketingAsset.project_id == project_id,
+                    MarketingAsset.deleted_at.is_(None),
+                )
+                .values(deleted_at=at)
+                .returning(MarketingAsset)
+                .execution_options(populate_existing=True)
+            )
+        ).first()
+
+    async def purgeable_assets(self, *, older_than: datetime, limit: int) -> list[MarketingAsset]:
+        return list(
+            await self.session.scalars(
+                select(MarketingAsset)
+                .where(
+                    MarketingAsset.deleted_at.is_not(None),
+                    MarketingAsset.deleted_at < older_than,
+                )
+                .order_by(MarketingAsset.deleted_at)
+                .limit(limit)
+            )
+        )
+
+    async def forget_assets(self, ids: list[uuid.UUID]) -> None:
+        await self.session.execute(delete(MarketingAsset).where(MarketingAsset.id.in_(ids)))
 
     # --- attachments ----------------------------------------------------------------------------
 

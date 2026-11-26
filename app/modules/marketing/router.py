@@ -30,6 +30,8 @@ from app.modules.marketing.repository import SpendFilters
 from app.modules.marketing.schemas import (
     AttachmentOut,
     GroupBy,
+    MarketingAssetOut,
+    MarketingAssetPage,
     Origin,
     SpendCreate,
     SpendDetail,
@@ -54,6 +56,7 @@ router = APIRouter(
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 Viewer = require_permission("marketing:view")
 Spender = require_permission("marketing:spend")
+AssetManager = require_permission("marketing:campaign")
 SPEND_LIMIT = 100
 CHUNK = 64 * 1024
 
@@ -104,9 +107,11 @@ async def summary(
     compare: Literal["previous"] | None = None,
     group_by: GroupBy = "source",
     campaign: Annotated[str | None, Query(max_length=200)] = None,
+    source_id: uuid.UUID | None = None,
 ) -> SummaryOut:
     """The channel cards, the total, the ranking and the funnel: one response, so every number on
-    the page agrees. ``to`` is exclusive and the range is at most 366 days."""
+    the page agrees. ``to`` is exclusive and the range is at most 366 days. ``source_id`` narrows
+    everything (rows, total, funnel, comparison) to one channel, for the channel's own page."""
     return await service.summary(
         auth,
         project_id,
@@ -115,6 +120,7 @@ async def summary(
         group_by=group_by,
         compare=compare == "previous",
         campaign=(campaign or "").strip() or None,
+        source_id=source_id,
     )
 
 
@@ -194,7 +200,102 @@ async def download_attachment(
     )
 
 
+@router.get("/assets", response_model=MarketingAssetPage, dependencies=[Viewer])
+async def list_assets(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    source_id: uuid.UUID | None = None,
+) -> MarketingAssetPage:
+    """The project's assets; pass ``source_id`` for one channel's own."""
+    return await service.list_assets(
+        auth, project_id, offset=offset, limit=limit, source_id=source_id
+    )
+
+
+@router.get("/assets/{asset_id}/file", dependencies=[Viewer])
+async def download_asset(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> StreamingResponse:
+    asset = await service.asset_for_download(auth, project_id, asset_id)
+    fallback = "".join(
+        c if (c.isascii() and c.isalnum()) or c in "._- " else "_" for c in asset.file_name
+    )
+    headers = {
+        "Content-Disposition": (
+            f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(asset.file_name)}"
+        ),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+        "Content-Length": str(asset.size_bytes),
+    }
+    return StreamingResponse(
+        service.storage.open(asset.storage_key),
+        media_type=asset.content_type,
+        headers=headers,
+    )
+
+
 # --- writes (marketing:spend) -----------------------------------------------------------------
+
+
+@router.post(
+    "/assets",
+    response_model=MarketingAssetOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[AssetManager],
+)
+async def upload_asset(
+    project_id: uuid.UUID,
+    request: Request,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    x_file_name: Annotated[str | None, Header()] = None,
+    source_id: uuid.UUID | None = None,
+) -> MarketingAssetOut:
+    """Send PDF, PNG or JPEG bytes with the name in X-File-Name.
+
+    Uploads are streamed, up to 5 MB. Pass ``source_id`` to file it under a channel.
+    """
+    declared = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if declared not in CONTENT_TYPES:
+        raise UnsupportedMediaTypeError
+    if not x_file_name or not x_file_name.strip():
+        raise UnprocessableError("Send the file's name in the X-File-Name header.")
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > MAX_FILE_BYTES:
+        raise PayloadTooLargeError
+    return await service.add_asset(
+        auth,
+        project_id,
+        file_name=unquote(x_file_name),
+        declared_type=declared,
+        chunks=request.stream(),
+        client=client,
+        source_id=source_id,
+    )
+
+
+@router.delete(
+    "/assets/{asset_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[AssetManager],
+)
+async def remove_asset(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.remove_asset(auth, project_id, asset_id, client)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

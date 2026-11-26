@@ -6,7 +6,7 @@ sorting by one is a 403, because the order or the count would otherwise reveal t
 """
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -31,6 +31,8 @@ from app.modules.owners.schemas import (
     ContractOut,
     DetailsOut,
     DetailsUpdate,
+    DuesPage,
+    DuesRow,
     OwnerBookingStats,
     PartiesReplace,
     PartyOut,
@@ -125,6 +127,49 @@ class BookingOwnersService:
             by_status=counts["status"],
             by_tower=counts["tower"],
             by_loan_status=counts.get("loan") if extended else None,
+            by_document=await self.repo.document_counts(ctx.organization.id, project_id, f),
+        )
+
+    async def dues(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        *,
+        overdue: bool,
+        q: str | None,
+        tower_ids: Sequence[uuid.UUID],
+        page: int,
+        rows: int,
+    ) -> DuesPage:
+        await self._project(ctx, project_id)
+        found, total = await self.repo.dues(
+            ctx.organization.id,
+            project_id,
+            overdue=overdue,
+            q=q,
+            tower_ids=tower_ids,
+            limit=rows,
+            offset=(page - 1) * rows,
+        )
+        return DuesPage(
+            items=[
+                DuesRow(
+                    booking_id=r.booking_id,
+                    booking_number=r.booking_number,
+                    unit_number=r.unit_number,
+                    tower=r.tower,
+                    floor=r.floor,
+                    owner_name=r.owner_name,
+                    invoices=r.invoices,
+                    outstanding=r.outstanding,
+                    oldest_due=r.oldest_due,
+                    days_overdue=max(0, (r.today - r.oldest_due).days) if overdue else 0,
+                )
+                for r in found
+            ],
+            total=total,
+            page=page,
+            rows=rows,
         )
 
     async def detail(
@@ -205,6 +250,8 @@ class BookingOwnersService:
             "Phone",
             "Co-owners",
             "Agreement value",
+            "Amount paid",
+            "Sales person",
             "KYC",
         ]
         if extended:
@@ -249,6 +296,8 @@ class BookingOwnersService:
                 r.buyer_phone,
                 ", ".join(r.co_owners or []),
                 r.agreement_value,
+                r.amount_paid,
+                r.sales_person,
                 KYC_ORDER[int(r.kyc_rank)],
             ]
             if extended:

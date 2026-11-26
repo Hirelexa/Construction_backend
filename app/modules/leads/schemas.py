@@ -2,9 +2,11 @@
 new column never leaks by accident. Phone and email appear only in lead responses to people who
 may see that lead, never in intake responses."""
 
+import json
 import uuid
-from datetime import datetime
-from typing import Annotated, Any, Literal, Self
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Any, Literal, Self, get_args
 
 from pydantic import (
     AfterValidator,
@@ -12,6 +14,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_serializer,
     model_validator,
 )
 
@@ -31,9 +34,28 @@ SettableStatus = Literal[
 ]
 Qualification = Literal["Qualification Pending", "Qualified", "Unqualified"]
 Rating = Literal["Cold", "Warm", "Hot", "Hold", "Booked"]
+PropertyType = Literal["1 BHK", "2 BHK", "3 BHK", "4 BHK", "5+ BHK", "Villa", "Plot", "Commercial"]
+PROPERTY_TYPES: tuple[str, ...] = get_args(PropertyType)
+PurchaseTimeline = Literal["immediate", "30_days", "90_days", "6_months", "later"]
 SourceKind = Literal["digital", "offline", "built_in"]
 Via = Literal["manual", "import", "intake"]
 MAX_BULK = 1000
+MAX_CITIES = 20
+MAX_BUDGET = Decimal("10000000000")  # 1,000 crore
+# Rupees, as a decimal (sent and returned as a string or number, never a float in storage).
+Budget = Annotated[Decimal, Field(gt=0, le=MAX_BUDGET, max_digits=14, decimal_places=2)]
+# A lead score (docs/LEAD_SCORING.md): a whole number from 0 to 100.
+Score = Annotated[int, Field(ge=0, le=100)]
+ScoreBand = Literal["High", "Medium", "Low"]
+
+
+class ScorePart(BaseModel):
+    """One line of why a lead has its score. ``factor`` is a weights key, or ``closed`` (a Lost
+    or Junk lead scores 0), ``cap`` (the points went over 100) or ``floor`` (they went below 0)."""
+
+    factor: str
+    label: str
+    points: int
 
 
 def _text(max_length: int) -> Any:
@@ -56,9 +78,23 @@ def _email(value: str | None) -> str | None:
 
 
 Email = Annotated[str | None, AfterValidator(_email)]
+
+
+def _property_types(values: list[str]) -> list[str]:
+    """Each type once, in the usual order (1 BHK first, Commercial last)."""
+    return sorted(set(values), key=PROPERTY_TYPES.index)
+
+
+PropertyTypes = Annotated[
+    list[PropertyType], Field(max_length=len(PROPERTY_TYPES) * 2), AfterValidator(_property_types)
+]
+# Where the buyer lives (not the project's city). Trimmed; empty means not known.
+City = Annotated[str | None, _text(80)]
 Name = Annotated[str | None, _text(100)]
 Campaign = Annotated[str | None, _text(200)]
 Phone = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+# A city to filter on: matched to the lead's city ignoring case.
+CityName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
 class Strict(BaseModel):
@@ -174,6 +210,11 @@ class LeadExtras(Strict):
     ] = []
     qualification_status: Qualification = "Qualification Pending"
     rating: Rating | None = None
+    budget: Budget | None = None
+    property_types: PropertyTypes = []
+    purchase_timeline: PurchaseTimeline | None = None
+    city: City = None
+    nri: bool = False
     age: Annotated[int, Field(ge=0, le=130)] | None = None
     annual_income: Annotated[str | None, _text(40)] = None
     company: Annotated[str | None, _text(150)] = None
@@ -190,6 +231,7 @@ class LeadCreate(LeadExtras):
     secondary_phones: Annotated[list[Phone], Field(max_length=4)] = []
     source_id: uuid.UUID
     sub_source_id: uuid.UUID | None = None
+    partner_id: uuid.UUID | None = None  # the channel partner who brought the lead
     owner_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
@@ -210,6 +252,7 @@ class LeadUpdate(Strict):
     secondary_phones: Annotated[list[Phone], Field(max_length=4)] | None = None
     source_id: uuid.UUID | None = None
     sub_source_id: uuid.UUID | None = None
+    partner_id: uuid.UUID | None = None  # null takes the partner off the lead
     campaign: Campaign = None
     description: Annotated[str, Field(max_length=4000)] | None = None
     referral_name: Annotated[str | None, _text(150)] = None
@@ -220,6 +263,11 @@ class LeadUpdate(Strict):
     ) = None
     qualification_status: Qualification | None = None
     rating: Rating | None = None
+    budget: Budget | None = None
+    property_types: PropertyTypes | None = None  # null or [] clears them
+    purchase_timeline: PurchaseTimeline | None = None
+    city: City = None
+    nri: bool | None = None  # null means no
     age: Annotated[int, Field(ge=0, le=130)] | None = None
     annual_income: Annotated[str | None, _text(40)] = None
     company: Annotated[str | None, _text(150)] = None
@@ -251,11 +299,20 @@ class LeadRow(BaseModel):
     next_follow_up_at: datetime | None
     site_visit_count: int
     labels: list[str]
+    budget: Decimal | None
+    lost_reason: str | None  # why a Lost lead was lost
+    property_types: list[str]
+    purchase_timeline: str | None
+    city: str | None
+    nri: bool
     duplicate_count: int
     is_favourite: bool
     archived: bool
     created_at: datetime
     activity_at: datetime
+    # Worked out from the project's scoring model when read (docs/LEAD_SCORING.md).
+    score: int
+    score_band: ScoreBand
 
 
 class LeadPage(BaseModel):
@@ -270,6 +327,9 @@ class ActivityOut(BaseModel):
     actor_label: str
     detail: str
     created_at: datetime
+    # Only on a follow-up: when it is due. Only on a follow_up_done: the follow-up it completes.
+    follow_up_at: datetime | None = None
+    ref_id: uuid.UUID | None = None
 
 
 class DuplicateOut(BaseModel):
@@ -289,12 +349,13 @@ class AlsoEnquired(BaseModel):
 
 
 class LeadDetail(LeadRow):
+    partner_id: uuid.UUID | None = None
+    partner_name: str | None = None
     country_code: str | None
     secondary_phones: list[str]
     description: str
     referral_name: str | None
     cp_accompanied_customer: str | None
-    lost_reason: str | None
     ad_info: dict[str, Any]
     profile: dict[str, Any]
     age: int | None
@@ -311,6 +372,8 @@ class LeadDetail(LeadRow):
     also_enquired: list[AlsoEnquired] = []
     activities: list[ActivityOut] = []
     duplicates: list[DuplicateOut] = []
+    # Why the lead has its score: the factors that gave it points (docs/LEAD_SCORING.md).
+    score_breakdown: list[ScorePart] = []
 
 
 class CreateResult(BaseModel):
@@ -338,6 +401,14 @@ class LeadFilterBody(Strict):
     follow_up_due: bool = False
     archived: bool = False
     q: Annotated[str | None, Field(max_length=100)] = None
+    budget_min: Budget | None = None
+    budget_max: Budget | None = None
+    property_type: list[PropertyType] = []
+    purchase_timeline: list[PurchaseTimeline] = []
+    city: Annotated[list[CityName], Field(max_length=MAX_CITIES)] = []
+    nri: bool | None = None
+    score_min: Score | None = None
+    score_max: Score | None = None
 
 
 class ActionRequest(Strict):
@@ -417,6 +488,9 @@ class ImportReport(BaseModel):
     created: int
     duplicates: int
     errors: list[ImportIssue]
+    # Only with a list: people added to it, and people (new or repeat) who were in it already.
+    list_added: int = 0
+    list_already: int = 0
 
 
 # --- public intake ---------------------------------------------------------------------------
@@ -443,3 +517,611 @@ class IntakePayload(BaseModel):
 class IntakeResult(BaseModel):
     outcome: Literal["created", "duplicate"]
     reference: str  # opaque: never the lead's name, phone or email
+
+
+# --- lists and segments ------------------------------------------------------------------------
+
+ListCategory = Literal[
+    "event", "database", "project", "partner", "sales", "vip", "import", "referral", "other"
+]
+AudienceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+AudienceDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+LabelText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+MAX_MEMBERS = 500
+
+
+class ListCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: AudienceName
+    category: ListCategory
+    description: AudienceDescription = ""
+
+
+class ListUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: AudienceName | None = None
+    category: ListCategory | None = None
+    description: AudienceDescription | None = None
+
+
+class ListOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    category: str
+    description: str
+    member_count: int
+    created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+
+class MembersChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lead_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_MEMBERS)
+
+
+class MembersAdded(BaseModel):
+    added: int
+    already_in_list: int
+    # Not a lead of this project, not visible to the caller, archived or merged.
+    skipped: int
+
+
+class MembersRemoved(BaseModel):
+    removed: int
+
+
+Match = Literal["all", "any"]
+MAX_GROUPS = 5
+SiteVisitState = Literal["done", "none", "scheduled", "missed", "cancelled"]
+CallOutcome = Literal["connected", "no_answer", "busy", "failed"]
+CallDisposition = Literal[
+    "hot_lead",
+    "warm_lead",
+    "cold_lead",
+    "not_interested",
+    "callback_requested",
+    "wrong_person",
+    "dnc",
+]
+MessageChannel = Literal["whatsapp", "sms", "email", "call"]
+MessageStatus = Literal["queued", "sent", "delivered", "failed", "skipped"]
+StageName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+YesNo = Literal["yes", "no"]
+MAX_RULES_SIZE = 8000  # bytes of stored JSON; lead_segments allows 8192
+
+
+class SegmentConditions(BaseModel):
+    """The conditions a segment can use. A list value matches any of its entries. Empty values
+    and ``false`` mean "no condition", so the stored rules hold only what was chosen."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: list[uuid.UUID] | None = Field(default=None, max_length=50)
+    status: list[LeadStatus] | None = None
+    qualification: list[Qualification] | None = None
+    rating: list[Rating | Literal["Unknown"]] | None = None  # Unknown: not rated
+    owner_id: list[uuid.UUID] | None = Field(default=None, max_length=50)
+    unassigned: bool | None = None
+    labels: list[LabelText] | None = Field(default=None, max_length=20)
+    campaign: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+        | None
+    ) = None
+    created_within_days: int | None = Field(default=None, ge=1, le=3650)
+    inactive_for_days: int | None = Field(default=None, ge=1, le=3650)
+    # done / none: completed visits or not; scheduled: a visit coming up; missed / cancelled:
+    # the lead's latest visit was a no-show / cancelled.
+    site_visit: SiteVisitState | None = None
+    follow_up_due: bool | None = None
+    list_id: uuid.UUID | None = None
+    budget_min: Budget | None = None  # budget at least this
+    budget_max: Budget | None = None  # budget at most this
+    property_types: list[PropertyType] | None = None  # looking for any of these
+    # unknown: no timeline recorded.
+    purchase_timeline: list[PurchaseTimeline | Literal["unknown"]] | None = None
+    cities: list[CityName] | None = Field(default=None, max_length=MAX_CITIES)  # ignoring case
+    nri: Literal["yes", "no"] | None = None  # absent: either
+    score_min: Score | None = None  # the lead's score at least this
+    score_max: Score | None = None  # the lead's score at most this
+    budget_known: YesNo | None = None  # no: no budget recorded
+    property_type_known: YesNo | None = None  # no: no property type recorded
+    # The sales pipeline: the opportunity is in one of these stages (by name, ignoring case);
+    # a live booking (yes) or none (no).
+    opportunity_stage: list[StageName] | None = Field(default=None, max_length=20)
+    booking: YesNo | None = None
+    # Engagement: the lead replied to an email; an AI call ended with one of these outcomes or
+    # dispositions; a member of one of these campaigns; a campaign or automation message on
+    # ``message_channel`` (any channel when absent) has one of ``message_status``.
+    email_replied: YesNo | None = None
+    ai_call_outcome: list[CallOutcome] | None = None
+    ai_call_disposition: list[CallDisposition] | None = None
+    in_campaigns: list[uuid.UUID] | None = Field(default=None, max_length=20)
+    message_channel: MessageChannel | None = None
+    message_status: list[MessageStatus] | None = None
+
+    @model_validator(mode="after")
+    def _normalise(self) -> Self:
+        for name in SegmentConditions.model_fields:
+            value = getattr(self, name)
+            if value is False or value == []:
+                setattr(self, name, None)
+            elif isinstance(value, list):
+                setattr(self, name, list(dict.fromkeys(value)))  # a value chosen twice counts once
+        if self.cities:  # "Pune" and "pune" are one city: the first spelling stays
+            spellings: dict[str, str] = {}
+            for city in self.cities:
+                spellings.setdefault(city.casefold(), city)
+            self.cities = list(spellings.values())
+        if self.unassigned and self.owner_id:
+            raise ValueError("Choose owners or unassigned leads, not both.")
+        if self.message_channel and not self.message_status:
+            raise ValueError("Choose what happened to the messages (message_status).")
+        if self.opportunity_stage:
+            stages: dict[str, str] = {}
+            for stage in self.opportunity_stage:
+                stages.setdefault(stage.casefold(), stage)
+            self.opportunity_stage = list(stages.values())
+        if self.budget_min and self.budget_max and self.budget_min > self.budget_max:
+            raise ValueError("The lowest budget is above the highest.")
+        if (
+            self.score_min is not None
+            and self.score_max is not None
+            and self.score_min > self.score_max
+        ):
+            raise ValueError("The lowest score is above the highest.")
+        return self
+
+    def chosen(self) -> dict[str, Any]:
+        """Only the conditions that were chosen, by name."""
+        return {
+            name: getattr(self, name)
+            for name in SegmentConditions.model_fields
+            if getattr(self, name) is not None
+        }
+
+
+class SegmentBlock(SegmentConditions):
+    """A group of conditions, or the leads to leave out, with its own way of combining them."""
+
+    match: Match = "all"
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> Self:
+        if not self.chosen():
+            raise ValueError("Each group and the leave-out block need at least one condition.")
+        return self
+
+
+class SegmentRules(SegmentConditions):
+    """Who is in a segment. ``match`` says whether all or any of the top-level conditions must
+    hold; each group is one more such term, worked out with its own ``match``. Leads matching
+    ``exclude`` are left out. Rules saved before groups existed read the same as before (all)."""
+
+    match: Match = "all"
+    groups: list[SegmentBlock] | None = Field(default=None, max_length=MAX_GROUPS)
+    exclude: SegmentBlock | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if not self.groups:
+            self.groups = None
+        if not self.chosen() and self.groups is None and self.exclude is None:
+            raise ValueError("Choose at least one condition.")
+        if len(json.dumps(self.stored())) > MAX_RULES_SIZE:  # the table refuses more
+            raise ValueError("These rules are too long. Use fewer values or groups.")
+        return self
+
+    def list_ids(self) -> set[uuid.UUID]:
+        """Every list the rules use, at any level."""
+        blocks: list[SegmentConditions] = [self, *(self.groups or ())]
+        if self.exclude is not None:
+            blocks.append(self.exclude)
+        return {b.list_id for b in blocks if b.list_id is not None}
+
+    def campaign_ids(self) -> set[uuid.UUID]:
+        """Every campaign the rules use ("member of campaign"), at any level."""
+        blocks: list[SegmentConditions] = [self, *(self.groups or ())]
+        if self.exclude is not None:
+            blocks.append(self.exclude)
+        return {c for b in blocks for c in (b.in_campaigns or ())}
+
+    def uses_score(self) -> bool:
+        """Whether a condition anywhere in the rules is on the lead's score."""
+        blocks: list[SegmentConditions] = [self, *(self.groups or ())]
+        if self.exclude is not None:
+            blocks.append(self.exclude)
+        return any(b.score_min is not None or b.score_max is not None for b in blocks)
+
+    def stored(self) -> dict[str, Any]:
+        """Compact: no empty values, and no ``match`` where it is the default (all)."""
+        return self.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+
+
+class SegmentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: AudienceName
+    description: AudienceDescription = ""
+    rules: SegmentRules
+
+
+class SegmentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: AudienceName | None = None
+    description: AudienceDescription | None = None
+    rules: SegmentRules | None = None
+
+
+class SegmentOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    description: str
+    rules: SegmentRules
+    member_count: int
+    created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+    @field_serializer("rules")
+    def _chosen_rules(self, rules: SegmentRules) -> dict[str, Any]:
+        return rules.stored()  # only the conditions that were chosen
+
+
+class SegmentPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rules: SegmentRules
+
+
+class SegmentCount(BaseModel):
+    count: int
+    # The current leads the viewer may see, so the screen can say "271 leads, 4.5% of leads".
+    of_total: int = 0
+
+
+class LabelCount(BaseModel):
+    label: str
+    leads: int
+
+
+class SegmentOptions(BaseModel):
+    """Values to choose from in the segment builder: the labels in use (most used first) and the
+    project's opportunity stages."""
+
+    labels: list[LabelCount]
+    opportunity_stages: list[str]
+
+
+class NamedRef(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class CampaignRef(NamedRef):
+    status: str
+
+
+class LeadAudiences(BaseModel):
+    """Where one lead belongs on the Campaign page: the lists it is in, the segments it matches
+    now (the project's first 100 segments by name are checked) and the campaigns it is a member
+    of."""
+
+    lists: list[NamedRef]
+    segments: list[NamedRef]
+    campaigns: list[CampaignRef]
+    segments_checked: int
+
+
+# --- campaigns (planned and tracked; outreach sends) ---------------------------------------------
+
+CampaignKind = Literal["engagement", "acquisition"]
+CampaignStatus = Literal["draft", "scheduled", "running", "completed", "cancelled"]
+Channel = Literal[
+    "whatsapp",
+    "email",
+    "sms",
+    "ai_calling",
+    "phone_call",
+    "site_visit_event",
+    "google_ads",
+    "meta_ads",
+    "property_portals",
+    "website",
+    "exhibition",
+    "print",
+    "other",
+]
+CampaignName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+TrackingName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+Spend = Annotated[Decimal, Field(ge=0, le=MAX_BUDGET, max_digits=14, decimal_places=2)]
+MAX_SOURCES = 20
+
+
+class Audience(BaseModel):
+    """An engagement campaign's audience: who is in, who is left out. A person in several included
+    lists or segments is one person."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    include_lists: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
+    include_segments: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
+    exclude_lists: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
+    exclude_segments: list[uuid.UUID] = Field(default=[], max_length=MAX_SOURCES)
+    skip_converted: bool = True
+    skip_lost: bool = True
+    # Leave out customers: a live booking, or rated Booked (at the start and at every send).
+    skip_booked: bool = True
+    # At every send: skip a lead another campaign or automation messaged within these days.
+    skip_contacted_within_days: int | None = Field(default=None, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def _one_side(self) -> Self:
+        for name in ("include_lists", "include_segments", "exclude_lists", "exclude_segments"):
+            setattr(self, name, list(dict.fromkeys(getattr(self, name))))  # chosen twice: once
+        if set(self.include_lists) & set(self.exclude_lists) or set(self.include_segments) & set(
+            self.exclude_segments
+        ):
+            raise ValueError("A list or segment cannot be both included and left out.")
+        return self
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.include_lists and not self.include_segments
+
+
+class Recorded(BaseModel):
+    """Numbers the team records by hand for a campaign run in outside tools (an agency, a
+    WhatsApp tool, an event). Messages the app sends itself are counted separately
+    (``outreach``: "Sent from the app")."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sent: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
+    delivered: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
+    responded: Annotated[int, Field(ge=0, le=10_000_000)] | None = None
+    actual_spend: Spend | None = None
+
+
+class CampaignFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    objective: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+    channels: list[Channel] = Field(min_length=1, max_length=6)
+    owner_id: uuid.UUID | None = None
+    budget: Budget | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    message: Annotated[str, Field(max_length=4000)] = ""
+    tracking_name: TrackingName | None = None
+    audience: Audience = Audience()
+    # Recurring: a new occurrence (its own campaign) every this many days, until repeat_until.
+    repeat_every_days: int | None = Field(default=None, ge=1, le=90)
+    repeat_until: date | None = None
+
+    @model_validator(mode="after")
+    def _dates(self) -> Self:
+        self.channels = list(dict.fromkeys(self.channels))
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValueError("The end date is before the start date.")
+        if self.repeat_until is not None and self.repeat_every_days is None:
+            raise ValueError("Choose how often it repeats.")
+        if self.repeat_every_days is not None and self.start_date is None:
+            raise ValueError("A recurring campaign needs a start date.")
+        return self
+
+
+class CampaignCreate(CampaignFields):
+    name: CampaignName
+    kind: CampaignKind
+
+
+class CampaignUpdate(BaseModel):
+    """Every field optional; only the fields sent change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: CampaignName | None = None
+    kind: CampaignKind | None = None
+    objective: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None = (
+        None
+    )
+    channels: list[Channel] | None = Field(default=None, min_length=1, max_length=6)
+    owner_id: uuid.UUID | None = None
+    budget: Budget | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    message: Annotated[str, Field(max_length=4000)] | None = None
+    tracking_name: TrackingName | None = None
+    audience: Audience | None = None
+    recorded: Recorded | None = None
+    repeat_every_days: int | None = Field(default=None, ge=1, le=90)
+    repeat_until: date | None = None
+
+
+class CampaignAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["schedule", "start", "complete", "cancel"]
+    version: int = Field(ge=1)
+
+
+class AudienceOut(BaseModel):
+    include_lists: list[uuid.UUID]
+    include_segments: list[uuid.UUID]
+    exclude_lists: list[uuid.UUID]
+    exclude_segments: list[uuid.UUID]
+    skip_converted: bool
+    skip_lost: bool
+    skip_booked: bool = True
+    skip_contacted_within_days: int | None = None
+
+
+class RecordedOut(BaseModel):
+    sent: int | None
+    delivered: int | None
+    responded: int | None
+    actual_spend: Decimal | None
+
+
+class CampaignOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    kind: str
+    status: str
+    objective: str
+    channels: list[str]
+    owner_id: uuid.UUID | None
+    owner_name: str | None
+    budget: Decimal | None
+    start_date: date | None
+    end_date: date | None
+    message: str
+    tracking_name: str | None
+    audience: AudienceOut
+    recorded: RecordedOut
+    audience_size: int
+    repeat_every_days: int | None = None
+    repeat_until: date | None = None
+    series_id: uuid.UUID | None = None
+    started_at: datetime | None
+    completed_at: datetime | None
+    created_by_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+
+class Performance(BaseModel):
+    people: int
+    contacted: int
+    qualified: int
+    site_visits: int
+    converted: int
+    booked: int
+    new_qualified: int | None = None
+    new_site_visits: int | None = None
+    new_converted: int | None = None
+    tracked_spend: Decimal | None = None
+
+
+class AudienceSource(BaseModel):
+    kind: Literal["list", "segment"]
+    id: uuid.UUID
+    name: str
+    include: bool
+
+
+class CampaignDetail(CampaignOut):
+    performance: Performance
+    sources: list[AudienceSource]
+
+
+class SourceCount(BaseModel):
+    kind: Literal["list", "segment"]
+    id: uuid.UUID
+    name: str
+    count: int
+
+
+class AudiencePreview(BaseModel):
+    total: int
+    picked: int
+    duplicates_removed: int
+    excluded: int
+    sources: list[SourceCount]
+
+
+class TrackingQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tracking_name: TrackingName
+
+
+class TrackingPreview(BaseModel):
+    leads: int
+    spend: Decimal
+
+
+# --- lead scoring (docs/LEAD_SCORING.md) ----------------------------------------------------
+
+# Points for one factor: a whole number (strictly: not "30", not 30.5) from -50 to 50.
+Points = Annotated[int, Field(strict=True, ge=-50, le=50)]
+BandFrom = Annotated[int, Field(strict=True, ge=1, le=100)]
+
+
+class ScoringWeights(BaseModel):
+    """The points each factor gives a lead. Every factor is required: a change sends the whole
+    model, so what is saved is exactly what was shown."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    rating_hot: Points
+    rating_warm: Points
+    rating_cold: Points
+    qualified: Points
+    budget_1cr_plus: Points
+    budget_50l_to_1cr: Points
+    budget_below_50l: Points
+    timeline_immediate: Points
+    timeline_30_days: Points
+    timeline_90_days: Points
+    timeline_6_months: Points
+    property_type_known: Points
+    site_visit_done: Points
+    status_interested: Points
+    status_active: Points
+    active_7_days: Points
+    inactive_30_days: Points
+    email_replied: Points
+
+
+class ScoringModelIn(BaseModel):
+    """A proposed model: the points and where the High and Medium bands start."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    weights: ScoringWeights
+    high_from: BandFrom
+    medium_from: BandFrom
+
+    @model_validator(mode="after")
+    def _bands(self) -> Self:
+        if self.medium_from >= self.high_from:
+            raise ValueError("Medium has to start below High.")
+        return self
+
+
+class ScoringPut(ScoringModelIn):
+    # The version that was read; 0 while the project uses the defaults.
+    version: int = Field(strict=True, ge=0)
+
+
+class ScoreDistribution(BaseModel):
+    high: int
+    medium: int
+    low: int
+
+
+class ScoringOut(BaseModel):
+    weights: ScoringWeights
+    high_from: int
+    medium_from: int
+    is_default: bool  # no model saved: the built-in defaults apply
+    version: int  # 0 while the defaults apply
+    updated_at: datetime | None
+    updated_by_name: str | None
+    distribution: ScoreDistribution

@@ -502,6 +502,139 @@ async def test_notes_and_follow_ups(api: AsyncClient, site: Setup) -> None:
     ).status_code == 422
 
 
+async def _follow_up(
+    api: AsyncClient, site: Setup, lead_id: str, detail: str, due: datetime
+) -> dict[str, Any]:
+    made: dict[str, Any] = await ok(
+        await call(
+            api,
+            "POST",
+            site.path(f"/leads/{lead_id}/activities"),
+            ADMIN,
+            json={"type": "follow_up", "detail": detail, "follow_up_at": due.isoformat()},
+        ),
+        201,
+    )
+    return made
+
+
+async def _next_follow_up(api: AsyncClient, site: Setup, lead_id: str) -> str | None:
+    detail = await ok(await call(api, "GET", site.path(f"/leads/{lead_id}"), ADMIN))
+    return detail["next_follow_up_at"]  # type: ignore[no-any-return]
+
+
+async def test_a_follow_up_keeps_its_own_due_time(api: AsyncClient, site: Setup) -> None:
+    _, lead = await add(api, site)
+    due = datetime.now(UTC) + timedelta(days=2)
+    made = await _follow_up(api, site, lead["lead_id"], "Send brochure", due)
+    assert made["follow_up_at"] is not None
+    assert made["ref_id"] is None
+    detail = await ok(
+        await call(api, "GET", site.path(f"/leads/{lead['lead_id']}?include=activities"), ADMIN)
+    )
+    entry = next(a for a in detail["activities"] if a["id"] == made["id"])
+    assert entry["follow_up_at"] == made["follow_up_at"]
+
+
+async def test_completing_a_follow_up_adds_an_entry_and_moves_the_next_one(
+    api: AsyncClient, site: Setup
+) -> None:
+    _, lead = await add(api, site)
+    lead_id = lead["lead_id"]
+    soon = datetime.now(UTC) + timedelta(days=1)
+    later = datetime.now(UTC) + timedelta(days=5)
+    first = await _follow_up(api, site, lead_id, "Ring", soon)
+    await _follow_up(api, site, lead_id, "Visit", later)
+    # The lead's next follow-up is the earliest one, not the newest.
+    assert (await _next_follow_up(api, site, lead_id)) is not None
+    before = await _next_follow_up(api, site, lead_id)
+    assert before == first["follow_up_at"]
+
+    done = await ok(
+        await call(
+            api,
+            "POST",
+            site.path(f"/leads/{lead_id}/activities/{first['id']}/complete"),
+            ADMIN,
+        )
+    )
+    assert done["type"] == "follow_up_done"
+    assert done["ref_id"] == first["id"]
+    assert done["detail"] == "Ring"
+    # Now the other one is next, and the lead is not "due" for the completed one.
+    after = await _next_follow_up(api, site, lead_id)
+    assert after is not None
+    assert after != before
+
+
+async def test_completing_the_only_follow_up_clears_the_lead_s_next_one(
+    api: AsyncClient, site: Setup
+) -> None:
+    _, lead = await add(api, site)
+    lead_id = lead["lead_id"]
+    past = datetime.now(UTC) - timedelta(hours=1)
+    made = await _follow_up(api, site, lead_id, "Ring", past)
+    assert [r["id"] for r in await listing(api, site, query="&follow_up_due=true")] == [lead_id]
+    await ok(
+        await call(
+            api, "POST", site.path(f"/leads/{lead_id}/activities/{made['id']}/complete"), ADMIN
+        )
+    )
+    assert await _next_follow_up(api, site, lead_id) is None
+    assert await listing(api, site, query="&follow_up_due=true") == []
+
+
+async def test_completing_twice_returns_the_first_completion(api: AsyncClient, site: Setup) -> None:
+    _, lead = await add(api, site)
+    lead_id = lead["lead_id"]
+    made = await _follow_up(api, site, lead_id, "Ring", datetime.now(UTC) + timedelta(days=1))
+    path = site.path(f"/leads/{lead_id}/activities/{made['id']}/complete")
+    one = await ok(await call(api, "POST", path, ADMIN))
+    two = await ok(await call(api, "POST", path, ADMIN))
+    assert one["id"] == two["id"]
+    detail = await ok(
+        await call(api, "GET", site.path(f"/leads/{lead_id}?include=activities"), ADMIN)
+    )
+    assert [a["type"] for a in detail["activities"]].count("follow_up_done") == 1
+
+
+async def test_only_a_follow_up_of_this_lead_can_be_completed(
+    api: AsyncClient, site: Setup
+) -> None:
+    _, lead = await add(api, site)
+    _, other = await add(api, site, phone="+919876500006", email="x@example.com")
+    note = await ok(
+        await call(
+            api,
+            "POST",
+            site.path(f"/leads/{lead['lead_id']}/activities"),
+            ADMIN,
+            json={"type": "note", "detail": "hello"},
+        ),
+        201,
+    )
+    note_path = site.path(f"/leads/{lead['lead_id']}/activities/{note['id']}/complete")
+    assert (await call(api, "POST", note_path, ADMIN)).status_code == 422
+    made = await _follow_up(
+        api, site, other["lead_id"], "Ring", datetime.now(UTC) + timedelta(days=1)
+    )
+    wrong_lead = site.path(f"/leads/{lead['lead_id']}/activities/{made['id']}/complete")
+    assert (await call(api, "POST", wrong_lead, ADMIN)).status_code == 404
+    missing = site.path(f"/leads/{lead['lead_id']}/activities/{uuid.uuid4()}/complete")
+    assert (await call(api, "POST", missing, ADMIN)).status_code == 404
+
+
+async def test_completing_a_follow_up_needs_the_right_to_edit(
+    api: AsyncClient, site: Setup
+) -> None:
+    _, lead = await add(api, site)
+    made = await _follow_up(
+        api, site, lead["lead_id"], "Ring", datetime.now(UTC) + timedelta(days=1)
+    )
+    path = site.path(f"/leads/{lead['lead_id']}/activities/{made['id']}/complete")
+    assert (await call(api, "POST", path, VIEWER)).status_code == 403
+
+
 async def test_merge_keeps_one_lead_and_its_history(api: AsyncClient, site: Setup) -> None:
     _, keep = await add(api, site)
     _, drop = await add(api, site, phone="+919876500005", email="other@example.com")
@@ -1113,3 +1246,57 @@ async def test_anonymising_a_lead_erases_its_intake_payload(
             (await session.execute(text("select payload from lead_intake_events"))).scalars().all()
         )
     assert payloads == [None]
+
+
+# --- the partner who brought a lead -------------------------------------------------------------
+
+
+async def _partner(api: AsyncClient, name: str, n: int, who: str = ADMIN) -> str:
+    made = await ok(
+        await call(
+            api, "POST", "/partners", who, json={"name": name, "phone_e164": f"+9198000000{n:02d}"}
+        ),
+        201,
+    )
+    return str(made["id"])
+
+
+async def test_a_lead_can_name_the_partner_who_brought_it(api: AsyncClient, site: Setup) -> None:
+    ravi = await _partner(api, "Ravi Kumar", 1)
+    sita = await _partner(api, "Sita Rao", 2)
+    _, made = await add(api, site, partner_id=ravi)
+    path = site.path(f"/leads/{made['lead_id']}")
+    detail = await ok(await call(api, "GET", path))
+    assert detail["partner_id"] == ravi
+    assert detail["partner_name"] == "Ravi Kumar"
+
+    changed = await ok(
+        await call(
+            api, "PATCH", path, ADMIN, json={"version": detail["version"], "partner_id": sita}
+        )
+    )
+    assert changed["partner_id"] == sita
+    assert changed["partner_name"] == "Sita Rao"
+    cleared = await ok(
+        await call(
+            api, "PATCH", path, ADMIN, json={"version": changed["version"], "partner_id": None}
+        )
+    )
+    assert cleared["partner_id"] is None
+    assert cleared["partner_name"] is None
+
+
+async def test_a_lead_cannot_name_a_partner_that_is_not_in_the_organization(
+    api: AsyncClient, site: Setup
+) -> None:
+    elsewhere = await _partner(api, "Ravi Elsewhere", 3, who=BETA)
+    for partner in (str(uuid.uuid4()), elsewhere):
+        response = await call(
+            api,
+            "POST",
+            site.path("/leads"),
+            ADMIN,
+            json={"source_id": site.source, "phone": PHONE, "partner_id": partner},
+        )
+        assert response.status_code == 422, response.text
+    assert await listing(api, site) == []

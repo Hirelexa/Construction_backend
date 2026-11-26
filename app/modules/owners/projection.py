@@ -98,6 +98,8 @@ def _basic(row: Row[Any]) -> dict[str, Any]:
         "primary_customer_id": row.primary_id,
         "co_owners": list(row.co_owners or []),
         "agreement_value": row.agreement_value,
+        "amount_paid": row.amount_paid,
+        "sales_person": row.sales_person,
         "kyc_status": KYC_ORDER[int(row.kyc_rank)],
     }
 
@@ -119,6 +121,8 @@ def _extended_fields(row: Row[Any]) -> dict[str, Any]:
         "possession_date": row.possession_date,
         "parking_slots": list(row.parking_slots or []),
         "lead_source": row.lead_source,
+        "lead_sub_source": row.lead_sub_source,
+        "stage": row.stage,
     }
 
 

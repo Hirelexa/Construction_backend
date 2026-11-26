@@ -13,7 +13,7 @@ import binascii
 import json
 import uuid
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import UnprocessableError
 from app.modules.inventory.models import ParkingArea, ParkingSlot, Tower, Unit, UnitType
-from app.modules.leads.models import Lead, LeadSource
+from app.modules.leads.models import Lead, LeadSource, LeadSubSource
 from app.modules.owners.models import (
     BookingDetails,
     BookingParty,
@@ -50,7 +50,7 @@ from app.modules.owners.models import (
     Document,
 )
 from app.modules.projects.models import Project
-from app.modules.sales.models import Booking
+from app.modules.sales.models import Booking, Opportunity, OpportunityStage
 
 EMPTY_ARRAY: Any = literal_column("ARRAY[]::varchar[]")
 
@@ -110,16 +110,39 @@ class BookingFilters:
 
     status: Sequence[str] = field(default_factory=tuple)
     tower_id: Sequence[uuid.UUID] = field(default_factory=tuple)
+    floor: Sequence[int] = field(default_factory=tuple)
     unit_type_id: Sequence[uuid.UUID] = field(default_factory=tuple)
     kyc_status: Sequence[str] = field(default_factory=tuple)
     loan_status: Sequence[str] = field(default_factory=tuple)
+    # The relationship manager of the booking (the CRM executive): extended data.
+    crm_executive_id: Sequence[uuid.UUID] = field(default_factory=tuple)
+    # Only bookings that have this document on file: "agreement_signed" or "sale_deed".
+    document: Sequence[str] = field(default_factory=tuple)
     customer_id: uuid.UUID | None = None
     q: str | None = None
     sort: str = "-booked_on"
 
     @property
     def uses_extended(self) -> bool:
-        return bool(self.loan_status) or self.sort.lstrip("-") in EXTENDED_SORTS
+        return (
+            bool(self.loan_status)
+            or bool(self.crm_executive_id)
+            or self.sort.lstrip("-") in EXTENDED_SORTS
+        )
+
+
+def _has_document(doc_types: Sequence[str]) -> Any:
+    """The booking has a live (not removed, not replaced) document of one of these types."""
+    return (
+        select(literal(1))
+        .where(
+            Document.booking_id == Booking.id,
+            Document.doc_type.in_(doc_types),
+            Document.deleted_at.is_(None),
+            Document.replaced_by.is_(None),
+        )
+        .exists()
+    )
 
 
 def _live_units() -> Any:
@@ -159,7 +182,7 @@ def _doc_counts() -> Any:
     )
 
 
-def _apply_customer_filters(stmt: Any, org: uuid.UUID, f: CustomerFilters, live: Any) -> Any:
+def apply_customer_filters(stmt: Any, org: uuid.UUID, f: CustomerFilters, live: Any) -> Any:
     stmt = stmt.where(Customer.organization_id == org)
     if not f.include_archived:
         stmt = stmt.where(Customer.archived_at.is_(None))
@@ -433,7 +456,7 @@ class OwnersRepository:
             .outerjoin(live, live.c.customer_id == Customer.id)
             .outerjoin(docs, docs.c.customer_id == Customer.id)
         )
-        return _apply_customer_filters(stmt, org, f, live), live, docs
+        return apply_customer_filters(stmt, org, f, live), live, docs
 
     async def list_customers(
         self, org: uuid.UUID, f: CustomerFilters, *, cursor: str | None, limit: int
@@ -477,7 +500,7 @@ class OwnersRepository:
             .select_from(Customer)
             .outerjoin(live, live.c.customer_id == Customer.id)
         )
-        stmt = _apply_customer_filters(stmt, org, f, live)
+        stmt = apply_customer_filters(stmt, org, f, live)
         return (await self.session.execute(stmt)).one()
 
     async def owned_units(self, org: uuid.UUID, customer_id: uuid.UUID) -> list[Any]:
@@ -575,6 +598,15 @@ class OwnersRepository:
             parties.c.primary_id,
             func.coalesce(parties.c.co_owners, EMPTY_ARRAY).label("co_owners"),
             func.coalesce(parties.c.kyc_rank, 0).label("kyc_rank"),
+            # The salesperson who made the booking, and the money received on it so far.
+            literal_column(
+                "(SELECT u.name FROM users u WHERE u.id = bookings.sales_executive_id)"
+            ).label("sales_person"),
+            literal_column(
+                "(SELECT coalesce(sum(p.amount), 0::numeric(14,2)) FROM payments p"
+                " WHERE p.booking_id = bookings.id AND p.organization_id = bookings.organization_id"
+                " AND p.status = 'recorded')"
+            ).label("amount_paid"),
         ]
         stmt = (
             select(*columns)
@@ -621,16 +653,27 @@ class OwnersRepository:
                 BookingDetails.possession_date,
                 func.coalesce(parking.c.slots, EMPTY_ARRAY).label("parking_slots"),
                 cast(LeadSource.name, String).label("lead_source"),
+                cast(LeadSubSource.name, String).label("lead_sub_source"),
+                cast(OpportunityStage.name, String).label("stage"),
             )
             stmt = (
                 stmt.outerjoin(parking, parking.c.unit_id == Booking.unit_id)
                 .outerjoin(Lead, Lead.id == Booking.lead_id)
                 .outerjoin(LeadSource, LeadSource.id == Lead.source_id)
+                .outerjoin(LeadSubSource, LeadSubSource.id == Lead.sub_source_id)
+                .outerjoin(Opportunity, Opportunity.lead_id == Lead.id)
+                .outerjoin(OpportunityStage, OpportunityStage.id == Opportunity.stage_id)
             )
         if f.status:
             stmt = stmt.where(Booking.status.in_(f.status))
         if f.tower_id:
             stmt = stmt.where(Unit.tower_id.in_(f.tower_id))
+        if f.document:
+            stmt = stmt.where(_has_document(f.document))
+        if f.floor:
+            stmt = stmt.where(Unit.floor.in_(f.floor))
+        if f.crm_executive_id:
+            stmt = stmt.where(BookingDetails.relationship_manager_id.in_(f.crm_executive_id))
         if f.unit_type_id:
             stmt = stmt.where(Unit.unit_type_id.in_(f.unit_type_id))
         if f.kyc_status:
@@ -724,6 +767,98 @@ class OwnersRepository:
                 if flag == 0:  # this row is the grouping by that column
                     out[name][str(value)] = int(count)
         return out
+
+    async def document_counts(
+        self, org: uuid.UUID, project_id: uuid.UUID, f: BookingFilters
+    ) -> dict[str, int]:
+        """How many of the filtered bookings have a signed agreement, and a sale deed, on file."""
+        base, _ = self._booking_select(
+            org, project_id, replace(f, document=()), extended=f.uses_extended
+        )
+        ids = base.with_only_columns(Booking.id).subquery()
+        out: dict[str, int] = {}
+        for doc_type in ("agreement_signed", "sale_deed"):
+            count = await self.session.scalar(
+                select(func.count())
+                .select_from(Booking)
+                .where(Booking.id.in_(select(ids.c.id)), _has_document([doc_type]))
+            )
+            out[doc_type] = int(count or 0)
+        return out
+
+    # --- dues: what each unit owes ------------------------------------------------------------
+
+    async def dues(
+        self,
+        org: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        overdue: bool,
+        q: str | None,
+        tower_ids: Sequence[uuid.UUID],
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[Row[Any]], int]:
+        """Per unit with a live booking: the unpaid demand invoices that are past their due date
+        (``overdue``) or still coming up, what is outstanding on them and the oldest due date. The
+        project's own calendar decides what "today" is."""
+        today = (
+            "(now() AT TIME ZONE (SELECT p.timezone FROM projects p WHERE p.id = :project))::date"
+        )
+        where = (
+            "i.organization_id = :org AND i.project_id = :project AND i.voided_at IS NULL "
+            "AND i.received_amount < i.total_amount AND b.status <> 'cancelled' "
+            f"AND i.due_date {'<' if overdue else '>='} {today} "
+            "AND (CAST(:q AS text) IS NULL OR u.number ILIKE CAST(:q AS text) ESCAPE '\\') "
+            "AND (cardinality(CAST(:towers AS uuid[])) = 0 "
+            "OR u.tower_id = ANY(CAST(:towers AS uuid[])))"
+        )
+        pattern = None
+        if q and q.strip():
+            escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+        params = {
+            "org": org,
+            "project": project_id,
+            "q": pattern,
+            "towers": list(tower_ids),
+            "limit": limit,
+            "offset": offset,
+        }
+        joins = (
+            "FROM invoices i "
+            "JOIN bookings b ON b.id = i.booking_id AND b.organization_id = i.organization_id "
+            "JOIN units u ON u.id = b.unit_id AND u.organization_id = b.organization_id "
+            "JOIN towers t ON t.id = u.tower_id"
+        )
+        total = await self.session.scalar(
+            text(
+                f"SELECT count(*) FROM (SELECT 1 {joins} WHERE {where} GROUP BY b.id) x"  # noqa: S608
+            ),
+            params,
+        )
+        rows = await self.session.execute(
+            text(f"""
+                SELECT b.id AS booking_id, b.booking_number, u.number AS unit_number,
+                  t.name AS tower, u.floor,
+                  coalesce(
+                    (SELECT c.full_name FROM booking_parties bp
+                       JOIN customers c ON c.id = bp.customer_id
+                      WHERE bp.booking_id = b.id AND bp.role = 'primary' LIMIT 1),
+                    b.buyer_name) AS owner_name,
+                  count(i.id) AS invoices,
+                  sum(i.total_amount - i.received_amount) AS outstanding,
+                  min(i.due_date) AS oldest_due,
+                  {today} AS today
+                {joins}
+                WHERE {where}
+                GROUP BY b.id, b.booking_number, u.number, t.name, u.floor, u.id
+                ORDER BY min(i.due_date), u.number
+                LIMIT :limit OFFSET :offset
+            """),  # noqa: S608  (fixed fragments; every value is a bound parameter)
+            params,
+        )
+        return rows.all(), int(total or 0)
 
     # --- buyers -----------------------------------------------------------------------------
 

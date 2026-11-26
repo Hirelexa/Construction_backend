@@ -9,32 +9,47 @@ everything I can see on this filter" selects exactly what the list showed.
 
 import base64
 import binascii
+import operator
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from functools import reduce
 from typing import Any, cast
 
 from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Integer,
+    Numeric,
     Select,
     String,
     Uuid,
     and_,
+    case,
     column,
     delete,
     exists,
+    false,
     func,
     literal,
     or_,
     select,
     table,
     text,
+    true,
     tuple_,
+    union,
+    union_all,
     update,
 )
+from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.errors import UnprocessableError
 from app.modules.leads.models import (
@@ -43,12 +58,19 @@ from app.modules.leads.models import (
     LeadActivity,
     LeadAssignmentMember,
     LeadAssignmentRule,
+    LeadCampaign,
+    LeadCampaignAudience,
+    LeadCampaignMember,
     LeadCounter,
     LeadDuplicate,
     LeadFavourite,
     LeadImport,
     LeadImportError,
     LeadIntakeEvent,
+    LeadList,
+    LeadListMember,
+    LeadScoringModel,
+    LeadSegment,
     LeadSource,
     LeadSubSource,
 )
@@ -61,8 +83,70 @@ USERS = table(
     column("status", String),
     column("organization_id", Uuid),
 )
+PARTNERS = table(
+    "partners",
+    column("id", Uuid),
+    column("name", String),
+    column("status", String),
+    column("organization_id", Uuid),
+)
 PROJECTS = table(
-    "projects", column("id", Uuid), column("name", String), column("organization_id", Uuid)
+    "projects",
+    column("id", Uuid),
+    column("name", String),
+    column("organization_id", Uuid),
+    column("timezone", String),
+)
+
+# Read by segment conditions on the sales pipeline and on engagement (thin views, never models).
+SITE_VISITS = table(
+    "site_visits",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("status", String),
+    column("scheduled_at", DateTime(timezone=True)),
+)
+OPPORTUNITIES = table(
+    "opportunities",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("stage_id", Uuid),
+)
+OPPORTUNITY_STAGES = table(
+    "opportunity_stages",
+    column("id", Uuid),
+    column("organization_id", Uuid),
+    column("project_id", Uuid),
+    column("name", String),
+    column("sort_order", Integer),
+    column("is_active", Boolean),
+)
+VOICE_CALLS = table(
+    "voice_calls",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("outcome", String),
+    column("disposition", String),
+)
+# The outreach module's consent rows: a merge carries them over (opted-out wins).
+LEAD_CONSENTS = table(
+    "lead_consents",
+    column("organization_id", Uuid),
+    column("project_id", Uuid),
+    column("lead_id", Uuid),
+    column("channel", String),
+    column("status", String),
+    column("source", String),
+    column("note", String),
+    column("changed_by", Uuid),
+    column("changed_at", DateTime(timezone=True)),
+)
+OUTREACH_MESSAGES = table(
+    "outreach_messages",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("channel", String),
+    column("status", String),
 )
 
 PHONE_ONLY = text("phone_e164 IS NOT NULL AND merged_into_id IS NULL AND anonymized_at IS NULL")
@@ -93,10 +177,202 @@ class LeadFilters:
     archived: bool | None = False  # None: archived or not
     include_merged: bool = False
     q: str | None = None
+    labels: Sequence[str] = field(default_factory=tuple)  # has any of them
+    inactive_since: datetime | None = None  # no activity after this moment
+    site_visit: bool | None = None  # True: at least one completed visit, False: none
+    # scheduled: a visit coming up; missed / cancelled: the latest visit was a no-show / cancelled
+    site_visit_state: str | None = None
+    budget_known: bool | None = None
+    property_type_known: bool | None = None
+    opportunity_stages: Sequence[str] = field(default_factory=tuple)  # names, ignoring case
+    booking: bool | None = None  # a live booking (True) or none (False)
+    email_replied: bool | None = None
+    ai_call_outcomes: Sequence[str] = field(default_factory=tuple)
+    ai_call_dispositions: Sequence[str] = field(default_factory=tuple)
+    in_campaigns: Sequence[uuid.UUID] = field(default_factory=tuple)  # a member of any of them
+    message_channel: str | None = None
+    message_statuses: Sequence[str] = field(default_factory=tuple)
+    list_id: uuid.UUID | None = None  # members of this list
+    budget_min: Decimal | None = None  # leads without a budget never match a budget filter
+    budget_max: Decimal | None = None
+    property_types: Sequence[str] = field(default_factory=tuple)  # looking for any of them
+    purchase_timeline: Sequence[str] = field(default_factory=tuple)
+    cities: Sequence[str] = field(default_factory=tuple)  # any of them, ignoring case
+    nri: bool | None = None
+    score_min: int | None = None  # the lead's score (0..100) at least this
+    score_max: int | None = None
+    # The project's score as SQL (``score_sql``), set by the service with score_min / score_max.
+    score: Any = None
+    campaign_id: uuid.UUID | None = None  # resolved by the service into ``audience_ids``
+    audience_ids: Any = None  # a query of lead ids to keep (a campaign's people)
+    # A boolean over ``Lead`` built by ``matching`` / ``leaving_out`` (segment groups).
+    predicate: Any = None
+    segment_id: uuid.UUID | None = None  # resolved by the service into ``segment``
+    # A segment's rules, applied on top of (AND) everything above.
+    segment: "LeadFilters | None" = None
+
+
+def _visit_state(state: str) -> Any:
+    """scheduled: a visit coming up; missed / cancelled: the lead's latest visit (by its time)
+    was a no-show / was cancelled."""
+    visit = SITE_VISITS.c
+    if state == "scheduled":
+        return exists().where(
+            visit.organization_id == Lead.organization_id,
+            visit.lead_id == Lead.id,
+            visit.status == "scheduled",
+            visit.scheduled_at >= func.now(),
+        )
+    latest = (
+        select(visit.status)
+        .where(visit.organization_id == Lead.organization_id, visit.lead_id == Lead.id)
+        .order_by(visit.scheduled_at.desc())
+        .limit(1)
+        .correlate(Lead)
+        .scalar_subquery()
+    )
+    return latest == ("no_show" if state == "missed" else "cancelled")
 
 
 def _like(value: str) -> str:
     return "%" + value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _conditions(f: LeadFilters) -> list[Any]:
+    """``f``'s own conditions, one clause each. Who may see a lead, archive state and merges are
+    not among them: ``apply_lead_filters`` adds those once, for the whole query."""
+    clauses: list[Any] = []
+    if f.ids:
+        clauses.append(Lead.id.in_(f.ids))
+    if f.source_id:
+        clauses.append(Lead.source_id.in_(f.source_id))
+    if f.sub_source_id:
+        clauses.append(Lead.sub_source_id.in_(f.sub_source_id))
+    if f.campaign:
+        clauses.append(Lead.campaign.ilike(_like(f.campaign), escape="\\"))
+    if f.status:
+        clauses.append(Lead.status.in_(f.status))
+    if f.qualification:
+        clauses.append(Lead.qualification_status.in_(f.qualification))
+    if f.rating:
+        rated = [r for r in f.rating if r != "Unknown"]
+        clauses.append(
+            or_(Lead.rating.in_(rated), Lead.rating.is_(None))
+            if "Unknown" in f.rating
+            else Lead.rating.in_(rated)
+        )
+    if f.unassigned:
+        clauses.append(Lead.owner_id.is_(None))
+    elif f.owner_id:
+        clauses.append(Lead.owner_id.in_(f.owner_id))
+    if f.created_from:
+        clauses.append(Lead.created_at >= f.created_from)
+    if f.created_to:
+        clauses.append(Lead.created_at <= f.created_to)
+    if f.follow_up_due:
+        clauses.append(Lead.next_follow_up_at.is_not(None))
+        clauses.append(Lead.next_follow_up_at <= func.now())
+    if f.q:
+        term = f.q.strip()
+        digits = "".join(ch for ch in term if ch.isdigit())
+        found = [
+            (Lead.first_name + " " + Lead.last_name).ilike(_like(term), escape="\\"),
+            Lead.email.ilike(_like(term), escape="\\"),
+        ]
+        if len(digits) >= 3:
+            found.append(Lead.phone_e164.like(f"%{digits}%"))
+        clauses.append(or_(*found))
+    if f.labels:
+        clauses.append(Lead.labels.overlap(list(f.labels)))
+    if f.inactive_since:
+        clauses.append(Lead.activity_at <= f.inactive_since)
+    if f.site_visit is not None:
+        clauses.append(Lead.site_visit_count > 0 if f.site_visit else Lead.site_visit_count == 0)
+    if f.site_visit_state is not None:
+        clauses.append(_visit_state(f.site_visit_state))
+    if f.budget_known is not None:
+        clauses.append(Lead.budget.is_not(None) if f.budget_known else Lead.budget.is_(None))
+    if f.property_type_known is not None:
+        known = func.cardinality(Lead.property_types) > 0
+        clauses.append(known if f.property_type_known else ~known)
+    if f.opportunity_stages:
+        stage = OPPORTUNITY_STAGES
+        clauses.append(
+            exists().where(
+                OPPORTUNITIES.c.organization_id == Lead.organization_id,
+                OPPORTUNITIES.c.lead_id == Lead.id,
+                stage.c.id == OPPORTUNITIES.c.stage_id,
+                func.lower(stage.c.name).in_(sorted({s.lower() for s in f.opportunity_stages})),
+            )
+        )
+    if f.booking is not None:
+        booked = exists().where(
+            BOOKINGS.c.organization_id == Lead.organization_id,
+            BOOKINGS.c.lead_id == Lead.id,
+            BOOKINGS.c.status != "cancelled",
+        )
+        clauses.append(booked if f.booking else ~booked)
+    if f.email_replied is not None:
+        clauses.append(Lead.email_replied.is_(f.email_replied))
+    if f.ai_call_outcomes or f.ai_call_dispositions:
+        call: list[Any] = [
+            VOICE_CALLS.c.organization_id == Lead.organization_id,
+            VOICE_CALLS.c.lead_id == Lead.id,
+        ]
+        if f.ai_call_outcomes:
+            call.append(VOICE_CALLS.c.outcome.in_(f.ai_call_outcomes))
+        if f.ai_call_dispositions:
+            call.append(VOICE_CALLS.c.disposition.in_(f.ai_call_dispositions))
+        clauses.append(exists().where(*call))
+    if f.in_campaigns:
+        clauses.append(
+            exists().where(
+                LeadCampaignMember.lead_id == Lead.id,
+                LeadCampaignMember.campaign_id.in_(f.in_campaigns),
+            )
+        )
+    if f.message_statuses:
+        sent: list[Any] = [
+            OUTREACH_MESSAGES.c.organization_id == Lead.organization_id,
+            OUTREACH_MESSAGES.c.lead_id == Lead.id,
+            OUTREACH_MESSAGES.c.status.in_(f.message_statuses),
+        ]
+        if f.message_channel:
+            sent.append(OUTREACH_MESSAGES.c.channel == f.message_channel)
+        clauses.append(exists().where(*sent))
+    if f.list_id:
+        clauses.append(
+            exists().where(LeadListMember.list_id == f.list_id, LeadListMember.lead_id == Lead.id)
+        )
+    if f.budget_min is not None:
+        clauses.append(Lead.budget >= f.budget_min)
+    if f.budget_max is not None:
+        clauses.append(Lead.budget <= f.budget_max)
+    if f.property_types:
+        clauses.append(Lead.property_types.overlap(list(f.property_types)))
+    if f.purchase_timeline:
+        timelines = [t for t in f.purchase_timeline if t != "unknown"]
+        clauses.append(
+            or_(Lead.purchase_timeline.in_(timelines), Lead.purchase_timeline.is_(None))
+            if "unknown" in f.purchase_timeline
+            else Lead.purchase_timeline.in_(timelines)
+        )
+    if f.cities:
+        clauses.append(func.lower(Lead.city).in_(sorted({c.strip().lower() for c in f.cities})))
+    if f.nri is not None:
+        clauses.append(Lead.nri.is_(f.nri))
+    if f.score_min is not None or f.score_max is not None:
+        if f.score is None:
+            raise RuntimeError("A score condition needs the project's score (score_sql).")
+        if f.score_min is not None:
+            clauses.append(f.score >= f.score_min)
+        if f.score_max is not None:
+            clauses.append(f.score <= f.score_max)
+    if f.audience_ids is not None:
+        clauses.append(Lead.id.in_(f.audience_ids))
+    if f.predicate is not None:
+        clauses.append(f.predicate)
+    return clauses
 
 
 def apply_lead_filters(statement: Select[Any], f: LeadFilters, viewer: Viewer) -> Select[Any]:
@@ -111,43 +387,96 @@ def apply_lead_filters(statement: Select[Any], f: LeadFilters, viewer: Viewer) -
         statement = statement.where(
             or_(Lead.owner_id == viewer.user_id, Lead.created_by == viewer.user_id)
         )
-    if f.ids:
-        statement = statement.where(Lead.id.in_(f.ids))
-    if f.source_id:
-        statement = statement.where(Lead.source_id.in_(f.source_id))
-    if f.sub_source_id:
-        statement = statement.where(Lead.sub_source_id.in_(f.sub_source_id))
-    if f.campaign:
-        statement = statement.where(Lead.campaign.ilike(_like(f.campaign), escape="\\"))
-    if f.status:
-        statement = statement.where(Lead.status.in_(f.status))
-    if f.qualification:
-        statement = statement.where(Lead.qualification_status.in_(f.qualification))
-    if f.rating:
-        statement = statement.where(Lead.rating.in_(f.rating))
-    if f.unassigned:
-        statement = statement.where(Lead.owner_id.is_(None))
-    elif f.owner_id:
-        statement = statement.where(Lead.owner_id.in_(f.owner_id))
-    if f.created_from:
-        statement = statement.where(Lead.created_at >= f.created_from)
-    if f.created_to:
-        statement = statement.where(Lead.created_at <= f.created_to)
-    if f.follow_up_due:
-        statement = statement.where(
-            Lead.next_follow_up_at.is_not(None), Lead.next_follow_up_at <= func.now()
-        )
-    if f.q:
-        term = f.q.strip()
-        digits = "".join(ch for ch in term if ch.isdigit())
-        clauses = [
-            (Lead.first_name + " " + Lead.last_name).ilike(_like(term), escape="\\"),
-            Lead.email.ilike(_like(term), escape="\\"),
-        ]
-        if len(digits) >= 3:
-            clauses.append(Lead.phone_e164.like(f"%{digits}%"))
-        statement = statement.where(or_(*clauses))
+    clauses = _conditions(f)
+    if clauses:
+        statement = statement.where(*clauses)
+    if f.segment is not None:
+        statement = apply_lead_filters(statement, f.segment, viewer)
     return statement
+
+
+def matching(filters: Sequence[LeadFilters], match: str = "all") -> Any:
+    """Whether a lead meets all (or any) of ``filters``, as one boolean over ``Lead``. Only the
+    filters' own conditions: the query it goes into applies visibility, archive state and merges.
+    A filter with no condition is met by every lead."""
+    met = [and_(true(), *_conditions(f)) for f in filters]
+    if match == "any":
+        return or_(false(), *met)
+    return and_(true(), *met)
+
+
+def leaving_out(filters: Sequence[LeadFilters], match: str = "all") -> Any:
+    """Leads that do not meet ``matching(filters, match)``. A condition on an empty field (no
+    rating, no budget) is unknown in SQL, not false; such a lead is not left out."""
+    return matching(filters, match).is_not(true())
+
+
+# --- the lead score (docs/LEAD_SCORING.md) -------------------------------------------------
+
+CRORE = Decimal(10_000_000)
+FIFTY_LAKH = Decimal(5_000_000)
+SCORE_CLOSED = ("Lost", "Junk/Invalid")  # always score 0
+
+
+@dataclass(frozen=True)
+class Scoring:
+    """A project's scoring model: points per factor (every name in ``score_factors``) and the
+    lowest score of the High and Medium bands."""
+
+    weights: Mapping[str, int]
+    high_from: int
+    medium_from: int
+
+
+def score_factors() -> dict[str, Any]:
+    """When each factor applies, as SQL over ``Lead``, in the order a breakdown lists them. A
+    condition on an empty field (no rating, no budget) is unknown, so that factor does not apply."""
+    now = func.now()
+    return {
+        "rating_hot": Lead.rating == "Hot",
+        "rating_warm": Lead.rating == "Warm",
+        "rating_cold": Lead.rating == "Cold",
+        "qualified": Lead.qualification_status == "Qualified",
+        "budget_1cr_plus": Lead.budget >= CRORE,
+        "budget_50l_to_1cr": and_(Lead.budget >= FIFTY_LAKH, Lead.budget < CRORE),
+        "budget_below_50l": Lead.budget < FIFTY_LAKH,
+        "timeline_immediate": Lead.purchase_timeline == "immediate",
+        "timeline_30_days": Lead.purchase_timeline == "30_days",
+        "timeline_90_days": Lead.purchase_timeline == "90_days",
+        "timeline_6_months": Lead.purchase_timeline == "6_months",
+        "property_type_known": func.cardinality(Lead.property_types) > 0,
+        "site_visit_done": Lead.site_visit_count > 0,
+        "status_interested": Lead.status.in_(("Interested", "Requested Callback")),
+        "status_active": Lead.status == "Active",
+        "active_7_days": Lead.activity_at > now - timedelta(days=7),
+        "inactive_30_days": Lead.activity_at <= now - timedelta(days=30),
+        "email_replied": Lead.email_replied.is_(True),
+    }
+
+
+def score_points(scoring: Scoring) -> dict[str, Any]:
+    """Each factor's points for a lead as SQL: its weight when it applies, otherwise 0. The weights
+    are bound parameters, so every project's score is the same statement."""
+    return {
+        name: case((applies, literal(scoring.weights[name], Integer)), else_=0)
+        for name, applies in score_factors().items()
+    }
+
+
+def score_sql(scoring: Scoring) -> Any:
+    """The lead's score, 0 to 100, worked out when read: the points of every factor that applies,
+    clamped; a Lost or Junk lead always scores 0."""
+    total = reduce(operator.add, score_points(scoring).values())
+    clamped = func.least(100, func.greatest(0, total, type_=Integer), type_=Integer)
+    return case((Lead.status.in_(SCORE_CLOSED), 0), else_=clamped)
+
+
+def band_sql(score: Any, scoring: Scoring) -> Any:
+    return case(
+        (score >= scoring.high_from, "High"),
+        (score >= scoring.medium_from, "Medium"),
+        else_="Low",
+    )
 
 
 def encode_cursor(created_at: datetime, lead_id: uuid.UUID) -> str:
@@ -171,7 +500,8 @@ def format_number(number: int) -> str:
     return f"LD-{number:06d}"
 
 
-def _row_columns(viewer: Viewer) -> tuple[Any, ...]:
+def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, ...]:
+    """A list row's columns; with ``scoring``, also the lead's score and its band."""
     is_favourite = exists().where(
         LeadFavourite.lead_id == Lead.id, LeadFavourite.user_id == viewer.user_id
     )
@@ -181,6 +511,10 @@ def _row_columns(viewer: Viewer) -> tuple[Any, ...]:
         .correlate(Lead)
         .scalar_subquery()
     )
+    scored: tuple[Any, ...] = ()
+    if scoring is not None:
+        score = score_sql(scoring)
+        scored = (score.label("score"), band_sql(score, scoring).label("score_band"))
     return (
         Lead.id,
         Lead.lead_number,
@@ -201,11 +535,18 @@ def _row_columns(viewer: Viewer) -> tuple[Any, ...]:
         Lead.next_follow_up_at,
         Lead.site_visit_count,
         Lead.labels,
+        Lead.budget,
+        Lead.lost_reason,
+        Lead.property_types,
+        Lead.purchase_timeline,
+        Lead.city,
+        Lead.nri,
         dup_count.label("duplicate_count"),
         is_favourite.label("is_favourite"),
         (Lead.archived_at.is_not(None)).label("archived"),
         Lead.created_at,
         Lead.activity_at,
+        *scored,
     )
 
 
@@ -267,6 +608,35 @@ class LeadRepository:
             )
         )
         return set(rows)
+
+    # --- partners ------------------------------------------------------------------------------
+
+    async def partner_name(self, org: uuid.UUID, partner_id: uuid.UUID) -> str | None:
+        """The name of a partner who can still bring leads (not terminated), or None."""
+        return await self.session.scalar(
+            select(PARTNERS.c.name).where(
+                PARTNERS.c.organization_id == org,
+                PARTNERS.c.id == partner_id,
+                PARTNERS.c.status != "terminated",
+            )
+        )
+
+    async def partner_names(self, org: uuid.UUID, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+        if not ids:
+            return {}
+        rows = await self.session.execute(
+            select(PARTNERS.c.id, PARTNERS.c.name).where(
+                PARTNERS.c.organization_id == org, PARTNERS.c.id.in_(ids)
+            )
+        )
+        return {r[0]: r[1] for r in rows}
+
+    async def set_partner(self, org: uuid.UUID, lead_id: uuid.UUID, partner_id: uuid.UUID) -> None:
+        await self.session.execute(
+            update(Lead)
+            .where(Lead.organization_id == org, Lead.id == lead_id)
+            .values(partner_id=partner_id)
+        )
 
     # --- sources -------------------------------------------------------------------------------
 
@@ -397,8 +767,9 @@ class LeadRepository:
         *,
         limit: int,
         cursor: str | None,
+        scoring: Scoring,
     ) -> tuple[list[Row[Any]], str | None]:
-        statement = _with_joins(self._scoped(org, project, _row_columns(viewer)))
+        statement = _with_joins(self._scoped(org, project, _row_columns(viewer, scoring)))
         statement = apply_lead_filters(statement, f, viewer)
         if cursor:
             stamp, ident = decode_cursor(cursor)
@@ -412,18 +783,28 @@ class LeadRepository:
         return rows, next_cursor
 
     async def row(
-        self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID, viewer: Viewer
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        lead_id: uuid.UUID,
+        viewer: Viewer,
+        scoring: Scoring,
     ) -> Row[Any] | None:
-        statement = _with_joins(self._scoped(org, project, _row_columns(viewer)))
+        statement = _with_joins(self._scoped(org, project, _row_columns(viewer, scoring)))
         # A merged lead still resolves (anything that points at it keeps working).
         statement = apply_lead_filters(statement, LeadFilters(ids=(lead_id,)), viewer)
         return cast("Row[Any] | None", (await self.session.execute(statement)).first())
 
     async def any_state_row(
-        self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID, viewer: Viewer
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        lead_id: uuid.UUID,
+        viewer: Viewer,
+        scoring: Scoring,
     ) -> Row[Any] | None:
         """Like ``row`` but also finds archived leads (the detail page opens them)."""
-        statement = _with_joins(self._scoped(org, project, _row_columns(viewer))).where(
+        statement = _with_joins(self._scoped(org, project, _row_columns(viewer, scoring))).where(
             Lead.id == lead_id
         )
         if not viewer.see_all:
@@ -556,6 +937,51 @@ class LeadRepository:
         statement = statement.order_by(Lead.created_at.desc(), Lead.id.desc()).limit(limit)
         return list((await self.session.execute(statement)).all())
 
+    # --- scoring -------------------------------------------------------------------------------
+
+    async def scoring_model(
+        self, org: uuid.UUID, project: uuid.UUID, *, lock: bool = False
+    ) -> LeadScoringModel | None:
+        statement = select(LeadScoringModel).where(
+            LeadScoringModel.organization_id == org, LeadScoringModel.project_id == project
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return await self.session.scalar(statement)
+
+    async def score_distribution(
+        self, org: uuid.UUID, project: uuid.UUID, scoring: Scoring
+    ) -> tuple[int, int, int]:
+        """How many of the project's current leads (not archived, not merged) fall in each band
+        (high, medium, low). Every lead counts, whoever is asking: these are counts only."""
+        scores = apply_lead_filters(
+            self._scoped(org, project, (score_sql(scoring).label("score"),)),
+            LeadFilters(),
+            Viewer(user_id=uuid.UUID(int=0), see_all=True),
+        ).subquery()
+        score = scores.c.score
+        row = (
+            await self.session.execute(
+                select(
+                    func.count().filter(score >= scoring.high_from),
+                    func.count().filter(score >= scoring.medium_from, score < scoring.high_from),
+                    func.count().filter(score < scoring.medium_from),
+                )
+            )
+        ).one()
+        return int(row[0]), int(row[1]), int(row[2])
+
+    async def score_parts(
+        self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID, scoring: Scoring
+    ) -> Row[Any] | None:
+        """The lead's status, score and each factor's points (labelled by factor name), from the
+        same SQL as the score itself, so a breakdown always adds up to the score shown."""
+        points = [p.label(name) for name, p in score_points(scoring).items()]
+        statement = select(Lead.status, score_sql(scoring).label("score"), *points).where(
+            Lead.id == lead_id, Lead.organization_id == org, Lead.project_id == project
+        )
+        return (await self.session.execute(statement)).first()
+
     # --- detail extras -------------------------------------------------------------------------
 
     async def activities(
@@ -573,6 +999,46 @@ class LeadRepository:
                 )
                 .order_by(LeadActivity.created_at.desc(), LeadActivity.id.desc())
                 .limit(limit)
+            )
+        )
+
+    async def get_activity(
+        self, org: uuid.UUID, lead_id: uuid.UUID, activity_id: uuid.UUID
+    ) -> LeadActivity | None:
+        """One entry of the lead's own log or of a lead merged into it."""
+        merged = select(Lead.id).where(Lead.merged_into_id == lead_id, Lead.organization_id == org)
+        return await self.session.scalar(
+            select(LeadActivity).where(
+                LeadActivity.id == activity_id,
+                LeadActivity.organization_id == org,
+                or_(LeadActivity.lead_id == lead_id, LeadActivity.lead_id.in_(merged)),
+            )
+        )
+
+    async def completion_of(self, org: uuid.UUID, follow_up_id: uuid.UUID) -> LeadActivity | None:
+        return await self.session.scalar(
+            select(LeadActivity).where(
+                LeadActivity.organization_id == org,
+                LeadActivity.type == "follow_up_done",
+                LeadActivity.ref_id == follow_up_id,
+            )
+        )
+
+    async def earliest_open_follow_up(self, org: uuid.UUID, lead_id: uuid.UUID) -> datetime | None:
+        """When the next follow-up that is not completed yet is due (None when there is none)."""
+        merged = select(Lead.id).where(Lead.merged_into_id == lead_id, Lead.organization_id == org)
+        done = select(LeadActivity.ref_id).where(
+            LeadActivity.organization_id == org,
+            LeadActivity.type == "follow_up_done",
+            LeadActivity.ref_id.is_not(None),
+        )
+        return await self.session.scalar(
+            select(func.min(LeadActivity.follow_up_at)).where(
+                LeadActivity.organization_id == org,
+                LeadActivity.type == "follow_up",
+                LeadActivity.follow_up_at.is_not(None),
+                or_(LeadActivity.lead_id == lead_id, LeadActivity.lead_id.in_(merged)),
+                LeadActivity.id.not_in(done),
             )
         )
 
@@ -869,3 +1335,812 @@ class LeadRepository:
                 )
             )
         )
+
+
+# --- lists and segments ------------------------------------------------------------------------
+
+MEMBER_CHUNK = 1000  # rows per INSERT, well under the driver's parameter limit
+
+
+class AudienceRepository:
+    """Queries for lists and segments. Member counts use the same filter as the leads list, so a
+    count never includes a lead the caller could not open, nor an archived or merged one."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def count_leads(
+        self, org: uuid.UUID, project: uuid.UUID, f: LeadFilters, viewer: Viewer
+    ) -> int:
+        statement = select(func.count(Lead.id)).where(
+            Lead.organization_id == org, Lead.project_id == project
+        )
+        statement = apply_lead_filters(statement, f, viewer)
+        return int(await self.session.scalar(statement) or 0)
+
+    async def user_name(self, user_id: uuid.UUID | None) -> str | None:
+        if user_id is None:
+            return None
+        name = await self.session.scalar(select(USERS.c.name).where(USERS.c.id == user_id))
+        return cast("str | None", name)
+
+    # --- lists ---------------------------------------------------------------------------------
+
+    async def lists(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        viewer: Viewer,
+        *,
+        q: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[Row[Any]], int]:
+        where = [LeadList.organization_id == org, LeadList.project_id == project]
+        if q:
+            where.append(LeadList.name.ilike(_like(q), escape="\\"))
+        members: Select[Any] = cast(
+            "Select[Any]",
+            select(LeadListMember.list_id.label("list_id"), func.count(Lead.id).label("n"))
+            .join(Lead, Lead.id == LeadListMember.lead_id)
+            .where(LeadListMember.organization_id == org, LeadListMember.project_id == project),
+        )
+        counts = apply_lead_filters(members, LeadFilters(), viewer)
+        counts_sq = counts.group_by(LeadListMember.list_id).subquery()
+        statement = (
+            select(
+                LeadList,
+                func.coalesce(counts_sq.c.n, 0).label("member_count"),
+                USERS.c.name.label("created_by_name"),
+            )
+            .outerjoin(counts_sq, counts_sq.c.list_id == LeadList.id)
+            .outerjoin(USERS, USERS.c.id == LeadList.created_by)
+            .where(*where)
+            .order_by(func.lower(LeadList.name), LeadList.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = list((await self.session.execute(statement)).all())
+        total = await self.session.scalar(select(func.count(LeadList.id)).where(*where))
+        return rows, int(total or 0)
+
+    async def list_one(
+        self, org: uuid.UUID, project: uuid.UUID, list_id: uuid.UUID, *, lock: bool = False
+    ) -> LeadList | None:
+        statement = select(LeadList).where(
+            LeadList.id == list_id, LeadList.organization_id == org, LeadList.project_id == project
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return cast("LeadList | None", await self.session.scalar(statement))
+
+    async def add_members(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        list_id: uuid.UUID,
+        lead_ids: Sequence[uuid.UUID],
+        added_by: uuid.UUID | None,
+    ) -> int:
+        """Adds the leads that are not in the list yet and returns how many that was. A lead that
+        is already there is left alone: the primary key decides, so two people adding the same
+        lead at the same moment still give one membership."""
+        added = 0
+        for start in range(0, len(lead_ids), MEMBER_CHUNK):
+            chunk = lead_ids[start : start + MEMBER_CHUNK]
+            statement = (
+                pg_insert(LeadListMember)
+                .values(
+                    [
+                        {
+                            "organization_id": org,
+                            "project_id": project,
+                            "list_id": list_id,
+                            "lead_id": lead_id,
+                            "added_by": added_by,
+                        }
+                        for lead_id in chunk
+                    ]
+                )
+                .on_conflict_do_nothing(index_elements=["list_id", "lead_id"])
+                .returning(LeadListMember.lead_id)
+            )
+            added += len(list(await self.session.scalars(statement)))
+        return added
+
+    async def remove_members(self, list_id: uuid.UUID, lead_ids: Sequence[uuid.UUID]) -> int:
+        result = await self.session.execute(
+            delete(LeadListMember)
+            .where(LeadListMember.list_id == list_id, LeadListMember.lead_id.in_(lead_ids))
+            .returning(LeadListMember.lead_id)
+        )
+        return len(result.all())
+
+    async def touch_list(self, list_id: uuid.UUID) -> None:
+        await self.session.execute(
+            update(LeadList).where(LeadList.id == list_id).values(updated_at=func.now())
+        )
+
+    async def move_memberships(self, org: uuid.UUID, source: uuid.UUID, target: uuid.UUID) -> None:
+        """A merged lead's lists pass to the lead it was merged into. Where both were in the same
+        list, the survivor stays in it once."""
+        moved = select(
+            LeadListMember.organization_id,
+            LeadListMember.project_id,
+            LeadListMember.list_id,
+            literal(target, Uuid).label("lead_id"),
+            LeadListMember.added_by,
+            LeadListMember.added_at,
+        ).where(LeadListMember.organization_id == org, LeadListMember.lead_id == source)
+        await self.session.execute(
+            pg_insert(LeadListMember)
+            .from_select(
+                ["organization_id", "project_id", "list_id", "lead_id", "added_by", "added_at"],
+                moved,
+            )
+            .on_conflict_do_nothing(index_elements=["list_id", "lead_id"])
+        )
+        await self.session.execute(
+            delete(LeadListMember).where(
+                LeadListMember.organization_id == org, LeadListMember.lead_id == source
+            )
+        )
+
+    async def label_counts(self, org: uuid.UUID, project: uuid.UUID, limit: int) -> list[Any]:
+        """The labels on the project's current leads, most used first."""
+        label = func.unnest(Lead.labels).label("label")
+        each = (
+            select(label)
+            .where(
+                Lead.organization_id == org,
+                Lead.project_id == project,
+                Lead.merged_into_id.is_(None),
+                Lead.archived_at.is_(None),
+            )
+            .subquery()
+        )
+        rows = await self.session.execute(
+            select(each.c.label, func.count().label("leads"))
+            .group_by(each.c.label)
+            .order_by(func.count().desc(), each.c.label)
+            .limit(limit)
+        )
+        return list(rows)
+
+    async def stage_names(self, org: uuid.UUID, project: uuid.UUID) -> list[str]:
+        stage = OPPORTUNITY_STAGES
+        rows = await self.session.scalars(
+            select(sa_cast(stage.c.name, String))
+            .where(
+                stage.c.organization_id == org,
+                stage.c.project_id == project,
+                stage.c.is_active.is_(True),
+            )
+            .order_by(stage.c.sort_order, stage.c.name)
+            .limit(50)
+        )
+        return list(rows)
+
+    async def segments_using_list(
+        self, org: uuid.UUID, project: uuid.UUID, list_id: uuid.UUID
+    ) -> list[str]:
+        listed = str(list_id)
+        statement = (
+            select(LeadSegment.name)
+            .where(
+                LeadSegment.organization_id == org,
+                LeadSegment.project_id == project,
+                or_(  # at the top, in a group or in the leave-out block
+                    LeadSegment.rules["list_id"].astext == listed,
+                    LeadSegment.rules.contains({"groups": [{"list_id": listed}]}),
+                    LeadSegment.rules.contains({"exclude": {"list_id": listed}}),
+                ),
+            )
+            .order_by(LeadSegment.name)
+            .limit(5)
+        )
+        return list(await self.session.scalars(statement))
+
+    # --- segments ------------------------------------------------------------------------------
+
+    async def segments(
+        self, org: uuid.UUID, project: uuid.UUID, *, q: str | None, limit: int, offset: int
+    ) -> tuple[list[Row[Any]], int]:
+        where = [LeadSegment.organization_id == org, LeadSegment.project_id == project]
+        if q:
+            where.append(LeadSegment.name.ilike(_like(q), escape="\\"))
+        statement = (
+            select(LeadSegment, USERS.c.name.label("created_by_name"))
+            .outerjoin(USERS, USERS.c.id == LeadSegment.created_by)
+            .where(*where)
+            .order_by(func.lower(LeadSegment.name), LeadSegment.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = list((await self.session.execute(statement)).all())
+        total = await self.session.scalar(select(func.count(LeadSegment.id)).where(*where))
+        return rows, int(total or 0)
+
+    async def segment(
+        self, org: uuid.UUID, project: uuid.UUID, segment_id: uuid.UUID, *, lock: bool = False
+    ) -> LeadSegment | None:
+        statement = select(LeadSegment).where(
+            LeadSegment.id == segment_id,
+            LeadSegment.organization_id == org,
+            LeadSegment.project_id == project,
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return cast("LeadSegment | None", await self.session.scalar(statement))
+
+
+# --- campaigns ---------------------------------------------------------------------------------
+
+# Read-only views of other modules' tables (never their models): spend and bookings.
+SPEND = table(
+    "spend_entries",
+    column("organization_id", Uuid),
+    column("project_id", Uuid),
+    column("campaign_key", String),
+    column("amount", Numeric),
+    column("voided_at", DateTime),
+)
+BOOKINGS = table(
+    "bookings",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("status", String),
+)
+# A campaign reaches its whole audience, whoever starts it: audiences ignore who is looking.
+EVERYONE = Viewer(user_id=uuid.UUID(int=0), see_all=True)
+CONVERTED = "Converted to Opportunity"
+LOST = ("Lost", "Junk/Invalid")
+
+
+def _ids(org: uuid.UUID, project: uuid.UUID, f: LeadFilters) -> Select[Any]:
+    statement: Select[Any] = select(Lead.id).where(
+        Lead.organization_id == org, Lead.project_id == project
+    )
+    return apply_lead_filters(statement, f, EVERYONE)
+
+
+def _union(selects: Sequence[Select[Any]]) -> Any:
+    """One query of lead ids; UNION keeps each lead once, however many sources it is in."""
+    return selects[0] if len(selects) == 1 else union(*selects)
+
+
+def _outcomes(extra: Sequence[Any] = ()) -> tuple[Any, ...]:
+    booked = exists().where(
+        BOOKINGS.c.lead_id == Lead.id,
+        BOOKINGS.c.organization_id == Lead.organization_id,
+        BOOKINGS.c.status != "cancelled",
+    )
+    return (
+        func.count(Lead.id).label("people"),
+        func.count(Lead.id).filter(Lead.status != "Not Contacted").label("contacted"),
+        func.count(Lead.id).filter(Lead.qualification_status == "Qualified").label("qualified"),
+        func.count(Lead.id).filter(Lead.site_visit_count > 0).label("site_visits"),
+        func.count(Lead.id).filter(Lead.status == CONVERTED).label("converted"),
+        func.count(Lead.id).filter(booked).label("booked"),
+        *extra,
+    )
+
+
+class CampaignRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    # --- the campaign rows ------------------------------------------------------------------
+
+    async def campaigns(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        *,
+        q: str | None,
+        statuses: Sequence[str],
+        kind: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[LeadCampaign], int]:
+        where = [LeadCampaign.organization_id == org, LeadCampaign.project_id == project]
+        if q:
+            where.append(LeadCampaign.name.ilike(_like(q), escape="\\"))
+        if statuses:
+            where.append(LeadCampaign.status.in_(statuses))
+        if kind:
+            where.append(LeadCampaign.kind == kind)
+        rows = await self.session.scalars(
+            select(LeadCampaign)
+            .where(*where)
+            .order_by(LeadCampaign.created_at.desc(), LeadCampaign.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        total = await self.session.scalar(select(func.count(LeadCampaign.id)).where(*where))
+        return list(rows), int(total or 0)
+
+    async def campaign(
+        self, org: uuid.UUID, project: uuid.UUID, campaign_id: uuid.UUID, *, lock: bool = False
+    ) -> LeadCampaign | None:
+        statement = select(LeadCampaign).where(
+            LeadCampaign.id == campaign_id,
+            LeadCampaign.organization_id == org,
+            LeadCampaign.project_id == project,
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return cast("LeadCampaign | None", await self.session.scalar(statement))
+
+    async def campaign_name_taken(self, org: uuid.UUID, project: uuid.UUID, name: str) -> bool:
+        found = await self.session.scalar(
+            select(LeadCampaign.id).where(
+                LeadCampaign.organization_id == org,
+                LeadCampaign.project_id == project,
+                func.lower(LeadCampaign.name) == name.lower(),
+            )
+        )
+        return found is not None
+
+    async def user_names(self, ids: Sequence[uuid.UUID | None]) -> dict[uuid.UUID, str]:
+        wanted = {i for i in ids if i is not None}
+        if not wanted:
+            return {}
+        rows = await self.session.execute(
+            select(USERS.c.id, USERS.c.name).where(USERS.c.id.in_(wanted))
+        )
+        return {r.id: r.name for r in rows}
+
+    # --- audience definition -------------------------------------------------------------------
+
+    async def audience_rows(self, campaign_ids: Sequence[uuid.UUID]) -> list[LeadCampaignAudience]:
+        if not campaign_ids:
+            return []
+        rows = await self.session.scalars(
+            select(LeadCampaignAudience).where(LeadCampaignAudience.campaign_id.in_(campaign_ids))
+        )
+        return list(rows)
+
+    async def replace_audience(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        campaign_id: uuid.UUID,
+        sources: Sequence[tuple[str, uuid.UUID, bool]],
+    ) -> None:
+        await self.session.execute(
+            delete(LeadCampaignAudience).where(LeadCampaignAudience.campaign_id == campaign_id)
+        )
+        if sources:
+            await self.session.execute(
+                pg_insert(LeadCampaignAudience).values(
+                    [
+                        {
+                            "organization_id": org,
+                            "project_id": project,
+                            "campaign_id": campaign_id,
+                            "list_id": ident if kind == "list" else None,
+                            "segment_id": ident if kind == "segment" else None,
+                            "include": include,
+                        }
+                        for kind, ident, include in sources
+                    ]
+                )
+            )
+
+    async def lists_named(
+        self, org: uuid.UUID, project: uuid.UUID, ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        if not ids:
+            return {}
+        rows = await self.session.execute(
+            select(LeadList.id, LeadList.name).where(
+                LeadList.organization_id == org,
+                LeadList.project_id == project,
+                LeadList.id.in_(ids),
+            )
+        )
+        return {r.id: r.name for r in rows}
+
+    async def campaign_names(
+        self, org: uuid.UUID, project: uuid.UUID, ids: Sequence[uuid.UUID] | set[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        if not ids:
+            return {}
+        rows = await self.session.execute(
+            select(LeadCampaign.id, LeadCampaign.name).where(
+                LeadCampaign.organization_id == org,
+                LeadCampaign.project_id == project,
+                LeadCampaign.id.in_(list(ids)),
+            )
+        )
+        return {r.id: r.name for r in rows}
+
+    async def segments_of(
+        self, org: uuid.UUID, project: uuid.UUID, ids: Sequence[uuid.UUID]
+    ) -> list[LeadSegment]:
+        if not ids:
+            return []
+        rows = await self.session.scalars(
+            select(LeadSegment).where(
+                LeadSegment.organization_id == org,
+                LeadSegment.project_id == project,
+                LeadSegment.id.in_(ids),
+            )
+        )
+        return list(rows)
+
+    async def campaigns_using(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        *,
+        list_id: uuid.UUID | None = None,
+        segment_id: uuid.UUID | None = None,
+    ) -> list[str]:
+        """Campaigns that have not started yet and still need this list or segment."""
+        source = (
+            LeadCampaignAudience.list_id == list_id
+            if list_id is not None
+            else LeadCampaignAudience.segment_id == segment_id
+        )
+        rows = await self.session.scalars(
+            select(LeadCampaign.name)
+            .join(LeadCampaignAudience, LeadCampaignAudience.campaign_id == LeadCampaign.id)
+            .where(
+                LeadCampaign.organization_id == org,
+                LeadCampaign.project_id == project,
+                LeadCampaign.status.in_(("draft", "scheduled")),
+                source,
+            )
+            .order_by(LeadCampaign.name)
+            .limit(5)
+        )
+        return list(rows)
+
+    # --- audience queries ----------------------------------------------------------------------
+
+    def audience(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        include: Sequence[LeadFilters],
+        exclude: Sequence[LeadFilters],
+        *,
+        skip_converted: bool,
+        skip_lost: bool,
+        skip_booked: bool = False,
+    ) -> Select[Any]:
+        """The lead ids an engagement campaign reaches now: in any included source, in no
+        excluded one, and not skipped (converted, lost, customers). Each lead once."""
+        included = _union([_ids(org, project, f) for f in include]).subquery()
+        statement: Select[Any] = select(Lead.id).where(
+            Lead.organization_id == org,
+            Lead.project_id == project,
+            Lead.id.in_(select(included.c[0])),
+        )
+        if exclude:
+            excluded = _union([_ids(org, project, f) for f in exclude]).subquery()
+            statement = statement.where(Lead.id.not_in(select(excluded.c[0])))
+        if skip_converted:
+            statement = statement.where(Lead.status != CONVERTED)
+        if skip_lost:
+            statement = statement.where(Lead.status.not_in(LOST))
+        if skip_booked:
+            statement = statement.where(
+                Lead.rating.is_distinct_from("Booked"),
+                ~exists().where(
+                    BOOKINGS.c.organization_id == Lead.organization_id,
+                    BOOKINGS.c.lead_id == Lead.id,
+                    BOOKINGS.c.status != "cancelled",
+                ),
+            )
+        return statement
+
+    def unique_included(
+        self, org: uuid.UUID, project: uuid.UUID, include: Sequence[LeadFilters]
+    ) -> Any:
+        return _union([_ids(org, project, f) for f in include])
+
+    def tracked(self, org: uuid.UUID, project: uuid.UUID, key: str) -> Select[Any]:
+        """An acquisition campaign's leads: the ones that arrived with its campaign name."""
+        return _ids(org, project, LeadFilters()).where(Lead.campaign_key == key)
+
+    def members(self, campaign_id: uuid.UUID) -> Select[Any]:
+        return select(LeadCampaignMember.lead_id).where(
+            LeadCampaignMember.campaign_id == campaign_id
+        )
+
+    async def count_ids(self, ids: Any) -> int:
+        sub = ids.subquery()
+        return int(await self.session.scalar(select(func.count()).select_from(sub)) or 0)
+
+    async def count_source(self, org: uuid.UUID, project: uuid.UUID, f: LeadFilters) -> int:
+        return await self.count_ids(_ids(org, project, f))
+
+    async def tracked_spend(self, org: uuid.UUID, project: uuid.UUID, key: str) -> Decimal:
+        total = await self.session.scalar(
+            select(func.coalesce(func.sum(SPEND.c.amount), 0)).where(
+                SPEND.c.organization_id == org,
+                SPEND.c.project_id == project,
+                SPEND.c.campaign_key == key,
+                SPEND.c.voided_at.is_(None),
+            )
+        )
+        return Decimal(total or 0)
+
+    # --- starting: fix the members ---------------------------------------------------------------
+
+    async def freeze(
+        self, org: uuid.UUID, project: uuid.UUID, campaign_id: uuid.UUID, audience: Select[Any]
+    ) -> int:
+        """Stores who the campaign reaches, each person once, with where each lead stands now."""
+        chosen = select(
+            Lead.organization_id,
+            Lead.project_id,
+            literal(campaign_id, Uuid).label("campaign_id"),
+            Lead.id,
+            Lead.status,
+            (Lead.qualification_status == "Qualified").label("qualified"),
+            Lead.site_visit_count,
+        ).where(Lead.id.in_(audience))
+        result = await self.session.execute(
+            pg_insert(LeadCampaignMember)
+            .from_select(
+                [
+                    "organization_id",
+                    "project_id",
+                    "campaign_id",
+                    "lead_id",
+                    "status_at_start",
+                    "qualified_at_start",
+                    "site_visits_at_start",
+                ],
+                chosen,
+            )
+            .on_conflict_do_nothing(index_elements=["campaign_id", "lead_id"])
+            .returning(LeadCampaignMember.lead_id)
+        )
+        return len(result.all())
+
+    async def member_counts(self, campaign_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, int]:
+        if not campaign_ids:
+            return {}
+        rows = await self.session.execute(
+            select(LeadCampaignMember.campaign_id, func.count())
+            .where(LeadCampaignMember.campaign_id.in_(campaign_ids))
+            .group_by(LeadCampaignMember.campaign_id)
+        )
+        return {r[0]: int(r[1]) for r in rows}
+
+    async def move_memberships(self, org: uuid.UUID, source: uuid.UUID, target: uuid.UUID) -> None:
+        """A merged lead's campaigns pass to the lead it was merged into, once each."""
+        moved = select(
+            LeadCampaignMember.organization_id,
+            LeadCampaignMember.project_id,
+            LeadCampaignMember.campaign_id,
+            literal(target, Uuid).label("lead_id"),
+            LeadCampaignMember.status_at_start,
+            LeadCampaignMember.qualified_at_start,
+            LeadCampaignMember.site_visits_at_start,
+            LeadCampaignMember.added_at,
+        ).where(LeadCampaignMember.organization_id == org, LeadCampaignMember.lead_id == source)
+        await self.session.execute(
+            pg_insert(LeadCampaignMember)
+            .from_select(
+                [
+                    "organization_id",
+                    "project_id",
+                    "campaign_id",
+                    "lead_id",
+                    "status_at_start",
+                    "qualified_at_start",
+                    "site_visits_at_start",
+                    "added_at",
+                ],
+                moved,
+            )
+            .on_conflict_do_nothing(index_elements=["campaign_id", "lead_id"])
+        )
+        await self.session.execute(
+            delete(LeadCampaignMember).where(
+                LeadCampaignMember.organization_id == org, LeadCampaignMember.lead_id == source
+            )
+        )
+
+    async def merge_consents(self, org: uuid.UUID, source: uuid.UUID, target: uuid.UUID) -> int:
+        """The merged lead's contact consents pass to the lead kept, per channel: an opt-out on
+        either side wins; otherwise the kept lead's own answer stays, and a channel only the
+        merged lead answered is taken over. Returns the channels changed on the kept lead."""
+        c = LEAD_CONSENTS.c
+        moved = select(
+            c.organization_id,
+            c.project_id,
+            literal(target, Uuid).label("lead_id"),
+            c.channel,
+            c.status,
+            c.source,
+            c.note,
+            c.changed_by,
+            c.changed_at,
+        ).where(c.organization_id == org, c.lead_id == source)
+        statement = pg_insert(LEAD_CONSENTS).from_select(
+            [
+                "organization_id",
+                "project_id",
+                "lead_id",
+                "channel",
+                "status",
+                "source",
+                "note",
+                "changed_by",
+                "changed_at",
+            ],
+            moved,
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["lead_id", "channel"],
+            set_={
+                "status": statement.excluded.status,
+                "source": statement.excluded.source,
+                "note": statement.excluded.note,
+                "changed_by": statement.excluded.changed_by,
+                "changed_at": func.now(),
+            },
+            where=and_(
+                statement.excluded.status == "opted_out", LEAD_CONSENTS.c.status != "opted_out"
+            ),
+        )
+        result = await self.session.execute(statement.returning(LEAD_CONSENTS.c.channel))
+        return len(result.all())
+
+    # --- the calendar (run-campaigns) ------------------------------------------------------------
+
+    @staticmethod
+    def _today() -> Any:
+        """Today in the campaign's project timezone (a correlated subquery)."""
+        return (
+            select(sa_cast(func.timezone(PROJECTS.c.timezone, func.now()), Date))
+            .where(PROJECTS.c.id == LeadCampaign.project_id)
+            .correlate(LeadCampaign)
+            .scalar_subquery()
+        )
+
+    async def due_to_start(self, limit: int, after: uuid.UUID | None) -> list[LeadCampaign]:
+        """Scheduled campaigns whose start date has come in their project's timezone, locked
+        (``SKIP LOCKED``), by id from ``after``. Every organization (the job's role sees all)."""
+        statement = select(LeadCampaign).where(
+            LeadCampaign.status == "scheduled",
+            LeadCampaign.start_date <= self._today(),
+        )
+        if after is not None:
+            statement = statement.where(LeadCampaign.id > after)
+        rows = await self.session.scalars(
+            statement.order_by(LeadCampaign.id).limit(limit).with_for_update(skip_locked=True)
+        )
+        return list(rows)
+
+    async def due_to_complete(self, limit: int) -> list[LeadCampaign]:
+        """Running campaigns whose end date has passed, locked (``SKIP LOCKED``)."""
+        rows = await self.session.scalars(
+            select(LeadCampaign)
+            .where(LeadCampaign.status == "running", LeadCampaign.end_date < self._today())
+            .order_by(LeadCampaign.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        return list(rows)
+
+    async def due_to_repeat(self, limit: int) -> list[LeadCampaign]:
+        """Recurring campaigns that have started and have no later occurrence yet, locked."""
+        later = aliased(LeadCampaign)
+        series = func.coalesce(LeadCampaign.series_id, LeadCampaign.id)
+        rows = await self.session.scalars(
+            select(LeadCampaign)
+            .where(
+                LeadCampaign.repeat_every_days.is_not(None),
+                LeadCampaign.started_at.is_not(None),
+                LeadCampaign.start_date.is_not(None),
+                LeadCampaign.status.in_(("running", "completed")),
+                or_(
+                    LeadCampaign.repeat_until.is_(None),
+                    LeadCampaign.start_date + LeadCampaign.repeat_every_days
+                    <= LeadCampaign.repeat_until,
+                ),
+                ~exists().where(
+                    later.organization_id == LeadCampaign.organization_id,
+                    func.coalesce(later.series_id, later.id) == series,
+                    later.start_date > LeadCampaign.start_date,
+                ),
+            )
+            .order_by(LeadCampaign.id)
+            .limit(limit)
+            .with_for_update(of=LeadCampaign, skip_locked=True)
+        )
+        return list(rows)
+
+    # --- one lead's lists and campaigns --------------------------------------------------------
+
+    async def lists_of_lead(self, org: uuid.UUID, lead_id: uuid.UUID) -> list[Any]:
+        rows = await self.session.execute(
+            select(LeadList.id, sa_cast(LeadList.name, String).label("name"))
+            .join(LeadListMember, LeadListMember.list_id == LeadList.id)
+            .where(LeadList.organization_id == org, LeadListMember.lead_id == lead_id)
+            .order_by(LeadList.name)
+            .limit(200)
+        )
+        return list(rows)
+
+    async def campaigns_of_lead(self, org: uuid.UUID, lead_id: uuid.UUID) -> list[Any]:
+        rows = await self.session.execute(
+            select(
+                LeadCampaign.id,
+                sa_cast(LeadCampaign.name, String).label("name"),
+                LeadCampaign.status,
+            )
+            .join(LeadCampaignMember, LeadCampaignMember.campaign_id == LeadCampaign.id)
+            .where(LeadCampaign.organization_id == org, LeadCampaignMember.lead_id == lead_id)
+            .order_by(LeadCampaign.created_at.desc())
+            .limit(200)
+        )
+        return list(rows)
+
+    async def segments_matching(
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        lead_id: uuid.UUID,
+        segments: Sequence[tuple[uuid.UUID, LeadFilters]],
+    ) -> set[uuid.UUID]:
+        """Which of the segments the lead matches now: one statement (UNION ALL)."""
+        if not segments:
+            return set()
+        parts = [
+            apply_lead_filters(
+                select(literal(segment_id, Uuid).label("segment_id")).where(
+                    Lead.organization_id == org,
+                    Lead.project_id == project,
+                    Lead.id == lead_id,
+                ),
+                LeadFilters(segment=f),
+                EVERYONE,
+            )
+            for segment_id, f in segments
+        ]
+        statement = parts[0] if len(parts) == 1 else union_all(*parts)
+        return {r[0] for r in await self.session.execute(statement)}
+
+    # --- results -------------------------------------------------------------------------------
+
+    async def outcomes(self, org: uuid.UUID, ids: Any) -> Row[Any]:
+        """Where a set of leads stands now."""
+        statement = select(*_outcomes()).where(Lead.organization_id == org, Lead.id.in_(ids))
+        return (await self.session.execute(statement)).one()
+
+    async def member_outcomes(self, campaign_id: uuid.UUID) -> Row[Any]:
+        """Where a started campaign's members stand now, and what changed since it started."""
+        m = LeadCampaignMember
+        statement = (
+            select(
+                *_outcomes(
+                    (
+                        func.count(Lead.id)
+                        .filter(
+                            Lead.qualification_status == "Qualified",
+                            m.qualified_at_start.is_(False),
+                        )
+                        .label("new_qualified"),
+                        func.count(Lead.id)
+                        .filter(Lead.site_visit_count > m.site_visits_at_start)
+                        .label("new_site_visits"),
+                        func.count(Lead.id)
+                        .filter(Lead.status == CONVERTED, m.status_at_start != CONVERTED)
+                        .label("new_converted"),
+                    )
+                )
+            )
+            .select_from(m)
+            .join(Lead, Lead.id == m.lead_id)
+            .where(m.campaign_id == campaign_id)
+        )
+        return (await self.session.execute(statement)).one()

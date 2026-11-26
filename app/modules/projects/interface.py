@@ -1,0 +1,41 @@
+"""The projects module's public interface for other modules (read-only)."""
+
+import uuid
+from dataclasses import dataclass
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.projects.repository import ProjectRepository
+
+
+@dataclass(frozen=True)
+class ProjectCallContext:
+    name: str
+    city: str | None
+    address: str | None
+    timezone: str
+
+
+async def project_exists(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> bool:
+    """True when the project belongs to the organization (another organization's is not found)."""
+    return await ProjectRepository(session).get(organization_id, project_id) is not None
+
+
+async def project_call_context(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> ProjectCallContext | None:
+    """Public, minimal project context for a voice agent; excludes legal identifiers."""
+    project = await ProjectRepository(session).get(organization_id, project_id)
+    if project is None:
+        return None
+    return ProjectCallContext(
+        name=project.name,
+        city=project.city,
+        address=project.address,
+        timezone=project.timezone,
+    )
+
+
+__all__ = ["ProjectCallContext", "project_call_context", "project_exists"]

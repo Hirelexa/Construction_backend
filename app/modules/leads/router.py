@@ -9,6 +9,7 @@ limit: the sharing happens inside the repository and service, never by widening 
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
@@ -17,14 +18,23 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from app.api.deps import SessionDep
 from app.core.errors import AppError, ErrorResponse
 from app.core.pagination import MAX_LIMIT
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    SettingsDep,
+    require_any_permission,
+    require_permission,
+)
 from app.modules.leads.importer import MAX_BYTES
 from app.modules.leads.repository import STAT_GROUPS, LeadFilters
 from app.modules.leads.schemas import (
+    MAX_BUDGET,
+    MAX_CITIES,
     ActionRequest,
     ActionResult,
     ActivityCreate,
     ActivityOut,
+    CityName,
     CreateResult,
     ImportReport,
     IntakeKeyCreate,
@@ -35,6 +45,8 @@ from app.modules.leads.schemas import (
     LeadStatus,
     LeadUpdate,
     MergeRequest,
+    PropertyType,
+    PurchaseTimeline,
     Qualification,
     Rating,
     RuleOut,
@@ -66,6 +78,7 @@ ViewAll = require_permission("sales:view_all")
 Exporter = require_permission("sales:export")
 Importer = require_permission("sales:import")
 SourceManager = require_permission("sales:sources")
+ChannelConnector = require_any_permission("sales:sources", "marketing:connect")
 # Merge moves ownership, so it needs both.
 Merger = require_permission("sales:edit", "sales:assign")
 
@@ -108,6 +121,17 @@ def lead_filters(
     follow_up_due: bool = False,
     archived: bool = False,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    list_id: uuid.UUID | None = None,
+    segment_id: uuid.UUID | None = None,
+    budget_min: Annotated[Decimal | None, Query(gt=0, le=MAX_BUDGET)] = None,
+    budget_max: Annotated[Decimal | None, Query(gt=0, le=MAX_BUDGET)] = None,
+    property_type: Annotated[list[PropertyType] | None, Query()] = None,
+    purchase_timeline: Annotated[list[PurchaseTimeline] | None, Query()] = None,
+    city: Annotated[list[CityName] | None, Query(max_length=MAX_CITIES)] = None,
+    nri: bool | None = None,
+    campaign_id: uuid.UUID | None = None,
+    score_min: Annotated[int | None, Query(ge=0, le=100)] = None,
+    score_max: Annotated[int | None, Query(ge=0, le=100)] = None,
 ) -> LeadFilters:
     return LeadFilters(
         source_id=tuple(source_id or ()),
@@ -123,6 +147,17 @@ def lead_filters(
         follow_up_due=follow_up_due,
         archived=archived,
         q=(q or "").strip() or None,
+        list_id=list_id,
+        segment_id=segment_id,
+        budget_min=budget_min,
+        budget_max=budget_max,
+        property_types=tuple(property_type or ()),
+        purchase_timeline=tuple(purchase_timeline or ()),
+        cities=tuple(city or ()),
+        nri=nri,
+        campaign_id=campaign_id,
+        score_min=score_min,
+        score_max=score_max,
     )
 
 
@@ -294,9 +329,12 @@ async def import_leads(
     dry_run: bool = True,
     source_id: uuid.UUID | None = None,
     file_name: Annotated[str, Query(max_length=255)] = "leads.csv",
+    list_id: uuid.UUID | None = None,
 ) -> ImportReport:
     """Send a CSV as the request body (``Content-Type: text/csv``). ``dry_run=true`` (the default)
-    checks every row and writes nothing; ``dry_run=false`` imports all of it or none of it."""
+    checks every row and writes nothing; ``dry_run=false`` imports all of it or none of it.
+    With ``list_id`` (needs ``marketing:campaign`` too), every person in the file joins that list
+    once, whether they were new or already a lead."""
     if (request.headers.get("content-type") or "").split(";")[0].strip().lower() not in {
         "text/csv",
         "application/csv",
@@ -318,6 +356,7 @@ async def import_leads(
         file_name=file_name,
         default_source_id=source_id,
         dry_run=dry_run,
+        list_id=list_id,
     )
 
 
@@ -391,6 +430,23 @@ async def add_activity(
 
 
 @router.post(
+    "/leads/{lead_id}/activities/{activity_id}/complete",
+    response_model=ActivityOut,
+    dependencies=[Editor],
+    responses=CONFLICT,
+)
+async def complete_follow_up(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    activity_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> ActivityOut:
+    """Mark a follow-up done. Completing it twice returns the first completion."""
+    return await service.complete_follow_up(auth, project_id, lead_id, activity_id)
+
+
+@router.post(
     "/leads/{lead_id}/merge", response_model=LeadDetail, dependencies=[Merger], responses=CONFLICT
 )
 async def merge_leads(
@@ -432,7 +488,7 @@ async def put_rule(
     "/lead-sources/{source_id}/intake-keys",
     response_model=IntakeKeyCreated,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[SourceManager],
+    dependencies=[ChannelConnector],
 )
 async def create_intake_key(
     project_id: uuid.UUID,
@@ -449,7 +505,7 @@ async def create_intake_key(
 @router.delete(
     "/lead-sources/{source_id}/intake-keys/{key_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[SourceManager],
+    dependencies=[ChannelConnector],
 )
 async def revoke_intake_key(
     project_id: uuid.UUID,

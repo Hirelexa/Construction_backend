@@ -355,10 +355,15 @@ async def test_purge_command_opens_and_disposes_its_own_engine(
         return 2
 
     monkeypatch.setattr(cli, "purge_expired_auth_data", fake_purge)
+
+    async def fake_purge_notifications(_session: AsyncSession) -> int:
+        return 4
+
     monkeypatch.setattr(cli, "purge_intake_payloads", fake_purge_payloads)
+    monkeypatch.setattr(cli, "purge_old_notifications", fake_purge_notifications)
     assert (
         await cli.purge_expired(get_settings())
-        == "Removed 3 refresh_tokens, 0 rate_limits, 2 intake_payloads."
+        == "Removed 3 refresh_tokens, 0 rate_limits, 2 intake_payloads, 4 notifications."
     )
     assert disposed == [True]
 

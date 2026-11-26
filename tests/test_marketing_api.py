@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from httpx import AsyncClient
@@ -399,6 +400,31 @@ async def test_grouping_by_month_uses_the_same_numbers(
     assert data["total"]["leads"] == 3
 
 
+async def test_one_channel_can_be_asked_for_on_its_own(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    await lead(session, app_role, mk, "Google Ads", count=3, campaign="Diwali")
+    await lead(session, app_role, mk, "Hoarding", count=2)
+    await add_spend(api, mk, "Google Ads", "900.00", campaign="Diwali")
+    await add_spend(api, mk, "Hoarding", "500.00")
+    google = mk.src["Google Ads"]
+
+    only = await summary(api, mk, source_id=google, compare="previous")
+    assert only["total"]["leads"] == 3
+    assert only["total"]["spend"] == "900.00"
+    assert only["funnel"]["leads"] == 3
+    assert only["previous"]["leads"] == 0
+    assert {r["label"] for r in only["rows"] if r["leads"] or r["spend"] != "0.00"} == {
+        "Google Ads"
+    }
+
+    by_campaign = await summary(api, mk, source_id=google, group_by="campaign")
+    assert [(r["key"], r["leads"], r["spend"]) for r in by_campaign["rows"]] == [
+        ("diwali", 3, "900.00")
+    ]
+
+
 async def test_the_range_is_limited(
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
@@ -673,6 +699,27 @@ async def upload(
     )
 
 
+async def upload_asset(
+    api: AsyncClient,
+    mk: Mk,
+    data: bytes = PDF,
+    *,
+    name: str = "brochure.pdf",
+    kind: str = "application/pdf",
+    who: str = ADMIN,
+    source: str | None = None,
+) -> Any:
+    return await call(
+        api,
+        "POST",
+        mk.path("/assets"),
+        who,
+        content=data,
+        headers={"Content-Type": kind, "X-File-Name": quote(name, safe="")},
+        params={"source_id": mk.src[source]} if source else None,
+    )
+
+
 async def test_an_invoice_is_attached_and_downloaded_as_an_attachment(
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
@@ -789,6 +836,191 @@ async def test_removed_files_are_purged_later_in_bounded_batches(
     assert sum(1 for p in storage_dir.rglob("*") if p.is_file()) == 1
     ok_download = await call(api, "GET", mk.path(f"/spend/{entry}/attachments/{keep['id']}"))
     assert ok_download.status_code == 200
+
+
+async def test_marketing_assets_can_be_uploaded_listed_downloaded_and_removed(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole, storage_dir: Path
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(
+        await upload_asset(api, mk, name="Brochure #1 é.pdf"),
+        201,
+    )
+    assert made["file_name"] == "Brochure #1 é.pdf"
+    assert made["content_type"] == "application/pdf" and made["size_bytes"] == len(PDF)
+
+    page = await ok(await call(api, "GET", mk.path("/assets")))
+    assert page["total"] == 1
+    assert [item["id"] for item in page["items"]] == [made["id"]]
+
+    download = await call(api, "GET", mk.path(f"/assets/{made['id']}/file"))
+    assert download.status_code == 200 and download.content == PDF
+    assert download.headers["content-disposition"].startswith("attachment;")
+    assert download.headers["x-content-type-options"] == "nosniff"
+    assert "no-store" in download.headers["cache-control"]
+
+    await ok(await call(api, "DELETE", mk.path(f"/assets/{made['id']}")), 204)
+    assert (await ok(await call(api, "GET", mk.path("/assets"))))["total"] == 0
+    assert (await call(api, "GET", mk.path(f"/assets/{made['id']}/file"))).status_code == 404
+
+    async with tamper(session, app_role):
+        await session.execute(
+            text(
+                "update marketing_assets set deleted_at = now() - interval '3 days' where id = :id"
+            ),
+            {"id": made["id"]},
+        )
+    assert sum(1 for path in storage_dir.rglob("*") if path.is_file()) == 1
+    async with tamper(session, app_role):
+        assert await purge_deleted_attachments(session, LocalFileStorage(storage_dir)) == 1
+        remaining = await session.scalar(text("select count(*) from marketing_assets"))
+    assert remaining == 0
+    assert not [path for path in storage_dir.rglob("*") if path.is_file()]
+
+
+async def test_marketing_assets_validate_content_and_size(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    assert (
+        await upload_asset(api, mk, EXE, name="brochure.pdf", kind="application/pdf")
+    ).status_code == 415
+    assert (
+        await upload_asset(api, mk, PNG, name="brochure.png", kind="image/jpeg")
+    ).status_code == 415
+    too_big = b"%PDF-" + b"0" * (5 * 1024 * 1024)
+    assert (await upload_asset(api, mk, too_big)).status_code == 413
+    assert (await ok(await call(api, "GET", mk.path("/assets"))))["total"] == 0
+
+
+async def test_marketing_assets_keep_read_and_manage_permissions_separate(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(await upload_asset(api, mk), 201)
+    assert (await call(api, "GET", mk.path("/assets"), VIEWER)).status_code == 200
+    assert (
+        await call(api, "GET", mk.path(f"/assets/{made['id']}/file"), VIEWER)
+    ).status_code == 200
+    assert (await upload_asset(api, mk, who=VIEWER)).status_code == 403
+    assert (await call(api, "DELETE", mk.path(f"/assets/{made['id']}"), VIEWER)).status_code == 403
+
+
+async def test_each_channel_keeps_its_own_assets(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    google = await ok(await upload_asset(api, mk, name="google.pdf", source="Google Ads"), 201)
+    hoarding = await ok(await upload_asset(api, mk, PNG, name="hoarding.png", kind="image/png", source="Hoarding"), 201)  # fmt: skip
+    shared = await ok(await upload_asset(api, mk, name="shared.pdf"), 201)
+    assert google["source_id"] == mk.src["Google Ads"] and shared["source_id"] is None
+
+    async def names(**params: Any) -> list[str]:
+        page = await ok(await call(api, "GET", mk.path("/assets"), params=params))
+        assert page["total"] == len(page["items"])
+        return [item["file_name"] for item in page["items"]]
+
+    assert sorted(await names()) == ["google.pdf", "hoarding.png", "shared.pdf"]
+    assert await names(source_id=mk.src["Google Ads"]) == ["google.pdf"]
+    assert await names(source_id=mk.src["Hoarding"]) == ["hoarding.png"]
+    assert await names(source_id=mk.src["AI calling"]) == []
+
+    # Removing a channel's asset leaves the others where they are.
+    await ok(await call(api, "DELETE", mk.path(f"/assets/{hoarding['id']}")), 204)
+    assert await names(source_id=mk.src["Hoarding"]) == []
+    assert await names(source_id=mk.src["Google Ads"]) == ["google.pdf"]
+
+
+async def test_an_asset_cannot_be_filed_under_a_channel_that_does_not_exist(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    mk.src["Ghost"] = str(uuid.uuid4())
+    assert (await upload_asset(api, mk, source="Ghost")).status_code == 404
+    assert (await ok(await call(api, "GET", mk.path("/assets"))))["total"] == 0
+
+
+# --- return on spend --------------------------------------------------------------------------------
+
+
+async def book(
+    session: AsyncSession,
+    app_role: AppRole,
+    mk: Mk,
+    lead_id: str,
+    unit_id: str,
+    *,
+    cancelled: bool = False,
+) -> None:
+    """A booking of ``lead_id`` worth 50,00,000, inserted directly."""
+    async with tamper(session, app_role):
+        await session.execute(
+            text(
+                "insert into bookings (organization_id, project_id, booking_number, unit_id, lead_id, "
+                "status, booked_on, buyer_name, base_price, cancelled_at, cancel_reason) "
+                "select :o, :p, coalesce(max(booking_number), 0) + 1, :u, :l, :s, current_date, "
+                "'Buyer', 5000000, :cat, :why from bookings where organization_id = :o"
+            ),
+            {
+                "o": mk.org,
+                "p": mk.project,
+                "u": unit_id,
+                "l": lead_id,
+                "s": "cancelled" if cancelled else "booked",
+                "cat": datetime.now(UTC) if cancelled else None,
+                "why": "changed their mind" if cancelled else None,
+            },
+        )
+
+
+async def test_the_summary_values_the_bookings_and_works_out_the_return_on_spend(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    site = await inventory.build_site(api)
+    async with tamper(session, app_role):
+        org = await session.scalar(
+            text("select organization_id::text from projects where id = :p"), {"p": site.project}
+        )
+        mk = Mk(str(org), site.project)
+        for i, (name, kind, active) in enumerate(SOURCES):
+            mk.src[name] = str(
+                await session.scalar(
+                    text(
+                        "insert into lead_sources (organization_id, name, kind, is_active, sort_order) "
+                        "values (:o, :n, :k, :a, :i) returning id::text"
+                    ),
+                    {"o": mk.org, "n": name, "k": kind, "a": active, "i": i},
+                )
+            )
+    units = list(site.units.values())
+    first = await lead(session, app_role, mk, "Google Ads", rating="Booked")
+    second = await lead(session, app_role, mk, "Google Ads", rating="Booked")
+    third = await lead(session, app_role, mk, "Google Ads")
+    await lead(session, app_role, mk, "Hoarding")
+    await lead(session, app_role, mk, "AI calling")
+    await book(session, app_role, mk, first, units[0])
+    await book(session, app_role, mk, second, units[1])
+    await book(session, app_role, mk, third, units[2], cancelled=True)  # worth nothing
+    await add_spend(api, mk, "Google Ads", "2500000.00")
+    await add_spend(api, mk, "Hoarding", "1000.00")
+
+    data = await summary(api, mk)
+    google = row(data, "Google Ads")
+    # Two live bookings of 50,00,000 on 25,00,000 spent: the money made back is three times the spend.
+    assert google["booking_value"] == "10000000.00"
+    assert google["roi"] == "3.0000"
+    # Spend and nothing booked loses all of it; no spend gives no ratio, never zero.
+    hoarding = row(data, "Hoarding")
+    assert (hoarding["booking_value"], hoarding["roi"]) == ("0.00", "-1.0000")
+    calling = row(data, "AI calling")
+    assert (calling["booking_value"], calling["roi"]) == ("0.00", None)
+    assert data["total"]["booking_value"] == "10000000.00"
+    assert data["total"]["roi"] == "2.9984"  # (10,000,000 - 2,501,000) / 2,501,000
+
+    # It follows the channel filter and the comparison period too.
+    only = await summary(api, mk, source_id=mk.src["Google Ads"], compare="previous")
+    assert only["total"]["roi"] == "3.0000"
+    assert only["previous"]["booking_value"] == "0.00" and only["previous"]["roi"] is None
 
 
 # --- export ---------------------------------------------------------------------------------------------

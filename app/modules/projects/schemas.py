@@ -1,13 +1,29 @@
 import uuid
-from datetime import datetime
-from typing import Annotated, Self
+from datetime import date, datetime
+from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints, model_validator
 
 from app.modules.projects.models import ProjectStatus
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 City = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+def _blank_is_none(value: Any) -> Any:
+    """A form field left empty arrives as ``""``: that means "no value", not an invalid one."""
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+# Optional free text: an empty box is stored as no value.
+Address = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None,
+    BeforeValidator(_blank_is_none),
+]
+ReraNumber = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] | None,
+    BeforeValidator(_blank_is_none),
+]
 Code = Annotated[
     str,
     StringConstraints(
@@ -21,9 +37,14 @@ Code = Annotated[
 class ProjectCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    code: Code
+    # Left out, the server makes it from the name (see ProjectService.create).
+    code: Code | None = None
     name: Name
     city: City | None = None
+    address: Address = None
+    rera_number: ReraNumber = None
+    launch_date: date | None = None
+    possession_date: date | None = None
     status: ProjectStatus = ProjectStatus.PLANNING
 
 
@@ -34,6 +55,10 @@ class ProjectUpdate(BaseModel):
 
     name: Name | None = None
     city: City | None = None
+    address: Address = None
+    rera_number: ReraNumber = None
+    launch_date: date | None = None
+    possession_date: date | None = None
     status: ProjectStatus | None = None
 
     @model_validator(mode="after")
@@ -53,6 +78,24 @@ class ProjectRead(BaseModel):
     code: str
     name: str
     city: str | None
+    address: str | None
+    rera_number: str | None
+    launch_date: date | None
+    possession_date: date | None
     status: ProjectStatus
     created_at: datetime
     updated_at: datetime
+
+
+class SetupStep(BaseModel):
+    id: str
+    label: str
+    required: bool
+    done: bool
+    detail: str | None
+
+
+class SetupStatus(BaseModel):
+    project_id: uuid.UUID
+    complete: bool
+    steps: list[SetupStep]

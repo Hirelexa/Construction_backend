@@ -7,8 +7,9 @@ from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import CurrentAuth, require_permission
-from app.modules.projects.schemas import ProjectCreate, ProjectRead, ProjectUpdate
+from app.modules.projects.schemas import ProjectCreate, ProjectRead, ProjectUpdate, SetupStatus
 from app.modules.projects.service import ProjectService
+from app.modules.projects.setup import ProjectSetupService
 
 # Reading needs only a signed-in member: everyone sees all projects of their organization
 # (docs/AUTH_REQUIREMENTS.md section 13). The catalogue has no projects permission yet, so changing
@@ -61,6 +62,14 @@ async def get_project(project_id: uuid.UUID, service: ServiceDep, auth: CurrentA
     return ProjectRead.model_validate(await service.get(auth.organization.id, project_id))
 
 
+@router.get("/{project_id}/setup", response_model=SetupStatus, responses=NOT_FOUND)
+async def get_setup_status(
+    project_id: uuid.UUID, session: SessionDep, auth: CurrentAuth
+) -> SetupStatus:
+    """What is already set up (details, towers, flats, parking, bank account, payment plan)."""
+    return await ProjectSetupService(session).status(auth.organization.id, project_id)
+
+
 @router.patch(
     "/{project_id}", response_model=ProjectRead, dependencies=[Writer], responses=NOT_FOUND
 )
@@ -74,7 +83,7 @@ async def update_project(
     "/{project_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Writer],
-    responses=NOT_FOUND,
+    responses={**NOT_FOUND, 409: {"model": ErrorResponse}},
 )
 async def delete_project(project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth) -> Response:
     await service.delete(auth.organization.id, project_id)

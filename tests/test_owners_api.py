@@ -259,6 +259,81 @@ async def test_with_view_extended_every_field_is_there(
     assert "HDFC" in export.text
 
 
+async def test_bookings_show_the_sales_person_and_the_money_paid_and_filter_by_floor(
+    api: AsyncClient,
+    site: inv.Site,
+    sold: dict[str, str],
+    session: AsyncSession,
+    app_role: AppRole,
+) -> None:
+    async with tamper(session, app_role):
+        org = await session.scalar(
+            text("select organization_id::text from projects where id = :p"), {"p": site.project}
+        )
+        await session.execute(
+            text(
+                "update bookings set sales_executive_id = "
+                "(select id from users where email = :e and organization_id = :o) where id = :b"
+            ),
+            {"e": SALES, "o": org, "b": sold["first"]},
+        )
+        for status, amount in (("recorded", "2500.00"), ("recorded", "500.00"), ("void", "900.00")):
+            await session.execute(
+                text(
+                    "insert into payments (organization_id, project_id, booking_id, receipt_series, "
+                    "receipt_seq, receipt_number, payer_name, amount, mode, received_on, status, "
+                    "status_reason) select :o, :p, :b, 'R', coalesce(max(receipt_seq), 0) + 1, "
+                    "'R-' || (coalesce(max(receipt_seq), 0) + 1), 'Asha Rao', :a, 'cash', "
+                    "current_date, :s, :why from payments where project_id = :p"
+                ),
+                {
+                    "o": org,
+                    "p": site.project,
+                    "b": sold["first"],
+                    "a": amount,
+                    "s": status,
+                    "why": None if status == "recorded" else "returned",
+                },
+            )
+        name = await session.scalar(
+            text("select name from users where email = :e and organization_id = :o"),
+            {"e": SALES, "o": org},
+        )
+
+    listing = await ok(await call(api, "GET", site.path("/owner-bookings"), SALES))
+    items = {i["id"]: i for i in listing["items"]}
+    first, second = items[sold["first"]], items[sold["second"]]
+    # Only recorded payments count: the void one does not.
+    assert first["amount_paid"] == "3000.00"
+    assert first["sales_person"] == name
+    assert second["amount_paid"] == "0.00"
+    assert second["sales_person"] is None
+
+    floor = first["unit"]["floor"]
+    on_floor = {i["id"] for i in items.values() if i["unit"]["floor"] == floor}
+    filtered = await ok(await call(api, "GET", site.path(f"/owner-bookings?floor={floor}"), SALES))
+    assert {i["id"] for i in filtered["items"]} == on_floor
+    nowhere = await ok(await call(api, "GET", site.path("/owner-bookings?floor=99"), SALES))
+    assert nowhere["items"] == []
+
+    export = await call(api, "GET", site.path("/owner-bookings/export"), SALES)
+    assert "Amount paid" in export.text
+    assert "Sales person" in export.text
+
+
+async def test_filtering_by_crm_executive_needs_view_extended(
+    api: AsyncClient, site: inv.Site, sold: dict[str, str]
+) -> None:
+    someone = str(uuid.uuid4())
+    for path in ("/owner-bookings", "/owner-bookings/stats", "/owner-bookings/export"):
+        denied = await call(api, "GET", site.path(f"{path}?crm_executive_id={someone}"), SALES)
+        assert denied.status_code == 403
+    allowed = await ok(
+        await call(api, "GET", site.path(f"/owner-bookings?crm_executive_id={someone}"), PM)
+    )
+    assert allowed["items"] == []
+
+
 async def test_editing_details_needs_view_extended(
     api: AsyncClient, site: inv.Site, sold: dict[str, str]
 ) -> None:

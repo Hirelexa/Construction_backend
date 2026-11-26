@@ -15,6 +15,15 @@ uv run python -m app.cli seed-dev        # local only: a demo organization and A
 uv run uvicorn app.main:create_app --factory --reload
 ```
 
+Optional demo data, so every screen has something to show (local only; needs the API above running): 48 leads
+with repeat enquiries, spend, lists, segments, scoring, campaigns, templates, consents, a WhatsApp send to the
+local log and automations, in one project (created if missing). Running it twice changes nothing.
+
+```bash
+uv run python scripts/seed_demo.py                  # project "my home" on http://localhost:8000
+uv run python scripts/seed_demo.py --api http://localhost:8001 --project "Cedar"
+```
+
 `seed-dev` prints the login it created (`admin@demo.test` / `Construction-Dev-2026` by default; override with
 `--email`, `--password`, `--organization`, `--name`). It refuses to run outside the local and test environments, and
 needs a database user that can see every organization (the owner or a superuser), because it runs outside any tenant.
@@ -25,13 +34,19 @@ Operator commands (they need the same database access as `seed-dev`):
 ```bash
 # Support registration from a shell: creates the organization and emails its first Administrator an invitation.
 uv run python -m app.cli register-organization --name "Acme Builders" --admin-name "Asha Rao" --admin-email asha@acme.example
-# Delete spent tokens and old rate limit counters. Run it daily from a scheduler (cron, Task Scheduler, ...).
+# Delete spent tokens, old rate limit counters and notifications older than 90 days. Run it daily from a scheduler (cron, Task Scheduler, ...).
 uv run python -m app.cli purge-expired
+# Write the in-app reminders that have come due (follow-ups, site visits, holds, overdue invoices). Run it every 5 minutes.
+uv run python -m app.cli notify-due
 # Owner documents: virus scan new uploads with ClamAV (CLAMAV_HOST); a file cannot be downloaded until it is clean.
 # Run it every minute. Locally without ClamAV, `scan-documents --trust` marks files clean (local/test only).
 uv run python -m app.cli scan-documents
 # Remove files of owner documents deleted more than 30 days ago. Run it daily.
 uv run python -m app.cli purge-documents
+# Send queued campaign and automation messages, and place queued AI calls (docs/OUTREACH.md). Run it every minute.
+uv run python -m app.cli send-messages
+# Run every active automation once (docs/AUTOMATIONS.md). Run it every minute.
+uv run python -m app.cli run-automations
 ```
 
 New customers ask for access on the public form (`/request-access` in the frontend). The platform team reviews
@@ -60,9 +75,21 @@ Organization logo (`docs/ORGANIZATION_LOGO.md`): one PNG or JPEG per organizatio
 (`PUT /api/v1/organization/logo`, `roles:manage`) or by support (`PUT /internal/v1/organizations/{id}/logo`), read by
 every user (`GET /api/v1/organization/logo`) and announced as `organization.logo_version` in the session data.
 
+Notifications (`docs/NOTIFICATIONS.md`): the bell's own list per person (`GET /api/v1/notifications`, unread count, mark
+read, clear, and the bulk versions). Any signed-in user may call them; they only ever see their own. Other modules create
+them through `app/modules/notifications/interface.py`.
+
 Projects belong to an organization: every signed-in member can read their organization's projects, and changing them
 needs the `roles:manage` permission until a dedicated projects permission is defined. Another organization's projects
 are invisible (404), enforced in the queries and again by row level security.
+
+Project setup (`docs/PROJECT_SETUP.md`): a new company has no project, so its Administrator adds one
+(`POST /api/v1/projects`, the code is optional), sees what is still missing (`GET /api/v1/projects/{id}/setup`) and
+generates towers and all their flats in one request (`POST /api/v1/projects/{id}/structure/generate`).
+
+Global search (`docs/SEARCH.md`): one box over leads, opportunities, buyers, bookings, units, partners and invoices
+(`GET /api/v1/search?q=...`), each group only for a member who may read that kind of record, with phone numbers and
+emails masked.
 
 API docs: http://localhost:8000/docs (disabled when `ENVIRONMENT=production`).
 Probes: `/health/live`, `/health/ready` (checks the database).

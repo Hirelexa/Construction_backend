@@ -29,6 +29,7 @@ from app.modules.partners.schemas import (
     EmpanelmentSet,
     Facets,
     PartnerAction,
+    PartnerAnalyticsPage,
     PartnerCreate,
     PartnerDetail,
     PartnerPage,
@@ -40,7 +41,7 @@ from app.modules.partners.schemas import (
     RuleOut,
     RuleUpdate,
 )
-from app.modules.partners.service import PartnersService, csv_chunks
+from app.modules.partners.service import PartnersService, analytics_csv_chunks, csv_chunks
 
 router = APIRouter(
     tags=["partners"],
@@ -128,6 +129,45 @@ async def list_partners(
 async def partner_facets(ctx: CurrentAuth, service: ServiceDep) -> Facets:
     """The choices for the label, source manager, locality and pincode filters."""
     return await service.facets(ctx)
+
+
+@router.get("/partners/analytics", response_model=PartnerAnalyticsPage, dependencies=[Reader])
+async def partner_analytics(
+    ctx: CurrentAuth,
+    service: ServiceDep,
+    rows: Annotated[int, Depends(rows_per_page)],
+    page: Annotated[int, Query(ge=1, le=10_000)] = 1,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    project_id: uuid.UUID | None = None,
+) -> PartnerAnalyticsPage:
+    """The Partners Dashboard: each partner's leads, site visits, bookings and estimated
+    commission. Search by name or code; ``project_id`` narrows it to one project."""
+    return await service.analytics(ctx, q=q, project_id=project_id, page=page, rows=rows)
+
+
+@router.get(
+    "/partners/analytics/export",
+    dependencies=[Reader],
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/csv": {}}}},
+)
+async def export_partner_analytics(
+    ctx: CurrentAuth,
+    service: ServiceDep,
+    client: ClientDep,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    project_id: uuid.UUID | None = None,
+) -> StreamingResponse:
+    """Download the dashboard: the same numbers as CSV, audited."""
+    found = await service.export_analytics(ctx, q=q, project_id=project_id, client=client)
+    return StreamingResponse(
+        analytics_csv_chunks(found),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="partner-analytics.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get(

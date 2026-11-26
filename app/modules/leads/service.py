@@ -13,6 +13,7 @@ import csv
 import io
 import uuid
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,6 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.leads import importer
+from app.modules.leads.assigned import notify_assigned
+from app.modules.leads.audiences import segment_filters
 from app.modules.leads.capture import CaptureCommand, capture_lead
 from app.modules.leads.models import Lead
 from app.modules.leads.normalise import (
@@ -32,10 +35,14 @@ from app.modules.leads.normalise import (
 )
 from app.modules.leads.repository import (
     STAT_GROUPS,
+    AudienceRepository,
+    CampaignRepository,
     LeadFilters,
     LeadRepository,
+    Scoring,
     Viewer,
     format_number,
+    score_sql,
 )
 from app.modules.leads.schemas import (
     MAX_BULK,
@@ -55,10 +62,12 @@ from app.modules.leads.schemas import (
     LeadRow,
     LeadUpdate,
     MergeRequest,
+    SegmentRules,
     Skipped,
     StatRow,
     StatsOut,
 )
+from app.modules.leads.scoring import breakdown, project_scoring
 
 DETAIL_LIMIT = 50
 EXPORT_LIMIT = 50_000
@@ -87,6 +96,11 @@ _EXTRA_FIELDS = (
     "labels",
     "qualification_status",
     "rating",
+    "budget",
+    "property_types",
+    "purchase_timeline",
+    "city",
+    "nri",
     "age",
     "annual_income",
     "company",
@@ -104,6 +118,11 @@ _EDITABLE = (
     "labels",
     "qualification_status",
     "rating",
+    "budget",
+    "property_types",
+    "purchase_timeline",
+    "city",
+    "nri",
     "age",
     "annual_income",
     "company",
@@ -114,7 +133,16 @@ _EDITABLE = (
     "ivr_missed",
     "email_replied",
 )
-_NOT_NULL = {"first_name", "last_name", "labels", "description", "qualification_status", "profile"}
+_NOT_NULL = {
+    "first_name",
+    "last_name",
+    "labels",
+    "description",
+    "qualification_status",
+    "profile",
+    "property_types",
+    "nri",
+}
 
 
 def to_filters(body: LeadFilterBody | None) -> LeadFilters:
@@ -134,6 +162,27 @@ def to_filters(body: LeadFilterBody | None) -> LeadFilters:
         follow_up_due=body.follow_up_due,
         archived=body.archived,
         q=(body.q or "").strip() or None,
+        budget_min=body.budget_min,
+        budget_max=body.budget_max,
+        property_types=tuple(body.property_type),
+        purchase_timeline=tuple(body.purchase_timeline),
+        cities=tuple(body.city),
+        nri=body.nri,
+        score_min=body.score_min,
+        score_max=body.score_max,
+    )
+
+
+def activity_out(a: Any) -> ActivityOut:
+    return ActivityOut(
+        id=a.id,
+        lead_id=a.lead_id,
+        type=a.type,
+        actor_label=a.actor_label,
+        detail=a.detail,
+        created_at=a.created_at,
+        follow_up_at=a.follow_up_at,
+        ref_id=a.ref_id,
     )
 
 
@@ -159,11 +208,19 @@ def lead_row(row: Any) -> LeadRow:
         next_follow_up_at=row.next_follow_up_at,
         site_visit_count=row.site_visit_count,
         labels=list(row.labels or []),
+        budget=row.budget,
+        lost_reason=row.lost_reason,
+        property_types=list(row.property_types or []),
+        purchase_timeline=row.purchase_timeline,
+        city=row.city,
+        nri=row.nri,
         duplicate_count=row.duplicate_count,
         is_favourite=row.is_favourite,
         archived=row.archived,
         created_at=row.created_at,
         activity_at=row.activity_at,
+        score=row.score,
+        score_band=row.score_band,
     )
 
 
@@ -214,7 +271,54 @@ class LeadService:
             if sub is None or sub.source_id != source_id or not sub.is_active:
                 raise UnprocessableError("The sub-source does not belong to that source.")
 
+    async def _check_partner(self, org: uuid.UUID, partner_id: uuid.UUID | None) -> None:
+        if partner_id is not None and await self.repo.partner_name(org, partner_id) is None:
+            raise UnprocessableError("The partner does not exist or is no longer a partner.")
+
     # --- reads ---------------------------------------------------------------------------------
+
+    async def _audience(
+        self,
+        org: uuid.UUID,
+        project_id: uuid.UUID | None,
+        filters: LeadFilters,
+        scoring: Scoring | None = None,
+    ) -> LeadFilters:
+        """Checks a ``list_id``, turns a ``segment_id`` into that segment's rules and gives a
+        score filter the project's score (``scoring`` when the caller has read it already)."""
+        scored = filters.score_min is not None or filters.score_max is not None
+        if scored:
+            if project_id is None:
+                raise UnprocessableError("A score filter belongs to one project.")
+            scoring = scoring or await project_scoring(self.session, org, project_id)
+            filters = replace(filters, score=score_sql(scoring))
+        if filters.list_id is None and filters.segment_id is None and filters.campaign_id is None:
+            return filters
+        if project_id is None:
+            raise UnprocessableError("Lists and segments belong to one project.")
+        audiences = AudienceRepository(self.session)
+        if filters.list_id is not None and (
+            await audiences.list_one(org, project_id, filters.list_id) is None
+        ):
+            raise NotFoundError("List not found.")
+        if filters.segment_id is not None:
+            segment = await audiences.segment(org, project_id, filters.segment_id)
+            if segment is None:
+                raise NotFoundError("Segment not found.")
+            rules = SegmentRules.model_validate(segment.rules)
+            filters = replace(
+                filters,
+                segment=await segment_filters(self.session, org, project_id, rules, scoring),
+            )
+        if filters.campaign_id is not None:
+            # Imported here: the campaigns service builds on this module's leads service.
+            from app.modules.leads.campaigns import CampaignService
+
+            people = await CampaignService(self.session).people(
+                org, project_id, filters.campaign_id
+            )
+            filters = replace(filters, audience_ids=people)
+        return filters
 
     async def list_leads(
         self,
@@ -226,8 +330,10 @@ class LeadService:
         cursor: str | None,
     ) -> LeadPage:
         org = await self._project(ctx, project_id)
+        scoring = await project_scoring(self.session, org, project_id)
+        filters = await self._audience(org, project_id, filters, scoring)
         rows, next_cursor = await self.repo.list_rows(
-            org, project_id, filters, self.viewer(ctx), limit=limit, cursor=cursor
+            org, project_id, filters, self.viewer(ctx), limit=limit, cursor=cursor, scoring=scoring
         )
         return LeadPage(items=[lead_row(r) for r in rows], next_cursor=next_cursor)
 
@@ -243,6 +349,7 @@ class LeadService:
         org = ctx.organization.id
         if project_id is not None:
             await self._project(ctx, project_id)
+        filters = await self._audience(org, project_id, filters)
         rows = await self.repo.stats(org, project_id, filters, self.viewer(ctx), group_by)
         return StatsOut(
             group_by=group_by,
@@ -260,13 +367,16 @@ class LeadService:
     ) -> LeadDetail:
         org = await self._project(ctx, project_id)
         viewer = self.viewer(ctx)
-        row = await self.repo.any_state_row(org, project_id, lead_id, viewer)
+        scoring = await project_scoring(self.session, org, project_id)
+        row = await self.repo.any_state_row(org, project_id, lead_id, viewer, scoring)
         lead = await self.repo.lead_full(org, project_id, lead_id, viewer)
         if row is None or lead is None:
             raise NotFoundError("Lead not found.")
-        return await self._detail(org, row, lead, include)
+        return await self._detail(org, row, lead, include, scoring)
 
-    async def _detail(self, org: uuid.UUID, row: Any, lead: Lead, include: set[str]) -> LeadDetail:
+    async def _detail(
+        self, org: uuid.UUID, row: Any, lead: Lead, include: set[str], scoring: Scoring
+    ) -> LeadDetail:
         base = lead_row(row).model_dump()
         detail = LeadDetail(
             **base,
@@ -275,7 +385,10 @@ class LeadService:
             description=lead.description,
             referral_name=lead.referral_name,
             cp_accompanied_customer=lead.cp_accompanied_customer,
-            lost_reason=lead.lost_reason,
+            partner_id=lead.partner_id,
+            partner_name=(
+                await self.repo.partner_name(org, lead.partner_id) if lead.partner_id else None
+            ),
             ad_info=lead.ad_info,
             profile=lead.profile,
             age=lead.age,
@@ -290,6 +403,9 @@ class LeadService:
             anonymized=lead.anonymized_at is not None,
             assigned_at=lead.assigned_at,
         )
+        parts = await self.repo.score_parts(org, lead.project_id, lead.id, scoring)
+        if parts is not None:
+            detail.score_breakdown = breakdown(parts)
         if lead.phone_e164:
             detail.also_enquired = [
                 AlsoEnquired(project_id=p, project_name=n, lead_id=i)
@@ -297,15 +413,7 @@ class LeadService:
             ]
         if "activities" in include:
             detail.activities = [
-                ActivityOut(
-                    id=a.id,
-                    lead_id=a.lead_id,
-                    type=a.type,
-                    actor_label=a.actor_label,
-                    detail=a.detail,
-                    created_at=a.created_at,
-                )
-                for a in await self.repo.activities(org, lead.id, DETAIL_LIMIT)
+                activity_out(a) for a in await self.repo.activities(org, lead.id, DETAIL_LIMIT)
             ]
         if "duplicates" in include:
             detail.duplicates = [
@@ -329,6 +437,7 @@ class LeadService:
     ) -> CreateResult:
         org = await self._project(ctx, project_id)
         await self._check_source(org, data.source_id, data.sub_source_id)
+        await self._check_partner(org, data.partner_id)
         if data.owner_id is not None:
             if "sales:assign" not in ctx.permissions:
                 raise ForbiddenError("Choosing an owner needs permission to assign leads.")
@@ -358,6 +467,8 @@ class LeadService:
             extras=extras,
         )
         result = await capture_lead(self.repo, command)
+        if data.partner_id is not None and result.outcome == "created":
+            await self.repo.set_partner(org, result.lead_id, data.partner_id)
         await self._audit(
             ctx,
             client,
@@ -367,10 +478,13 @@ class LeadService:
         )
         await self.session.commit()
         # Show the lead only to someone who may see it: a duplicate may belong to a colleague.
-        row = await self.repo.any_state_row(org, project_id, result.lead_id, self.viewer(ctx))
+        scoring = await project_scoring(self.session, org, project_id)
+        row = await self.repo.any_state_row(
+            org, project_id, result.lead_id, self.viewer(ctx), scoring
+        )
         lead = await self.repo.lead_full(org, project_id, result.lead_id, self.viewer(ctx))
         detail = (
-            await self._detail(org, row, lead, {"activities", "duplicates"})
+            await self._detail(org, row, lead, {"activities", "duplicates"}, scoring)
             if row and lead
             else None
         )
@@ -411,6 +525,8 @@ class LeadService:
                     "labels": [],
                     "profile": {},
                     "qualification_status": "Qualification Pending",
+                    "property_types": [],
+                    "nri": False,
                 }.get(name, "")
             if name == "profile" and len(str(value)) > 8000:
                 raise UnprocessableError("The profile is too large.")
@@ -433,6 +549,10 @@ class LeadService:
             lead.secondary_phones = normalise_phones(data.secondary_phones, self.region)
         if lead.phone_e164 is None and lead.email is None:
             raise UnprocessableError("A lead needs a phone number or an email.")
+
+        if "partner_id" in sent and data.partner_id != lead.partner_id:
+            await self._check_partner(org, data.partner_id)
+            lead.partner_id = data.partner_id
 
         source_changed = False
         if "source_id" in sent or "sub_source_id" in sent:
@@ -508,22 +628,64 @@ class LeadService:
                     "actor_id": ctx.user.id,
                     "actor_label": ctx.user.name,
                     "detail": data.detail,
+                    "follow_up_at": data.follow_up_at,
                 }
             ]
         )
         lead.activity_at = datetime.now(UTC)
         if data.type == "follow_up":
-            lead.next_follow_up_at = data.follow_up_at
+            # The lead's next follow-up is the earliest one still open, not simply the newest.
+            await self.session.flush()
+            lead.next_follow_up_at = await self.repo.earliest_open_follow_up(org, lead.id)
         await self.session.commit()
         activity = next(a for a in await self.repo.activities(org, lead.id, 5) if a.id == row_id)
-        return ActivityOut(
-            id=activity.id,
-            lead_id=activity.lead_id,
-            type=activity.type,
-            actor_label=activity.actor_label,
-            detail=activity.detail,
-            created_at=activity.created_at,
+        return activity_out(activity)
+
+    async def complete_follow_up(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        activity_id: uuid.UUID,
+    ) -> ActivityOut:
+        """Mark a follow-up done. The log is never edited, so this adds a ``follow_up_done`` entry
+        that points at it, and moves the lead's next follow-up to the earliest one still open.
+        Completing a follow-up twice returns the first completion."""
+        org = await self._project(ctx, project_id)
+        lead = await self.repo.lock_for_update(org, project_id, lead_id, self.viewer(ctx))
+        if lead is None or lead.merged_into_id is not None:
+            raise NotFoundError("Lead not found.")
+        if lead.anonymized_at is not None:
+            raise ConflictError("An anonymised lead cannot be changed.")
+        target = await self.repo.get_activity(org, lead.id, activity_id)
+        if target is None:
+            raise NotFoundError("Follow-up not found.")
+        if target.type != "follow_up":
+            raise UnprocessableError("Only a follow-up can be completed.")
+        existing = await self.repo.completion_of(org, target.id)
+        if existing is not None:
+            return activity_out(existing)
+        row_id = uuid.uuid4()
+        await self.repo.add_activities(
+            [
+                {
+                    "id": row_id,
+                    "organization_id": org,
+                    "lead_id": lead.id,
+                    "type": "follow_up_done",
+                    "actor_id": ctx.user.id,
+                    "actor_label": ctx.user.name,
+                    "detail": target.detail,
+                    "ref_id": target.id,
+                }
+            ]
         )
+        lead.activity_at = datetime.now(UTC)
+        await self.session.flush()
+        lead.next_follow_up_at = await self.repo.earliest_open_follow_up(org, lead.id)
+        await self.session.commit()
+        done = next(a for a in await self.repo.activities(org, lead.id, 5) if a.id == row_id)
+        return activity_out(done)
 
     # --- actions (single and bulk are the same call) -------------------------------------------
 
@@ -543,7 +705,7 @@ class LeadService:
             selection = LeadFilters(ids=tuple(wanted), archived=None)
         else:
             wanted = []
-            selection = to_filters(body.filters)
+            selection = await self._audience(org, project_id, to_filters(body.filters))
         ids = await self.repo.select_ids(org, project_id, selection, viewer, MAX_BULK + 1)
         if len(ids) > MAX_BULK:
             raise UnprocessableError(f"Narrow the selection: at most {MAX_BULK} leads at a time.")
@@ -589,6 +751,17 @@ class LeadService:
             await self.repo.remove_favourites(ctx.user.id, [lead.id for lead in changed])
         await self.session.flush()
         await self.repo.add_activities(activities)
+        if body.action == "assign" and body.owner_id is not None:
+            for lead in changed:
+                await notify_assigned(
+                    self.session,
+                    organization_id=org,
+                    project_id=project_id,
+                    owner_id=body.owner_id,
+                    lead_name=f"{lead.first_name} {lead.last_name}".strip()
+                    or format_number(lead.lead_number),
+                    actor_id=ctx.user.id,
+                )
         if body.action in _ACTION_AUDIT and changed:
             await self._audit(
                 ctx,
@@ -646,6 +819,7 @@ class LeadService:
             lead.description, lead.profile, lead.ad_info = "", {}, {}
             lead.referral_name = lead.cp_accompanied_customer = None
             lead.annual_income = lead.company = lead.designation = lead.age = None
+            lead.city = None  # where they live; what they are looking for stays, like the budget
             lead.anonymized_at = now
             log(lead, "note", "Personal details erased (anonymised)")
         lead.activity_at = now
@@ -696,6 +870,9 @@ class LeadService:
         keep.version += 1
         keep.activity_at = datetime.now(UTC)
         await self.repo.move_duplicates(org, drop.id, keep.id)
+        await AudienceRepository(self.session).move_memberships(org, drop.id, keep.id)
+        await CampaignRepository(self.session).move_memberships(org, drop.id, keep.id)
+        await CampaignRepository(self.session).merge_consents(org, drop.id, keep.id)
         await self.repo.add_activities(
             [
                 {
@@ -731,14 +908,18 @@ class LeadService:
         """Check and audit first (a refused export streams nothing), then stream CSV in batches."""
         org = await self._project(ctx, project_id)
         viewer = self.viewer(ctx)
+        filters = await self._audience(org, project_id, filters)
         used = [
             name
             for name in (
                 "source_id", "sub_source_id", "campaign", "status", "qualification", "rating",
                 "owner_id", "unassigned", "created_from", "created_to", "follow_up_due", "archived",
-                "q",
+                "q", "list_id", "segment_id", "budget_min", "budget_max", "property_types",
+                "purchase_timeline", "cities", "campaign_id",
             )
             if getattr(filters, name)
+        ] + (["nri"] if filters.nri is not None else []) + [
+            name for name in ("score_min", "score_max") if getattr(filters, name) is not None
         ]  # fmt: skip
         await self._audit(ctx, client, "Exported leads", "filters: " + (", ".join(used) or "none"))
         await self.session.commit()
@@ -749,7 +930,8 @@ class LeadService:
     ) -> AsyncIterator[str]:
         header = [
             "lead_number", "first_name", "last_name", "email", "phone", "status", "qualification",
-            "rating", "source", "sub_source", "campaign", "owner", "created_at",
+            "rating", "budget", "property_types", "purchase_timeline", "city", "nri", "source",
+            "sub_source", "campaign", "owner", "created_at",
         ]  # fmt: skip
         yield self._csv_line(header)
         sent = 0
@@ -773,7 +955,9 @@ class LeadService:
                         spreadsheet_safe(str(v)) if v is not None else ""
                         for v in (
                             format_number(r.lead_number), r.first_name, r.last_name, r.email,
-                            r.phone, r.status, r.qualification_status, r.rating, r.source_name,
+                            r.phone, r.status, r.qualification_status, r.rating, r.budget,
+                            ", ".join(r.property_types or []), r.purchase_timeline, r.city,
+                            "yes" if r.nri else "no", r.source_name,
                             r.sub_source_name, r.campaign, r.owner_name, r.created_at.isoformat(),
                         )
                     ]
@@ -802,8 +986,14 @@ class LeadService:
         file_name: str,
         default_source_id: uuid.UUID | None,
         dry_run: bool,
+        list_id: uuid.UUID | None = None,
     ) -> ImportReport:
         org = await self._project(ctx, project_id)
+        if list_id is not None:
+            if "marketing:campaign" not in ctx.permissions:
+                raise ForbiddenError("You need permission to change lists to import into one.")
+            if await AudienceRepository(self.session).list_one(org, project_id, list_id) is None:
+                raise NotFoundError("List not found.")
         default_source = None
         if default_source_id is not None:
             default_source = await self.repo.source(org, default_source_id)
@@ -889,6 +1079,7 @@ class LeadService:
             total_rows=total,
         )
         created = duplicates = 0
+        lead_ids: dict[uuid.UUID, None] = {}  # every person once, new or repeat, in file order
         for row, source_id, sub_id in resolved:
             result = await capture_lead(
                 self.repo,
@@ -908,13 +1099,30 @@ class LeadService:
                     actor_label=ctx.user.name,
                     default_region=self.region,
                     import_id=record.id,
-                    extras={"description": row.description},
+                    extras={
+                        "description": row.description,
+                        "budget": row.budget,
+                        "property_types": list(row.property_types),
+                        "purchase_timeline": row.purchase_timeline,
+                        "city": row.city,
+                        "nri": row.nri,
+                    },
                 ),
             )
+            lead_ids[result.lead_id] = None
             if result.outcome == "created":
                 created += 1
             else:
                 duplicates += 1
+        list_added = list_already = 0
+        if list_id is not None and lead_ids:
+            audiences = AudienceRepository(self.session)
+            list_added = await audiences.add_members(
+                org, project_id, list_id, list(lead_ids), ctx.user.id
+            )
+            list_already = len(lead_ids) - list_added
+            if list_added:
+                await audiences.touch_list(list_id)
         record.status, record.created_count, record.duplicate_count = (
             "completed",
             created,
@@ -925,7 +1133,8 @@ class LeadService:
             ctx,
             client,
             "Imported leads",
-            f"{created} created, {duplicates} repeat, import {record.id}",
+            f"{created} created, {duplicates} repeat, import {record.id}"
+            + (f", {list_added} added to a list" if list_id is not None else ""),
         )
         await self.session.commit()
         return ImportReport(
@@ -936,6 +1145,8 @@ class LeadService:
             created=created,
             duplicates=duplicates,
             errors=[],
+            list_added=list_added,
+            list_already=list_already,
         )
 
     async def _import_failed(
