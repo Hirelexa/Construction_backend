@@ -290,6 +290,8 @@ class DetailsFields(BaseModel):
     possession_date: date | None
     parking_slots: list[str]
     lead_source: str | None
+    lead_sub_source: str | None
+    stage: str | None
 
 
 class OwnerBookingExtended(OwnerBookingBasic, DetailsFields):
@@ -325,6 +327,30 @@ class OwnerBookingStats(BaseModel):
     by_status: dict[str, int]
     by_tower: dict[str, int]
     by_loan_status: dict[str, int] | None = None  # extended: absent without the permission
+    # How many of these bookings have a signed agreement ("agreement_signed") and a sale deed.
+    by_document: dict[str, int] | None = None
+
+
+class DuesRow(BaseModel):
+    """One unit with demand invoices not yet paid: past due (overdue) or still to come (due)."""
+
+    booking_id: uuid.UUID
+    booking_number: int
+    unit_number: str
+    tower: str
+    floor: int
+    owner_name: str
+    invoices: int
+    outstanding: Decimal
+    oldest_due: date
+    days_overdue: int  # 0 for units that are only due
+
+
+class DuesPage(BaseModel):
+    items: list[DuesRow]
+    total: int
+    page: int
+    rows: int
 
 
 class ContractOut(_Out):

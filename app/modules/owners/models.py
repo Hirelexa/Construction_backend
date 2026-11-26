@@ -426,3 +426,50 @@ class Document(UUIDPrimaryKeyMixin, Base):
     replaced_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+COMM_CHANNELS = ("email", "whatsapp", "call")
+COMM_STATUSES = ("sent", "opened", "replied", "bounced")
+
+
+class OwnerCommunication(UUIDPrimaryKeyMixin, Base):
+    """One email, WhatsApp message or call to the owner of a booking, and what came of it. The
+    reports on the Communication page (sent, opened, replied, bounced, response time) are worked
+    out from these rows; nothing is stored as a total."""
+
+    __tablename__ = "owner_communications"
+    __table_args__ = (
+        CheckConstraint(
+            "channel IN (" + ", ".join(f"'{c}'" for c in COMM_CHANNELS) + ")", name="channel"
+        ),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in COMM_STATUSES) + ")", name="status"
+        ),
+        CheckConstraint("char_length(subject) BETWEEN 1 AND 200", name="subject"),
+        CheckConstraint("(status = 'replied') = (replied_at IS NOT NULL)", name="replied"),
+        CheckConstraint("(status = 'bounced') = (bounced_at IS NOT NULL)", name="bounced"),
+        ForeignKeyConstraint(
+            ["booking_id", "project_id", "organization_id"],
+            ["bookings.id", "bookings.project_id", "bookings.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_owner_communications_booking_id_bookings",
+        ),
+        Index(
+            "ix_owner_communications_project_sent", "project_id", "channel", text("sent_at DESC")
+        ),
+        Index("ix_owner_communications_booking", "booking_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    booking_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel: Mapped[str] = mapped_column(String(10))
+    subject: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(10), server_default="sent", default="sent")
+    sent_by: Mapped[uuid.UUID | None] = _user()
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bounced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

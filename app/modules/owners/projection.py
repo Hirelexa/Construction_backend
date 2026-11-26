@@ -121,6 +121,8 @@ def _extended_fields(row: Row[Any]) -> dict[str, Any]:
         "possession_date": row.possession_date,
         "parking_slots": list(row.parking_slots or []),
         "lead_source": row.lead_source,
+        "lead_sub_source": row.lead_sub_source,
+        "stage": row.stage,
     }
 
 
