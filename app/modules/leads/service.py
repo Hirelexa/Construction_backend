@@ -271,6 +271,10 @@ class LeadService:
             if sub is None or sub.source_id != source_id or not sub.is_active:
                 raise UnprocessableError("The sub-source does not belong to that source.")
 
+    async def _check_partner(self, org: uuid.UUID, partner_id: uuid.UUID | None) -> None:
+        if partner_id is not None and await self.repo.partner_name(org, partner_id) is None:
+            raise UnprocessableError("The partner does not exist or is no longer a partner.")
+
     # --- reads ---------------------------------------------------------------------------------
 
     async def _audience(
@@ -381,6 +385,10 @@ class LeadService:
             description=lead.description,
             referral_name=lead.referral_name,
             cp_accompanied_customer=lead.cp_accompanied_customer,
+            partner_id=lead.partner_id,
+            partner_name=(
+                await self.repo.partner_name(org, lead.partner_id) if lead.partner_id else None
+            ),
             ad_info=lead.ad_info,
             profile=lead.profile,
             age=lead.age,
@@ -429,6 +437,7 @@ class LeadService:
     ) -> CreateResult:
         org = await self._project(ctx, project_id)
         await self._check_source(org, data.source_id, data.sub_source_id)
+        await self._check_partner(org, data.partner_id)
         if data.owner_id is not None:
             if "sales:assign" not in ctx.permissions:
                 raise ForbiddenError("Choosing an owner needs permission to assign leads.")
@@ -458,6 +467,8 @@ class LeadService:
             extras=extras,
         )
         result = await capture_lead(self.repo, command)
+        if data.partner_id is not None and result.outcome == "created":
+            await self.repo.set_partner(org, result.lead_id, data.partner_id)
         await self._audit(
             ctx,
             client,
@@ -538,6 +549,10 @@ class LeadService:
             lead.secondary_phones = normalise_phones(data.secondary_phones, self.region)
         if lead.phone_e164 is None and lead.email is None:
             raise UnprocessableError("A lead needs a phone number or an email.")
+
+        if "partner_id" in sent and data.partner_id != lead.partner_id:
+            await self._check_partner(org, data.partner_id)
+            lead.partner_id = data.partner_id
 
         source_changed = False
         if "source_id" in sent or "sub_source_id" in sent:

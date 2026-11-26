@@ -169,6 +169,85 @@ class PartnersRepository:
         rows = await self.session.execute(_rows(org, f).order_by(*_LIST_ORDER).limit(limit))
         return cast(Sequence[Row[Any]], rows.all())
 
+    async def analytics(
+        self,
+        org: uuid.UUID,
+        *,
+        q: str | None,
+        project_id: uuid.UUID | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[Row[Any]], int]:
+        """Per partner: the leads they brought, the site visits and bookings those made, what the
+        bookings are worth and the commission they earn. The commission is an estimate: the rate
+        of the commission rule the partner is empanelled on in the booking's project, else the
+        partner's own default percentage, applied to the agreement value (nothing is paid out
+        from here). Cancelled bookings and merged or erased leads are not counted."""
+        pattern = None
+        if q and q.strip():
+            escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+        params = {
+            "org": org,
+            "project": project_id,
+            "q": pattern,
+            "limit": limit,
+            "offset": offset,
+        }
+        match = (
+            "p.organization_id = :org AND (CAST(:q AS text) IS NULL "
+            "OR p.name ILIKE CAST(:q AS text) ESCAPE '\\' "
+            "OR p.partner_code ILIKE CAST(:q AS text) ESCAPE '\\')"
+        )
+        total = await self.session.scalar(
+            text(f"SELECT count(*) FROM partners p WHERE {match}"),  # noqa: S608  (fixed text)
+            params,
+        )
+        rows = await self.session.execute(
+            text(f"""
+                WITH lead_agg AS (
+                  SELECT l.partner_id, count(*) AS leads,
+                    count(*) FILTER (WHERE l.site_visit_count > 0) AS site_visit_leads,
+                    count(*) FILTER (WHERE l.rating = 'Booked') AS booked_leads
+                  FROM leads l
+                  WHERE l.organization_id = :org AND l.partner_id IS NOT NULL
+                    AND l.merged_into_id IS NULL AND l.anonymized_at IS NULL
+                    AND (CAST(:project AS uuid) IS NULL OR l.project_id = CAST(:project AS uuid))
+                  GROUP BY l.partner_id
+                ), booking_agg AS (
+                  SELECT l.partner_id, count(*) AS bookings,
+                    sum(b.agreement_value) AS booking_value,
+                    sum(b.agreement_value * coalesce(r.rate_percent, p.commission_percent) / 100)
+                      AS commission
+                  FROM bookings b
+                  JOIN leads l ON l.id = b.lead_id AND l.organization_id = b.organization_id
+                  JOIN partners p ON p.id = l.partner_id AND p.organization_id = l.organization_id
+                  LEFT JOIN partner_projects pp
+                    ON pp.partner_id = p.id AND pp.project_id = b.project_id AND pp.is_active
+                  LEFT JOIN commission_rules r ON r.id = pp.commission_rule_id
+                  WHERE b.organization_id = :org AND b.status <> 'cancelled'
+                    AND l.partner_id IS NOT NULL
+                    AND (CAST(:project AS uuid) IS NULL OR b.project_id = CAST(:project AS uuid))
+                  GROUP BY l.partner_id
+                )
+                SELECT p.id, p.partner_code, p.name, p.status, p.company_name,
+                  coalesce(la.leads, 0) AS leads,
+                  coalesce(la.site_visit_leads, 0) AS site_visit_leads,
+                  coalesce(la.booked_leads, 0) AS booked_leads,
+                  coalesce(ba.bookings, 0) AS bookings,
+                  coalesce(ba.booking_value, 0) AS booking_value,
+                  ba.commission AS commission
+                FROM partners p
+                LEFT JOIN lead_agg la ON la.partner_id = p.id
+                LEFT JOIN booking_agg ba ON ba.partner_id = p.id
+                WHERE {match}
+                ORDER BY coalesce(la.leads, 0) DESC, p.name, p.id
+                LIMIT :limit OFFSET :offset
+            """),  # noqa: S608  (fixed fragments; every value is a bound parameter)
+            params,
+        )
+        return rows.all(), int(total or 0)
+
     async def partner_ids(self, org: uuid.UUID, f: PartnerFilters, limit: int) -> list[uuid.UUID]:
         statement = apply_partner_filters(
             cast(Select[Any], select(Partner.id).where(Partner.organization_id == org)), f

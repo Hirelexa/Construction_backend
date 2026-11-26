@@ -357,6 +357,18 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             ["leads.id", "leads.organization_id"],
             name="fk_leads_merged_into_id_leads",
         ),
+        ForeignKeyConstraint(
+            ["partner_id", "organization_id"],
+            ["partners.id", "partners.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_leads_partner_id_partners",
+        ),
+        Index(
+            "ix_leads_project_partner",
+            "project_id",
+            "partner_id",
+            postgresql_where=text("partner_id IS NOT NULL"),
+        ),
         Index(
             "uq_leads_phone",
             "project_id",
@@ -410,6 +422,8 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     sub_source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # The channel partner or broker who brought this lead, if one did.
+    partner_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     campaign: Mapped[str | None] = mapped_column(String(200))
     # Spend and leads are matched by campaign through one normalised key (marketing).
     campaign_key: Mapped[str | None] = mapped_column(

@@ -83,6 +83,13 @@ USERS = table(
     column("status", String),
     column("organization_id", Uuid),
 )
+PARTNERS = table(
+    "partners",
+    column("id", Uuid),
+    column("name", String),
+    column("status", String),
+    column("organization_id", Uuid),
+)
 PROJECTS = table(
     "projects",
     column("id", Uuid),
@@ -601,6 +608,35 @@ class LeadRepository:
             )
         )
         return set(rows)
+
+    # --- partners ------------------------------------------------------------------------------
+
+    async def partner_name(self, org: uuid.UUID, partner_id: uuid.UUID) -> str | None:
+        """The name of a partner who can still bring leads (not terminated), or None."""
+        return await self.session.scalar(
+            select(PARTNERS.c.name).where(
+                PARTNERS.c.organization_id == org,
+                PARTNERS.c.id == partner_id,
+                PARTNERS.c.status != "terminated",
+            )
+        )
+
+    async def partner_names(self, org: uuid.UUID, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+        if not ids:
+            return {}
+        rows = await self.session.execute(
+            select(PARTNERS.c.id, PARTNERS.c.name).where(
+                PARTNERS.c.organization_id == org, PARTNERS.c.id.in_(ids)
+            )
+        )
+        return {r[0]: r[1] for r in rows}
+
+    async def set_partner(self, org: uuid.UUID, lead_id: uuid.UUID, partner_id: uuid.UUID) -> None:
+        await self.session.execute(
+            update(Lead)
+            .where(Lead.organization_id == org, Lead.id == lead_id)
+            .values(partner_id=partner_id)
+        )
 
     # --- sources -------------------------------------------------------------------------------
 
