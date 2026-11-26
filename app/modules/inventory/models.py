@@ -10,6 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -18,11 +19,13 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -98,6 +101,11 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("view_charge_amount >= 0", name="view_charge_amount"),
         CheckConstraint(f"status IN ({_STATUS_SQL})", name="status"),
         CheckConstraint("saleable_area >= carpet_area", name="saleable_covers_carpet"),
+        CheckConstraint("corpus_fund IS NULL OR corpus_fund >= 0", name="corpus_fund"),
+        CheckConstraint(
+            "maintenance_deposit IS NULL OR maintenance_deposit >= 0", name="maintenance_deposit"
+        ),
+        CheckConstraint("cardinality(labels) <= 20", name="labels"),
         UniqueConstraint("project_id", "number", name="uq_units_project_id_number"),
         UniqueConstraint("tower_id", "floor", "position", name="uq_units_tower_id_floor_position"),
         UniqueConstraint("id", "organization_id", name="uq_units_id_organization_id"),
@@ -147,6 +155,22 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True), server_default=func.now()
     )
     version: Mapped[int] = mapped_column(server_default="1", default=1)
+    # Facts and tags kept on a flat. They can be set on a booked flat too: they do not price it.
+    labels: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), default=list
+    )
+    is_mortgaged: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
+    is_corner: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
+    ready_to_move_in: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
+    corpus_fund: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    maintenance_deposit: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    north: Mapped[str | None] = mapped_column(String(60))
+    south: Mapped[str | None] = mapped_column(String(60))
+    east: Mapped[str | None] = mapped_column(String(60))
+    west: Mapped[str | None] = mapped_column(String(60))
+    associate_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class UnitStatusHistory(UUIDPrimaryKeyMixin, Base):
@@ -269,6 +293,7 @@ class ParkingSlot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="status_link",
         ),
         CheckConstraint("status = 'separate_sale' OR sale_price IS NULL", name="price"),
+        CheckConstraint("vehicle_type IN ('car', 'bike')", name="vehicle_type"),
         UniqueConstraint("area_id", "bay_number", name="uq_parking_slots_area_id_bay_number"),
         UniqueConstraint("id", "organization_id", name="uq_parking_slots_id_organization_id"),
         ForeignKeyConstraint(
@@ -293,3 +318,47 @@ class ParkingSlot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     unit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     sale_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     version: Mapped[int] = mapped_column(server_default="1", default=1)
+    vehicle_type: Mapped[str] = mapped_column(String(10), server_default="car", default="car")
+    # The level the bay is on (0 is the ground), when it is known.
+    floor: Mapped[int | None] = mapped_column(SmallInteger)
+
+
+MILESTONE_STATUSES = ("yet_to_start", "in_progress", "completed")
+
+
+class ConstructionMilestone(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One step of a tower's construction, in order. A step opens once the one before it is
+    completed; the progress shown is worked out from the statuses, never stored."""
+
+    __tablename__ = "construction_milestones"
+    __table_args__ = (
+        CheckConstraint("seq > 0", name="seq"),
+        CheckConstraint("char_length(name) BETWEEN 1 AND 120", name="name"),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in MILESTONE_STATUSES) + ")", name="status"
+        ),
+        CheckConstraint("(status = 'completed') = (completed_at IS NOT NULL)", name="completed"),
+        UniqueConstraint("tower_id", "seq", name="uq_construction_milestones_tower_id_seq"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_construction_milestones_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            ondelete="CASCADE",
+            name="fk_construction_milestones_tower_id_towers",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    tower_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    seq: Mapped[int] = mapped_column(SmallInteger)
+    name: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(
+        String(15), server_default="yet_to_start", default="yet_to_start"
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
