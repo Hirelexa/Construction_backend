@@ -68,6 +68,7 @@ from app.modules.leads.schemas import (
     StatsOut,
 )
 from app.modules.leads.scoring import breakdown, project_scoring
+from app.modules.leads.stages import lead_stage
 
 DETAIL_LIMIT = 50
 EXPORT_LIMIT = 50_000
@@ -196,6 +197,7 @@ def lead_row(row: Any) -> LeadRow:
         email=row.email,
         phone=row.phone,
         status=row.status,
+        stage=lead_stage(row.status, row.site_visit_count, row.rating),
         qualification_status=row.qualification_status,
         rating=row.rating,
         source_id=row.source_id,

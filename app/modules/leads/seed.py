@@ -16,7 +16,7 @@ DEFAULT_SOURCES: tuple[tuple[str, str], ...] = (
     ("Facebook", "digital"),
     ("AI calling", "built_in"),
     ("WhatsApp", "built_in"),
-    ("AI chatbot", "built_in"),
+    ("Website chatbot", "built_in"),
     ("Walk-in & referral", "offline"),
     ("Hoardings", "offline"),
     ("Newspaper", "offline"),

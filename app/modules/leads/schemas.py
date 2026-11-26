@@ -287,6 +287,9 @@ class LeadRow(BaseModel):
     email: str | None
     phone: str | None
     status: str
+    # How far the lead is towards a flat booking (stages.py). Follows the status, site visits
+    # and rating, so it updates by itself.
+    stage: str
     qualification_status: str
     rating: str | None
     source_id: uuid.UUID | None

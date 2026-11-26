@@ -1,5 +1,5 @@
 """The public intake endpoint's logic: the one door for outside systems (Instagram, Google Ads,
-WhatsApp, the AI chatbot).
+WhatsApp, the website chatbot).
 
 - Authentication is an ``X-Intake-Key``. The key is bound to one source in one project, so the
   caller cannot choose the source, the project or the organization. Only its SHA-256 hash is stored.
