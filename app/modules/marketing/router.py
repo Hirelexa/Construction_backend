@@ -30,6 +30,8 @@ from app.modules.marketing.repository import SpendFilters
 from app.modules.marketing.schemas import (
     AttachmentOut,
     GroupBy,
+    MarketingAssetOut,
+    MarketingAssetPage,
     Origin,
     SpendCreate,
     SpendDetail,
@@ -54,6 +56,7 @@ router = APIRouter(
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 Viewer = require_permission("marketing:view")
 Spender = require_permission("marketing:spend")
+AssetManager = require_permission("marketing:campaign")
 SPEND_LIMIT = 100
 CHUNK = 64 * 1024
 
@@ -197,7 +200,96 @@ async def download_attachment(
     )
 
 
+@router.get("/assets", response_model=MarketingAssetPage, dependencies=[Viewer])
+async def list_assets(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> MarketingAssetPage:
+    return await service.list_assets(auth, project_id, offset=offset, limit=limit)
+
+
+@router.get("/assets/{asset_id}/file", dependencies=[Viewer])
+async def download_asset(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> StreamingResponse:
+    asset = await service.asset_for_download(auth, project_id, asset_id)
+    fallback = "".join(
+        c if (c.isascii() and c.isalnum()) or c in "._- " else "_" for c in asset.file_name
+    )
+    headers = {
+        "Content-Disposition": (
+            f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(asset.file_name)}"
+        ),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+        "Content-Length": str(asset.size_bytes),
+    }
+    return StreamingResponse(
+        service.storage.open(asset.storage_key),
+        media_type=asset.content_type,
+        headers=headers,
+    )
+
+
 # --- writes (marketing:spend) -----------------------------------------------------------------
+
+
+@router.post(
+    "/assets",
+    response_model=MarketingAssetOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[AssetManager],
+)
+async def upload_asset(
+    project_id: uuid.UUID,
+    request: Request,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    x_file_name: Annotated[str | None, Header()] = None,
+) -> MarketingAssetOut:
+    """Send PDF, PNG or JPEG bytes with the name in X-File-Name.
+
+    Uploads are streamed, up to 5 MB.
+    """
+    declared = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if declared not in CONTENT_TYPES:
+        raise UnsupportedMediaTypeError
+    if not x_file_name or not x_file_name.strip():
+        raise UnprocessableError("Send the file's name in the X-File-Name header.")
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > MAX_FILE_BYTES:
+        raise PayloadTooLargeError
+    return await service.add_asset(
+        auth,
+        project_id,
+        file_name=unquote(x_file_name),
+        declared_type=declared,
+        chunks=request.stream(),
+        client=client,
+    )
+
+
+@router.delete(
+    "/assets/{asset_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[AssetManager],
+)
+async def remove_asset(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.remove_asset(auth, project_id, asset_id, client)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

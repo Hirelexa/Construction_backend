@@ -19,13 +19,13 @@ Marketing answers one question for each project: **which channels are worth payi
 spent on each channel and compares it with the leads that channel produced, to give cost per lead, cost per
 site visit and cost per booking.
 
-This is the manual version. People enter spend by hand and attach the invoice. Nothing is pulled from ad
-platforms yet, but the design lets a connector add spend later through the same code, without changing
-marketing.
+People enter spend by hand and attach the invoice. The project also has a library for brochures and
+images. Nothing is pulled from ad platforms or sent as a campaign; a connector can add spend later
+through the same code, without changing marketing.
 
 It needs from auth: `organizations`, `users`, the permission check and the audit log. It reads leads and lead
-sources (`schema/leads.sql`) and needs `projects.organization_id` (see `schema/inventory.sql`). Marketing owns
-only spend data. Leads, sources and intake keys stay in the leads feature.
+sources (`schema/leads.sql`) and needs `projects.organization_id` (see `schema/inventory.sql`). Leads, sources
+and intake keys stay in the leads feature.
 
 ## 2. Concepts
 
@@ -78,6 +78,16 @@ only spend data. Leads, sources and intake keys stay in the leads feature.
   name cannot cause path tricks.
 - A removed attachment is marked deleted and the file is purged later by a bounded job.
 
+## 4.1 Marketing assets
+
+- Assets belong to one project and are shared with people who can view its Marketing page.
+- PDF, PNG and JPEG files are accepted, up to 5 MB each. The server verifies the content signature,
+  streams bytes to configured file storage, and stores only metadata in Postgres.
+- Assets can be listed, downloaded as attachments, or removed. Removed files are marked and deleted by
+  the daily `purge-attachments` command, which handles spend receipts as well.
+- Uploading and removing assets needs `marketing.campaign`; viewing and downloading needs
+  `marketing.view`.
+
 ## 5. How the numbers are calculated
 
 Every number comes from leads and spend. Nothing is typed in or stored as a total.
@@ -122,6 +132,8 @@ Rules that prevent wrong answers:
   rules (own leads, or all with `sales.view_all`). Marketing never reads lead rows around those rules.
 - Spend amounts need `marketing.view`. Adding spend needs `marketing.spend`, voiding needs `marketing.spend`
   with a reason.
+- Viewing and downloading assets needs `marketing.view`; uploading and removing them needs
+  `marketing.campaign`.
 
 ## 7. API
 
@@ -137,6 +149,8 @@ another organization's ids return 404.
 | `GET /spend/{id}` | One entry with its attachments and void details. |
 | `GET /spend/{id}/attachments/{attachment_id}` | Download (section 4). |
 | `GET /spend/export` | CSV of the filtered log, capped at 50,000 rows, streamed, audited. Cells that start with `=`, `+`, `-` or `@` are written as text. |
+| `GET /assets` | Bounded, project-scoped asset list. Accepts `offset` and `limit`. |
+| `GET /assets/{id}/file` | Download a project asset as an attachment. |
 
 The channel dropdown for "Add spend" uses the organization's lead sources, and "Newest leads" uses the leads
 list. Marketing adds no separate endpoints for them.
@@ -150,11 +164,16 @@ list. Marketing adds no separate endpoints for them.
 | `POST /spend/{id}/void` | Void with a reason. |
 | `POST /spend/{id}/attachments` | Upload one file (multipart, limits in section 4). |
 | `DELETE /spend/{id}/attachments/{attachment_id}` | Remove an attachment. Refused if it is the last one on an `invoice` entry. |
+| `POST /assets` | Upload a project asset (raw PDF/PNG/JPEG body, max 5 MB). Needs `marketing.campaign`. |
+| `DELETE /assets/{id}` | Remove a project asset. Needs `marketing.campaign`. |
 
 Permission keys follow the frontend catalogue: `marketing.view` and `marketing.spend`. The frontend also lists
 `marketing.campaign` and `marketing.connect`. `marketing:campaign` is now the permission for the Campaign
 page (lists, segments, campaigns, templates, content, automations; docs/CAMPAIGNS.md). `marketing.connect` is
 not used (connecting a channel is managing its intake key in the leads feature).
+Permission keys follow the frontend catalogue: `marketing.view`, `marketing.spend`,
+`marketing.campaign` (asset management), and `marketing.connect` (intake-key management). Existing
+`sales.sources` permission also continues to allow intake-key management.
 
 ## 8. Connectors later (what must not change)
 
@@ -163,8 +182,15 @@ A connector for an ad platform will:
 - never write to the spend tables directly;
 - rely on the unique `external_ref` index to be safe to re-run.
 
-No marketing endpoint, schema or calculation changes when a connector is added. Connecting a platform's lead
-forms is the intake endpoint in the leads feature, not marketing.
+No marketing calculation changes when a spend connector is added. Connecting a platform's lead forms
+uses the project-scoped intake keys in the leads feature:
+
+- Create or revoke an individual channel key with
+  `/api/v1/projects/{project_id}/lead-sources/{source_id}/intake-keys` (`marketing.connect` or
+  `sales.sources`). The create response includes the secret once; the UI does not store or show it again.
+- Configure the external form or integration to `POST /api/v1/intake/leads` with its lead JSON and
+  the key in `X-Intake-Key`. Creating a key only enables lead intake for that source; it does not
+  configure or enable a third-party provider.
 
 ## 9. Code structure: reuse without slowing it down
 

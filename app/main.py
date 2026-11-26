@@ -60,6 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "X-Requested-With",
                 "Idempotency-Key",
                 "If-None-Match",
+                "X-Intake-Key",
             ],
             expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition", "ETag"],
         )
