@@ -110,16 +110,23 @@ class BookingFilters:
 
     status: Sequence[str] = field(default_factory=tuple)
     tower_id: Sequence[uuid.UUID] = field(default_factory=tuple)
+    floor: Sequence[int] = field(default_factory=tuple)
     unit_type_id: Sequence[uuid.UUID] = field(default_factory=tuple)
     kyc_status: Sequence[str] = field(default_factory=tuple)
     loan_status: Sequence[str] = field(default_factory=tuple)
+    # The relationship manager of the booking (the CRM executive): extended data.
+    crm_executive_id: Sequence[uuid.UUID] = field(default_factory=tuple)
     customer_id: uuid.UUID | None = None
     q: str | None = None
     sort: str = "-booked_on"
 
     @property
     def uses_extended(self) -> bool:
-        return bool(self.loan_status) or self.sort.lstrip("-") in EXTENDED_SORTS
+        return (
+            bool(self.loan_status)
+            or bool(self.crm_executive_id)
+            or self.sort.lstrip("-") in EXTENDED_SORTS
+        )
 
 
 def _live_units() -> Any:
@@ -575,6 +582,15 @@ class OwnersRepository:
             parties.c.primary_id,
             func.coalesce(parties.c.co_owners, EMPTY_ARRAY).label("co_owners"),
             func.coalesce(parties.c.kyc_rank, 0).label("kyc_rank"),
+            # The salesperson who made the booking, and the money received on it so far.
+            literal_column(
+                "(SELECT u.name FROM users u WHERE u.id = bookings.sales_executive_id)"
+            ).label("sales_person"),
+            literal_column(
+                "(SELECT coalesce(sum(p.amount), 0::numeric(14,2)) FROM payments p"
+                " WHERE p.booking_id = bookings.id AND p.organization_id = bookings.organization_id"
+                " AND p.status = 'recorded')"
+            ).label("amount_paid"),
         ]
         stmt = (
             select(*columns)
@@ -631,6 +647,10 @@ class OwnersRepository:
             stmt = stmt.where(Booking.status.in_(f.status))
         if f.tower_id:
             stmt = stmt.where(Unit.tower_id.in_(f.tower_id))
+        if f.floor:
+            stmt = stmt.where(Unit.floor.in_(f.floor))
+        if f.crm_executive_id:
+            stmt = stmt.where(BookingDetails.relationship_manager_id.in_(f.crm_executive_id))
         if f.unit_type_id:
             stmt = stmt.where(Unit.unit_type_id.in_(f.unit_type_id))
         if f.kyc_status:

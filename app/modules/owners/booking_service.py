@@ -205,6 +205,8 @@ class BookingOwnersService:
             "Phone",
             "Co-owners",
             "Agreement value",
+            "Amount paid",
+            "Sales person",
             "KYC",
         ]
         if extended:
@@ -249,6 +251,8 @@ class BookingOwnersService:
                 r.buyer_phone,
                 ", ".join(r.co_owners or []),
                 r.agreement_value,
+                r.amount_paid,
+                r.sales_person,
                 KYC_ORDER[int(r.kyc_rank)],
             ]
             if extended:

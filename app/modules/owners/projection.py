@@ -98,6 +98,8 @@ def _basic(row: Row[Any]) -> dict[str, Any]:
         "primary_customer_id": row.primary_id,
         "co_owners": list(row.co_owners or []),
         "agreement_value": row.agreement_value,
+        "amount_paid": row.amount_paid,
+        "sales_person": row.sales_person,
         "kyc_status": KYC_ORDER[int(row.kyc_rank)],
     }
 
