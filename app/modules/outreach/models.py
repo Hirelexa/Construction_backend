@@ -8,6 +8,7 @@ lead, campaign or template. Contact details and rendered messages (personal data
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -36,7 +38,19 @@ CONSENT_STATUSES = ("opted_in", "opted_out")
 CONSENT_SOURCES = ("manual", "form", "import", "reply", "unsubscribe_link")
 MESSAGE_STATUSES = ("queued", "sent", "delivered", "failed", "skipped")
 # ``cancelled``: an automation's "stop messages" took it out of the queue before it went (0031).
-SKIP_REASONS = ("opted_out", "no_consent", "no_phone", "no_email", "lead_unavailable", "cancelled")
+# ``customer`` (booked) and ``recently_contacted``: a campaign's own skips (0032).
+SKIP_REASONS = (
+    "opted_out",
+    "no_consent",
+    "no_phone",
+    "no_email",
+    "lead_unavailable",
+    "cancelled",
+    "customer",
+    "recently_contacted",
+)
+APPROVALS = ("pending", "approved", "rejected")
+SCHEDULED_STATUSES = ("planned", "done", "failed", "cancelled")
 
 
 def _sql(values: tuple[str, ...]) -> str:
@@ -98,6 +112,8 @@ class MessageTemplate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(
             "provider_template_id IS NULL OR channel = 'whatsapp'", name="provider_template"
         ),
+        CheckConstraint(f"approval IN ({_sql(APPROVALS)})", name="approval"),
+        CheckConstraint("char_length(approval_note) <= 300", name="approval_note"),
         UniqueConstraint("project_id", "name", name="uq_message_templates_project_id_name"),
         UniqueConstraint(
             "id", "project_id", "organization_id", name="uq_message_templates_id_project"
@@ -121,6 +137,15 @@ class MessageTemplate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     archived: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     created_by: Mapped[uuid.UUID | None] = _user()
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    # Maker-checker (0032): when the project asks for approval, a new or rewritten template is
+    # ``pending`` until someone other than its last writer (``changed_by``) approves it.
+    approval: Mapped[str] = mapped_column(
+        String(10), server_default="approved", default="approved"
+    )
+    approval_note: Mapped[str] = mapped_column(String(300), server_default="", default="")
+    approved_by: Mapped[uuid.UUID | None] = _user()
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    changed_by: Mapped[uuid.UUID | None] = _user()
 
 
 class OutreachMessage(UUIDPrimaryKeyMixin, Base):
@@ -219,3 +244,88 @@ class OutreachMessage(UUIDPrimaryKeyMixin, Base):
     )
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The site visit an automation's message is about (0032): a soft reference, read through a
+    # thin view when the message goes out (site visits are cancelled, never deleted).
+    site_visit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+class OutreachSettings(Base):
+    """A project's sending settings: whether templates need approval, and what one message or
+    call costs (for the estimate before a campaign starts). No row: no approval, no costs."""
+
+    __tablename__ = "outreach_settings"
+    __table_args__ = (
+        CheckConstraint(
+            "(cost_whatsapp IS NULL OR cost_whatsapp >= 0) "
+            "AND (cost_sms IS NULL OR cost_sms >= 0) "
+            "AND (cost_email IS NULL OR cost_email >= 0) "
+            "AND (cost_call IS NULL OR cost_call >= 0)",
+            name="costs",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_outreach_settings_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    approval_required: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False
+    )
+    cost_whatsapp: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    cost_sms: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    cost_email: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    cost_call: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    updated_by: Mapped[uuid.UUID | None] = _user()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ScheduledSend(UUIDPrimaryKeyMixin, Base):
+    """A campaign send planned for later ("WhatsApp with template X on 2 Dec at 10:00"). The
+    ``run-campaigns`` job queues it once it is due and the campaign is running; the dispatcher
+    then delivers it like any other send."""
+
+    __tablename__ = "outreach_scheduled_sends"
+    __table_args__ = (
+        CheckConstraint(f"channel IN ({_sql(CHANNELS)})", name="channel"),
+        CheckConstraint(f"status IN ({_sql(SCHEDULED_STATUSES)})", name="status"),
+        CheckConstraint("(channel = 'call') = (template_id IS NULL)", name="template"),
+        CheckConstraint("char_length(result) <= 300", name="result"),
+        ForeignKeyConstraint(
+            ["campaign_id", "project_id", "organization_id"],
+            ["lead_campaigns.id", "lead_campaigns.project_id", "lead_campaigns.organization_id"],
+            ondelete="CASCADE",
+            name="fk_outreach_scheduled_sends_campaign_id_lead_campaigns",
+        ),
+        ForeignKeyConstraint(
+            ["template_id", "project_id", "organization_id"],
+            [
+                "message_templates.id",
+                "message_templates.project_id",
+                "message_templates.organization_id",
+            ],
+            name="fk_outreach_scheduled_sends_template_id_message_templates",
+        ),
+        Index("ix_outreach_scheduled_sends_campaign_id", "campaign_id"),
+        Index(
+            "ix_outreach_scheduled_sends_due",
+            "send_at",
+            postgresql_where=text("status = 'planned'"),
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    campaign_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel: Mapped[str] = mapped_column(String(10))
+    template_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    send_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(10), server_default="planned", default="planned")
+    result: Mapped[str] = mapped_column(String(300), server_default="", default="")
+    created_by: Mapped[uuid.UUID | None] = _user()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

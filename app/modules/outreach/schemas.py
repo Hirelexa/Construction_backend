@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -19,10 +20,21 @@ ConsentSource = Literal["manual", "form", "import", "reply", "unsubscribe_link"]
 ManualSource = Literal["manual", "form", "import", "reply"]
 MessageStatus = Literal["queued", "sent", "delivered", "failed", "skipped"]
 # ``cancelled``: an automation stopped it before it went out (docs/AUTOMATIONS.md).
+# ``customer`` and ``recently_contacted``: a campaign's own skips (its audience settings).
 SkipReason = Literal[
-    "opted_out", "no_consent", "no_phone", "no_email", "lead_unavailable", "cancelled"
+    "opted_out",
+    "no_consent",
+    "no_phone",
+    "no_email",
+    "lead_unavailable",
+    "cancelled",
+    "customer",
+    "recently_contacted",
 ]
+Approval = Literal["pending", "approved", "rejected"]
+ScheduledStatus = Literal["planned", "done", "failed", "cancelled"]
 CHANNEL_ORDER: tuple[Channel, ...] = ("whatsapp", "sms", "email", "call")
+Cost = Annotated[Decimal, Field(ge=0, le=100_000, max_digits=10, decimal_places=2)]
 
 
 def _blank_is_none(value: Any) -> Any:
@@ -68,6 +80,84 @@ class ConsentOut(BaseModel):
 class ConsentsOut(BaseModel):
     lead_id: uuid.UUID
     channels: list[ConsentOut]
+
+
+class BulkConsent(BaseModel):
+    """One consent for many leads: the leads named, or every member of a list. An opt-out
+    already recorded is kept unless ``replace_opt_outs`` (a person said no; only they can undo
+    it, so this is for correcting a mistake)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lead_ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=500)
+    list_id: uuid.UUID | None = None
+    channel: Channel
+    status: ConsentStatus
+    source: ManualSource = "manual"
+    note: Note = ""
+    replace_opt_outs: bool = False
+
+    @model_validator(mode="after")
+    def _one(self) -> Self:
+        if (self.lead_ids is None) == (self.list_id is None):
+            raise ValueError("Send lead_ids or a list_id.")
+        return self
+
+
+class BulkConsentOut(BaseModel):
+    changed: int  # leads whose consent was recorded or changed
+    unchanged: int  # already so, or an opt-out that was kept
+    skipped: int  # not leads of this project, archived, merged or anonymised
+
+
+class LeadMessage(BaseModel):
+    """A message a campaign or an automation sent (or tried to send) one lead. Never the text
+    or the address."""
+
+    id: uuid.UUID
+    channel: Channel
+    status: MessageStatus
+    skip_reason: SkipReason | None
+    error: str | None
+    campaign_id: uuid.UUID | None
+    campaign_name: str | None
+    automation_id: uuid.UUID | None
+    automation_name: str | None
+    template_name: str | None
+    queued_at: datetime
+    sent_at: datetime | None
+    delivered_at: datetime | None
+
+
+class LeadMessagesOut(BaseModel):
+    items: list[LeadMessage]
+
+
+# --- sending settings ----------------------------------------------------------------------------
+
+
+class SettingsIn(BaseModel):
+    """The whole settings at once, with the ``version`` read (0 before the first save)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=0)
+    approval_required: bool
+    cost_whatsapp: Cost | None = None
+    cost_sms: Cost | None = None
+    cost_email: Cost | None = None
+    cost_call: Cost | None = None
+
+
+class SettingsOut(BaseModel):
+    approval_required: bool
+    cost_whatsapp: Decimal | None
+    cost_sms: Decimal | None
+    cost_email: Decimal | None
+    cost_call: Decimal | None
+    version: int  # 0: never saved, the defaults apply
+    updated_at: datetime | None
+    updated_by_name: str | None
 
 
 # --- templates -----------------------------------------------------------------------------------
@@ -133,6 +223,20 @@ class TemplateOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     version: int
+    approval: Approval
+    approval_note: str
+    approved_by_name: str | None = None
+    approved_at: datetime | None
+    changed_by_name: str | None = None
+    uses_visit: bool = False  # uses {visit_date}, {visit_time} or {visit_host}
+
+
+class ApprovalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    decision: Literal["approve", "reject"]
+    note: Note = ""
 
 
 class PreviewRequest(BaseModel):
@@ -230,6 +334,14 @@ class ChannelSummary(BaseModel):
     skipped: int
 
 
+class CallResult(BaseModel):
+    """The campaign's placed AI calls with one outcome and disposition (null: not known yet)."""
+
+    outcome: str | None
+    disposition: str | None
+    calls: int
+
+
 class SentFromApp(BaseModel):
     """The numbers to show next to the hand-recorded ones: messages that left the app (sent or
     delivered) and those confirmed delivered, across channels."""
@@ -241,8 +353,69 @@ class SentFromApp(BaseModel):
 class MessagesPage(BaseModel):
     summary: list[ChannelSummary]
     sent_from_app: SentFromApp
+    calls: list[CallResult] = []
     items: list[MessageRow]
     next_cursor: str | None
+
+
+# --- before the start: who can be reached, and what it costs -----------------------------------
+
+
+class ChannelReach(BaseModel):
+    channel: Channel
+    will_reach: int
+    already_sent: int
+    skipped: dict[SkipReason, int]
+    cost_each: Decimal | None  # null: no cost recorded for this channel
+    estimated_cost: Decimal | None
+    delivery: Delivery | None  # null: the channel is not set up on this server
+
+
+class ReachPreview(BaseModel):
+    """Per sending channel of the campaign: how many of its people a send would reach now and
+    why the others would be skipped; the members once it has started, the live audience before."""
+
+    people: int
+    basis: Literal["members", "audience"]
+    channels: list[ChannelReach]
+    estimated_cost: Decimal | None  # null when no channel has a cost
+
+
+# --- planned sends -------------------------------------------------------------------------------
+
+
+class ScheduledSendIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel: Channel
+    template_id: uuid.UUID | None = None
+    send_at: datetime
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.send_at.tzinfo is None:
+            raise ValueError("send_at needs a timezone (for example 2026-12-02T10:00:00+05:30).")
+        if self.channel == "call" and self.template_id is not None:
+            raise ValueError("A call has no template.")
+        if self.channel != "call" and self.template_id is None:
+            raise ValueError("Choose a template.")
+        return self
+
+
+class ScheduledSendOut(BaseModel):
+    id: uuid.UUID
+    channel: Channel
+    template_id: uuid.UUID | None
+    template_name: str | None
+    send_at: datetime
+    status: ScheduledStatus
+    result: str
+    created_at: datetime
+    done_at: datetime | None
+
+
+class ScheduledSendsOut(BaseModel):
+    items: list[ScheduledSendOut]
 
 
 # --- unsubscribe (public) ------------------------------------------------------------------------

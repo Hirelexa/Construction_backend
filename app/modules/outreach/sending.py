@@ -13,6 +13,7 @@ import binascii
 import uuid
 from collections import Counter
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,23 +22,71 @@ from app.core.config import Settings
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.mailer import EmailSender
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
+from app.modules.leads.interface import campaign_audience_query
 from app.modules.outreach.dispatcher import LABELS, Dispatcher
-from app.modules.outreach.repository import OutreachRepository, lead_number
+from app.modules.outreach.rendering import uses_visit
+from app.modules.outreach.repository import CampaignRules, OutreachRepository, lead_number
 from app.modules.outreach.schemas import (
     CHANNEL_ORDER,
+    CallResult,
+    ChannelReach,
     ChannelSummary,
     Delivery,
     MessageRow,
     MessagesPage,
+    ReachPreview,
     SendRequest,
     SendResult,
     SentFromApp,
     SkipReason,
 )
+from app.modules.outreach.templates import approval_problem
 from app.modules.voice.interface import calling_configured
 
 IN_REQUEST = 50  # messages sent during the request; the dispatcher sends the rest
 STATUS_WORDS = {"draft": "a draft", "scheduled": "scheduled", "completed": "completed"}
+# A campaign's channels (leads module) that this module sends on.
+SENDING_CHANNELS = {"whatsapp": "whatsapp", "sms": "sms", "email": "email", "ai_calling": "call"}
+VISIT_ONLY = (
+    "This template uses the site visit placeholders, which only work in an automation on a "
+    "site visit. Choose another template."
+)
+
+
+def rules_of(campaign: Any) -> CampaignRules:
+    return CampaignRules(
+        campaign_id=campaign.id,
+        skip_booked=bool(campaign.skip_booked),
+        skip_contacted_days=campaign.skip_contacted_days,
+    )
+
+
+def cost_of(settings: Any, channel: str) -> Decimal | None:
+    return getattr(settings, f"cost_{channel}", None) if settings is not None else None
+
+
+async def campaign_template_problem(
+    repo: OutreachRepository, org: uuid.UUID, project: uuid.UUID, template_id: uuid.UUID,
+    channel: str,
+) -> tuple[str, bool] | None:  # fmt: skip
+    """Why this template cannot be used for a campaign send on ``channel``: (sentence, whether it
+    is a conflict rather than a bad choice). None when it can."""
+    template = await repo.template(org, project, template_id)
+    if template is None:
+        return "Choose a template of this project.", False
+    if template.archived:
+        return "This template is archived. Restore it or choose another.", True
+    if template.channel != channel:
+        return (
+            f"This is a {LABELS[template.channel]} template: choose a {LABELS[channel]} one.",
+            False,
+        )
+    problem = approval_problem(template)
+    if problem is not None:
+        return problem, True
+    if uses_visit(template.subject, template.body):
+        return VISIT_ONLY, False
+    return None
 
 
 def delivery_for(settings: Settings, channel: str) -> Delivery | None:
@@ -102,21 +151,17 @@ class SendService:
                 f"{STATUS_WORDS.get(campaign.status, campaign.status)}."
             )
         if data.template_id is not None:
-            template = await self.repo.template(org, project_id, data.template_id)
-            if template is None:
-                raise UnprocessableError("Choose a template of this project.")
-            if template.archived:
-                raise ConflictError("This template is archived. Restore it or choose another.")
-            if template.channel != data.channel:
-                raise UnprocessableError(
-                    f"This is a {LABELS[template.channel]} template: choose a "
-                    f"{LABELS[data.channel]} one."
-                )
+            problem = await campaign_template_problem(
+                self.repo, org, project_id, data.template_id, data.channel
+            )
+            if problem is not None:
+                raise ConflictError(problem[0]) if problem[1] else UnprocessableError(problem[0])
         delivery = delivery_for(self.settings, data.channel)
+        rules = rules_of(campaign)
 
         if data.dry_run:
             will_send, already, skipped = 0, 0, Counter[str]()
-            for row in await self.repo.dry_run(org, project_id, campaign_id, data.channel):
+            for row in await self.repo.dry_run(org, project_id, rules, data.channel):
                 if row.already:
                     already += row.people
                 elif row.reason is None:
@@ -135,7 +180,7 @@ class SendService:
         if delivery is None:
             raise ConflictError(f"{LABELS[data.channel]} is not set up on this server.")
         written = await self.repo.queue(
-            org, project_id, campaign_id, data.channel, data.template_id, ctx.user.id
+            org, project_id, rules, data.channel, data.template_id, ctx.user.id
         )
         queued = sum(1 for r in written if r.status == "queued")
         skipped = Counter(r.skip_reason for r in written if r.status == "skipped")
@@ -170,6 +215,63 @@ class SendService:
             sent_now=sent_now,
             still_queued=await self.repo.count_queued(org, campaign_id, data.channel),
             delivery=delivery,
+        )
+
+    async def reach(
+        self, ctx: AuthContext, project_id: uuid.UUID, campaign_id: uuid.UUID
+    ) -> ReachPreview:
+        """Before (or while) a campaign sends: per sending channel, who a send would reach now,
+        who would be skipped and why, and the estimated cost. Writes nothing."""
+        org = ctx.organization.id
+        campaign = await self._campaign(ctx, project_id, campaign_id)
+        if campaign.kind != "engagement":
+            raise ConflictError(
+                "Only an engagement campaign sends messages: it reaches leads already here."
+            )
+        started = campaign.status in ("running", "completed", "cancelled")
+        people: Any = None
+        if not started:
+            people = await campaign_audience_query(self.session, org, project_id, campaign_id)
+        if people is None and not started:
+            count = 0
+        elif people is None:
+            count = await self.repo.member_count(org, campaign_id)
+        else:
+            count = await self.repo.count_ids(people)
+        costs = await self.repo.settings(org, project_id)
+        channels: list[ChannelReach] = []
+        rules = rules_of(campaign)
+        for name in campaign.channels:
+            channel = SENDING_CHANNELS.get(name)
+            if channel is None:
+                continue
+            will, already, skipped = 0, 0, Counter[str]()
+            if count:
+                for row in await self.repo.dry_run(org, project_id, rules, channel, people):
+                    if row.already:
+                        already += row.people
+                    elif row.reason is None:
+                        will += row.people
+                    else:
+                        skipped[row.reason] += row.people
+            each = cost_of(costs, channel)
+            channels.append(
+                ChannelReach(
+                    channel=channel,  # type: ignore[arg-type]
+                    will_reach=will,
+                    already_sent=already,
+                    skipped=cast(dict[SkipReason, int], dict(skipped)),
+                    cost_each=each,
+                    estimated_cost=each * will if each is not None else None,
+                    delivery=delivery_for(self.settings, channel),
+                )
+            )
+        known = [c.estimated_cost for c in channels if c.estimated_cost is not None]
+        return ReachPreview(
+            people=count,
+            basis="members" if started else "audience",
+            channels=channels,
+            estimated_cost=sum(known, Decimal(0)) if known else None,
         )
 
     async def messages(
@@ -212,12 +314,18 @@ class SendService:
             see_own="sales:view" in ctx.permissions,
         )
         page = rows[:limit]
+        calls = [
+            CallResult(outcome=r.outcome, disposition=r.disposition, calls=int(r.n))
+            for r in await self.repo.call_results(org, campaign_id)
+        ]
+        calls.sort(key=lambda c: (-c.calls, c.outcome or "", c.disposition or ""))
         return MessagesPage(
             summary=summary,
             sent_from_app=SentFromApp(
                 sent=sum(s.sent + s.delivered for s in summary),
                 delivered=sum(s.delivered for s in summary),
             ),
+            calls=calls,
             items=[
                 MessageRow(
                     id=r.id,

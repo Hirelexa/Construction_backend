@@ -11,11 +11,31 @@ import re
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-PLACEHOLDERS = ("first_name", "last_name", "project_name", "owner_name")
+PLACEHOLDERS = (
+    "first_name",
+    "last_name",
+    "project_name",
+    "owner_name",
+    "project_city",
+    "project_address",
+    "visit_date",
+    "visit_time",
+    "visit_host",
+)
+# Only in a message about one site visit: an automation on "site visit scheduled" or "site visit
+# coming up". The visit is read when the message goes out, so a moved visit shows its new time.
+VISIT_PLACEHOLDERS = ("visit_date", "visit_time", "visit_host")
 _BRACES = re.compile(r"\{([^{}\n]{0,60})\}")
 # What a placeholder becomes when the lead has no value for it.
-FALLBACKS = {"first_name": "there", "last_name": "", "owner_name": "our team"}
+FALLBACKS = {
+    "first_name": "there",
+    "last_name": "",
+    "owner_name": "our team",
+    "visit_host": "our team",
+}
 # A rendered message is never longer than this (the template is at most 4,000 characters; names
 # are at most 120). The table allows 5,000.
 MAX_RENDERED = 5000
@@ -31,10 +51,42 @@ def unknown_placeholders(*texts: str | None) -> list[str]:
     return list(found)
 
 
+def uses_visit(*texts: str | None) -> bool:
+    """Whether the texts use a site visit placeholder."""
+    return any(
+        match.group(1) in VISIT_PLACEHOLDERS
+        for text in texts
+        for match in _BRACES.finditer(text or "")
+    )
+
+
 def unknown_message(unknown: Iterable[str]) -> str:
     names = ", ".join(unknown)
     allowed = ", ".join(f"{{{p}}}" for p in PLACEHOLDERS)
     return f"Unknown placeholder {names}. Use only {allowed}."
+
+
+@dataclass(frozen=True)
+class Visit:
+    """The site visit a message is about, as the lead should read it (project's local time)."""
+
+    date: str  # "Sat 5 Dec 2026"
+    time: str  # "10:30 AM"
+    host: str | None
+
+
+def visit_text(moment: datetime, timezone: str, host: str | None) -> Visit:
+    """A visit's moment in the project's timezone, written for a person."""
+    try:
+        local = moment.astimezone(ZoneInfo(timezone))
+    except (ZoneInfoNotFoundError, ValueError):
+        local = moment
+    hour = local.hour % 12 or 12
+    return Visit(
+        date=f"{local:%a} {local.day} {local:%b %Y}",
+        time=f"{hour}:{local:%M} {'AM' if local.hour < 12 else 'PM'}",
+        host=host,
+    )
 
 
 @dataclass(frozen=True)
@@ -43,16 +95,34 @@ class Values:
     last_name: str
     project_name: str
     owner_name: str
+    project_city: str = ""
+    project_address: str = ""
+    visit_date: str = ""
+    visit_time: str = ""
+    visit_host: str = ""
 
     @classmethod
     def of(
-        cls, *, first_name: str, last_name: str, project_name: str, owner_name: str | None
+        cls,
+        *,
+        first_name: str,
+        last_name: str,
+        project_name: str,
+        owner_name: str | None,
+        project_city: str | None = None,
+        project_address: str | None = None,
+        visit: Visit | None = None,
     ) -> "Values":
         return cls(
             first_name=first_name.strip() or FALLBACKS["first_name"],
             last_name=last_name.strip() or FALLBACKS["last_name"],
             project_name=project_name,
             owner_name=(owner_name or "").strip() or FALLBACKS["owner_name"],
+            project_city=(project_city or "").strip(),
+            project_address=(project_address or "").strip(),
+            visit_date=visit.date if visit else "",
+            visit_time=visit.time if visit else "",
+            visit_host=((visit.host or "").strip() if visit else "") or FALLBACKS["visit_host"],
         )
 
 

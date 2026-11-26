@@ -1,11 +1,17 @@
 """Message templates: WhatsApp, SMS and email texts with placeholders, and their preview.
 
-A template is archived, never deleted. Placeholders are only ``{first_name}``, ``{last_name}``,
-``{project_name}`` and ``{owner_name}``; anything else in braces is refused when saved, so a lead is
-never sent a literal ``{price}``.
+A template is archived, never deleted. Placeholders are the fixed list in ``rendering.PLACEHOLDERS``;
+anything else in braces is refused when saved, so a lead is never sent a literal ``{price}``. The
+visit placeholders only work in a message about one site visit (an automation on a visit trigger).
+
+Approval (maker-checker): when the project's sending settings ask for it, a new template, or one
+whose text changed, is ``pending`` until someone other than the person who last wrote it approves
+it; only an approved template can be sent. Without the setting every template is approved as it
+is saved.
 """
 
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,14 +24,17 @@ from app.modules.outreach.consents import CHANNEL_LABELS
 from app.modules.outreach.models import MessageTemplate
 from app.modules.outreach.rendering import (
     Values,
+    Visit,
     email_footer,
     render,
     render_subject,
     unknown_message,
     unknown_placeholders,
+    uses_visit,
 )
 from app.modules.outreach.repository import OutreachRepository
 from app.modules.outreach.schemas import (
+    ApprovalIn,
     PreviewOut,
     PreviewRequest,
     TemplateCreate,
@@ -36,7 +45,19 @@ from app.modules.outreach.schemas import (
 STALE = "Someone else changed this template meanwhile. Reload it and try again."
 TAKEN = "A template with this name already exists."
 SAMPLE = {"first_name": "Asha", "last_name": "Rao"}
+SAMPLE_VISIT = Visit(date="Sat 5 Dec 2026", time="11:00 AM", host=None)
 LINK_SAMPLE = "(unsubscribe link)"
+TEXT_FIELDS = frozenset({"subject", "body", "provider_template_id"})
+
+
+def approval_problem(template: MessageTemplate) -> str | None:
+    """Why this template may not be sent yet (approval), or None."""
+    if template.approval == "pending":
+        return "This template is waiting for approval."
+    if template.approval == "rejected":
+        note = f" ({template.approval_note})" if template.approval_note else ""
+        return f"This template was rejected{note}. Change it and have it approved."
+    return None
 
 
 def check_placeholders(*texts: str | None) -> None:
@@ -67,14 +88,32 @@ class TemplateService:
 
     async def _out(self, rows: list[MessageTemplate]) -> list[TemplateOut]:
         names = await self.repo.user_names(
-            rows[0].organization_id if rows else None, [r.created_by for r in rows]
+            rows[0].organization_id if rows else None,
+            [u for r in rows for u in (r.created_by, r.approved_by, r.changed_by)],
         )
         out = []
         for row in rows:
             item = TemplateOut.model_validate(row)
             item.created_by_name = names.get(row.created_by) if row.created_by else None
+            item.approved_by_name = names.get(row.approved_by) if row.approved_by else None
+            item.changed_by_name = names.get(row.changed_by) if row.changed_by else None
+            item.uses_visit = uses_visit(row.subject, row.body)
             out.append(item)
         return out
+
+    async def _approval_required(self, org: uuid.UUID, project_id: uuid.UUID) -> bool:
+        settings = await self.repo.settings(org, project_id)
+        return settings is not None and settings.approval_required
+
+    @staticmethod
+    def _approve(row: MessageTemplate, user: uuid.UUID | None, required: bool) -> None:
+        """A text just written: pending when approval is required, otherwise approved as is."""
+        row.changed_by = user
+        row.approval_note = ""
+        if required:
+            row.approval, row.approved_by, row.approved_at = "pending", None, None
+        else:
+            row.approval, row.approved_by, row.approved_at = "approved", user, datetime.now(UTC)
 
     async def _audit(
         self, ctx: AuthContext, client: ClientInfo, action: str, row: MessageTemplate, more: str
@@ -146,6 +185,7 @@ class TemplateService:
             provider_template_id=data.provider_template_id,
             created_by=ctx.user.id,
         )
+        self._approve(row, ctx.user.id, await self._approval_required(ctx.organization.id, project_id))
         await self._save(row)
         await self._audit(ctx, client, "Created message template", row, "")
         await self.session.commit()
@@ -189,6 +229,9 @@ class TemplateService:
         archiving = data.archived is not None and data.archived != row.archived
         if data.archived is not None:
             row.archived = data.archived
+        if sent & TEXT_FIELDS:  # a new text needs a new approval (when the project asks for it)
+            required = await self._approval_required(ctx.organization.id, project_id)
+            self._approve(row, ctx.user.id, required)
         row.version += 1
         await self._save()
         if archiving:
@@ -201,10 +244,46 @@ class TemplateService:
         await self.session.refresh(row)
         return (await self._out([row]))[0]
 
+    async def decide(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        template_id: uuid.UUID,
+        data: ApprovalIn,
+    ) -> TemplateOut:
+        """Approve or reject a template. The person who last wrote it cannot approve it."""
+        row = await self._template(ctx, project_id, template_id, lock=True)
+        if row.version != data.version:
+            raise ConflictError(STALE)
+        writer = row.changed_by or row.created_by
+        if data.decision == "approve" and writer == ctx.user.id:
+            raise ConflictError(
+                "Someone other than the person who wrote this template has to approve it."
+            )
+        target = "approved" if data.decision == "approve" else "rejected"
+        if row.approval == target and row.approval_note == data.note:
+            return (await self._out([row]))[0]
+        row.approval, row.approval_note = target, data.note
+        row.approved_by, row.approved_at = ctx.user.id, datetime.now(UTC)
+        row.version += 1
+        await self._save()
+        action = "Approved message template" if target == "approved" else "Rejected message template"
+        await self._audit(ctx, client, action, row, "")
+        await self.session.commit()
+        await self.session.refresh(row)
+        return (await self._out([row]))[0]
+
     async def preview(
         self, ctx: AuthContext, project_id: uuid.UUID, data: PreviewRequest
     ) -> PreviewOut:
         project_name = await self._project(ctx, project_id)
+        facts = (await self.repo.project_facts([project_id])).get(project_id)
+        place = {
+            "project_city": facts.city if facts else None,
+            "project_address": facts.address if facts else None,
+            "visit": SAMPLE_VISIT,
+        }
         if data.template_id is not None:
             template = await self._template(ctx, project_id, data.template_id)
             channel, subject, body = template.channel, template.subject, template.body
@@ -234,6 +313,7 @@ class TemplateService:
                 last_name=lead.last_name,
                 project_name=project_name,
                 owner_name=owner,
+                **place,  # type: ignore[arg-type]
             )
         else:
             values = Values.of(
@@ -241,6 +321,7 @@ class TemplateService:
                 last_name=SAMPLE["last_name"],
                 project_name=project_name,
                 owner_name=ctx.user.name,
+                **place,  # type: ignore[arg-type]
             )
         text = render(body, values)
         if channel == "email":  # what the lead sees: the unsubscribe footer is added to each email

@@ -754,6 +754,20 @@ class LeadCampaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint("char_length(message) <= 4000", name="message"),
         CheckConstraint(
+            "skip_contacted_days IS NULL OR skip_contacted_days BETWEEN 1 AND 30",
+            name="skip_contacted_days",
+        ),
+        CheckConstraint(
+            "(repeat_every_days IS NULL OR repeat_every_days BETWEEN 1 AND 90) "
+            "AND (repeat_until IS NULL OR repeat_every_days IS NOT NULL)",
+            name="repeat",
+        ),
+        Index(
+            "ix_lead_campaigns_series_id",
+            "series_id",
+            postgresql_where=text("series_id IS NOT NULL"),
+        ),
+        CheckConstraint(
             "(sent IS NULL OR sent >= 0) AND (delivered IS NULL OR delivered >= 0) "
             "AND (responded IS NULL OR responded >= 0)",
             name="recorded",
@@ -793,6 +807,15 @@ class LeadCampaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     skip_converted: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
     skip_lost: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    # Leave out leads with a live booking (or rated Booked), at the start and at every send (0032).
+    skip_booked: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    # Skip a lead another campaign or automation messaged within this many days (at send time).
+    skip_contacted_days: Mapped[int | None] = mapped_column(SmallInteger)
+    # Recurring: every this many days a new occurrence (its own campaign, own fixed members) is
+    # scheduled by ``run-campaigns``, until ``repeat_until``. ``series_id``: the first one.
+    repeat_every_days: Mapped[int | None] = mapped_column(SmallInteger)
+    repeat_until: Mapped[date | None] = mapped_column(Date)
+    series_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     sent: Mapped[int | None] = mapped_column(Integer)
     delivered: Mapped[int | None] = mapped_column(Integer)
     responded: Mapped[int | None] = mapped_column(Integer)

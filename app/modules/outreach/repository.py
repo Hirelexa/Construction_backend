@@ -6,21 +6,25 @@ projects, users) are read through thin ``table()`` constructs, never their model
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
+    Integer,
     Select,
     String,
     Uuid,
     and_,
     case,
+    cast,
     column,
     delete,
+    exists,
     false,
     func,
     literal,
@@ -32,12 +36,19 @@ from sqlalchemy import (
     tuple_,
     update,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.modules.outreach.models import LeadConsent, MessageTemplate, OutreachMessage
+from app.modules.outreach.models import (
+    LeadConsent,
+    MessageTemplate,
+    OutreachMessage,
+    OutreachSettings,
+    ScheduledSend,
+)
 from app.modules.outreach.rendering import NEEDS_OPT_IN
 
 LEADS = table(
@@ -52,6 +63,7 @@ LEADS = table(
     column("phone_e164", String),
     column("owner_id", Uuid),
     column("created_by", Uuid),
+    column("rating", String),
     column("archived_at", DateTime(timezone=True)),
     column("merged_into_id", Uuid),
     column("anonymized_at", DateTime(timezone=True)),
@@ -64,6 +76,33 @@ CAMPAIGNS = table(
     column("name", String),
     column("kind", String),
     column("status", String),
+    column("channels", ARRAY(String)),
+    column("skip_booked", Boolean),
+    column("skip_contacted_days", Integer),
+)
+BOOKINGS = table(
+    "bookings",
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("status", String),
+)
+SITE_VISITS = table(
+    "site_visits",
+    column("id", Uuid),
+    column("organization_id", Uuid),
+    column("host_id", Uuid),
+    column("scheduled_at", DateTime(timezone=True)),
+    column("status", String),
+)
+VOICE_CALLS = table(
+    "voice_calls",
+    column("id", Uuid),
+    column("organization_id", Uuid),
+    column("outcome", String),
+    column("disposition", String),
+)
+AUTOMATIONS = table(
+    "automations", column("id", Uuid), column("organization_id", Uuid), column("name", String)
 )
 MEMBERS = table(
     "lead_campaign_members",
@@ -73,7 +112,13 @@ MEMBERS = table(
     column("lead_id", Uuid),
 )
 PROJECTS = table(
-    "projects", column("id", Uuid), column("organization_id", Uuid), column("name", String)
+    "projects",
+    column("id", Uuid),
+    column("organization_id", Uuid),
+    column("name", String),
+    column("city", String),
+    column("address", String),
+    column("timezone", String),
 )
 USERS = table("users", column("id", Uuid), column("organization_id", Uuid), column("name", String))
 
@@ -90,19 +135,100 @@ def _usable() -> ColumnElement[bool]:
     )
 
 
-def _reason(channel: str, consent: Any) -> Any:
-    """SQL twin of ``rendering.skip_reason``: why a lead cannot get a message on ``channel``."""
+def _family(lead: Any) -> Any:
+    """The lead and the leads merged into it (two levels): one person's consent rows."""
+    child = LEADS.alias("merged_child")
+    grandchild = LEADS.alias("merged_grandchild")
+    children = select(child.c.id).where(child.c.merged_into_id == lead)
+    grandchildren = select(grandchild.c.id).where(grandchild.c.merged_into_id.in_(children))
+    return or_(
+        LeadConsent.lead_id == lead,
+        LeadConsent.lead_id.in_(children),
+        LeadConsent.lead_id.in_(grandchildren),
+    )
+
+
+def consent_of(lead: Any, channel: str) -> Any:
+    """The consent that holds for a lead on a channel: the latest statement of the person, on
+    this lead or on a lead merged into it (a merge never loses an opt-out, and a later opt-in on
+    the kept lead still counts)."""
+    return (
+        select(LeadConsent.status)
+        .where(LeadConsent.channel == channel, _family(lead))
+        .order_by(LeadConsent.changed_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+@dataclass(frozen=True)
+class CampaignRules:
+    """What a campaign adds to the consent rule (``None`` for an automation's messages)."""
+
+    campaign_id: uuid.UUID
+    skip_booked: bool
+    skip_contacted_days: int | None
+
+
+def _customer() -> ColumnElement[bool]:
+    return or_(
+        LEADS.c.rating == "Booked",
+        exists().where(
+            BOOKINGS.c.organization_id == LEADS.c.organization_id,
+            BOOKINGS.c.lead_id == LEADS.c.id,
+            BOOKINGS.c.status != "cancelled",
+        ),
+    )
+
+
+def _recently_contacted(campaign_id: uuid.UUID, days: int) -> ColumnElement[bool]:
+    """Another campaign or an automation reached the lead within ``days`` days."""
+    other = aliased(OutreachMessage)
+    return exists().where(
+        other.organization_id == LEADS.c.organization_id,
+        other.lead_id == LEADS.c.id,
+        other.status.in_(("sent", "delivered")),
+        other.sent_at > func.now() - timedelta(days=days),
+        other.campaign_id.is_distinct_from(campaign_id),
+    )
+
+
+def _reason(channel: str, consent: Any, rules: CampaignRules | None = None) -> Any:
+    """SQL twin of ``rendering.skip_reason``: why a lead cannot get a message on ``channel``. A
+    campaign also skips customers (booked) and leads contacted recently, when it says so."""
     whens: list[tuple[Any, str]] = [
         (~_usable(), "lead_unavailable"),
         (consent == "opted_out", "opted_out"),
     ]
+    if rules is not None and rules.skip_booked:
+        whens.append((_customer(), "customer"))
     if channel in NEEDS_OPT_IN:
         whens.append((consent.is_distinct_from("opted_in"), "no_consent"))
     if channel == "email":
         whens.append((LEADS.c.email.is_(None), "no_email"))
     else:
         whens.append((LEADS.c.phone_e164.is_(None), "no_phone"))
+    if rules is not None and rules.skip_contacted_days:
+        whens.append(
+            (
+                _recently_contacted(rules.campaign_id, rules.skip_contacted_days),
+                "recently_contacted",
+            )
+        )
     return case(*whens, else_=null())
+
+
+def _reached_through_merge(campaign_id: uuid.UUID, channel: str, lead: Any) -> Any:
+    """The campaign already reached, on this channel, a lead that was merged into this one."""
+    earlier = aliased(OutreachMessage)
+    merged = LEADS.alias("merged_away")
+    return exists().where(
+        earlier.campaign_id == campaign_id,
+        earlier.channel == channel,
+        earlier.status != "skipped",
+        earlier.lead_id == merged.c.id,
+        merged.c.merged_into_id == lead,
+    )
 
 
 @dataclass(frozen=True)
@@ -152,13 +278,52 @@ class OutreachRepository:
 
     async def campaign(self, org: uuid.UUID, project: uuid.UUID, campaign_id: uuid.UUID) -> Any:
         result = await self.session.execute(
-            select(CAMPAIGNS.c.id, CAMPAIGNS.c.name, CAMPAIGNS.c.kind, CAMPAIGNS.c.status).where(
+            select(
+                CAMPAIGNS.c.id,
+                CAMPAIGNS.c.name,
+                CAMPAIGNS.c.kind,
+                CAMPAIGNS.c.status,
+                CAMPAIGNS.c.channels,
+                CAMPAIGNS.c.skip_booked,
+                CAMPAIGNS.c.skip_contacted_days,
+            ).where(
                 CAMPAIGNS.c.id == campaign_id,
                 CAMPAIGNS.c.organization_id == org,
                 CAMPAIGNS.c.project_id == project,
             )
         )
         return result.first()
+
+    async def project_facts(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Any]:
+        """Name, city, address and timezone of each project."""
+        if not ids:
+            return {}
+        rows = await self.session.execute(
+            select(
+                PROJECTS.c.id,
+                PROJECTS.c.name,
+                PROJECTS.c.city,
+                PROJECTS.c.address,
+                PROJECTS.c.timezone,
+            ).where(PROJECTS.c.id.in_(set(ids)))
+        )
+        return {r.id: r for r in rows}
+
+    async def visits(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Any]:
+        """The site visits messages are about: when, its status and the host's name."""
+        if not ids:
+            return {}
+        rows = await self.session.execute(
+            select(
+                SITE_VISITS.c.id,
+                SITE_VISITS.c.scheduled_at,
+                SITE_VISITS.c.status,
+                USERS.c.name.label("host_name"),
+            )
+            .outerjoin(USERS, USERS.c.id == SITE_VISITS.c.host_id)
+            .where(SITE_VISITS.c.id.in_(set(ids)))
+        )
+        return {r.id: r for r in rows}
 
     async def lead_link(self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID) -> Any:
         """The lead an unsubscribe link names: whether it exists here and where it was merged."""
@@ -205,12 +370,87 @@ class OutreachRepository:
     # --- consents ------------------------------------------------------------------------------
 
     async def consents(self, org: uuid.UUID, lead_id: uuid.UUID) -> list[LeadConsent]:
+        """The consent that holds per channel: the latest row of the lead or of a lead merged
+        into it (``consent_of``)."""
         rows = await self.session.scalars(
-            select(LeadConsent).where(
-                LeadConsent.organization_id == org, LeadConsent.lead_id == lead_id
-            )
+            select(LeadConsent)
+            .where(LeadConsent.organization_id == org, _family(literal(lead_id, Uuid)))
+            .order_by(LeadConsent.changed_at.desc())
         )
-        return list(rows)
+        latest: dict[str, LeadConsent] = {}
+        for row in rows:
+            latest.setdefault(row.channel, row)
+        return list(latest.values())
+
+    async def save_consents(
+        self,
+        *,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        lead_ids: Sequence[uuid.UUID],
+        channel: str,
+        status: str,
+        source: str,
+        note: str,
+        changed_by: uuid.UUID | None,
+        keep_opt_outs: bool,
+    ) -> list[uuid.UUID]:
+        """Record one consent for many leads in one statement: only current leads of the project,
+        a lead already holding the same status, source and note is left alone, and (with
+        ``keep_opt_outs``) an opt-out is never turned into an opt-in. Returns the leads changed."""
+        if not lead_ids:
+            return []
+        chosen = select(
+            literal(org, Uuid),
+            literal(project, Uuid),
+            LEADS.c.id,
+            literal(channel, String),
+            literal(status, String),
+            literal(source, String),
+            literal(note, String),
+            literal(changed_by, Uuid),
+        ).where(
+            LEADS.c.organization_id == org,
+            LEADS.c.project_id == project,
+            LEADS.c.id.in_(set(lead_ids)),
+            _usable(),
+        )
+        insert = pg_insert(LeadConsent).from_select(
+            [
+                "organization_id",
+                "project_id",
+                "lead_id",
+                "channel",
+                "status",
+                "source",
+                "note",
+                "changed_by",
+            ],
+            chosen,
+        )
+        differs = or_(
+            LeadConsent.status != insert.excluded.status,
+            LeadConsent.source != insert.excluded.source,
+            LeadConsent.note != insert.excluded.note,
+        )
+        where: Any = differs
+        if keep_opt_outs:
+            where = and_(
+                differs,
+                or_(LeadConsent.status != "opted_out", insert.excluded.status == "opted_out"),
+            )
+        statement = insert.on_conflict_do_update(
+            index_elements=["lead_id", "channel"],
+            set_={
+                "status": insert.excluded.status,
+                "source": insert.excluded.source,
+                "note": insert.excluded.note,
+                "changed_by": insert.excluded.changed_by,
+                "changed_at": func.now(),
+            },
+            where=where,
+        ).returning(LeadConsent.lead_id)
+        return [r.lead_id for r in await self.session.execute(statement)]
 
     async def consent(
         self, org: uuid.UUID, lead_id: uuid.UUID, channel: str, *, lock: bool = False
@@ -261,14 +501,32 @@ class OutreachRepository:
         )
 
     async def consent_map(self, lead_ids: Sequence[uuid.UUID]) -> dict[tuple[uuid.UUID, str], str]:
+        """The consent that holds per lead and channel (``consent_of``)."""
         if not lead_ids:
             return {}
-        rows = await self.session.execute(
-            select(LeadConsent.lead_id, LeadConsent.channel, LeadConsent.status).where(
-                LeadConsent.lead_id.in_(set(lead_ids))
+        result: dict[tuple[uuid.UUID, str], str] = {}
+        for channel in ("whatsapp", "sms", "email", "call"):
+            rows = await self.session.execute(
+                select(LEADS.c.id, consent_of(LEADS.c.id, channel).label("status")).where(
+                    LEADS.c.id.in_(set(lead_ids))
+                )
             )
+            for r in rows:
+                if r.status is not None:
+                    result[(r.id, channel)] = r.status
+        return result
+
+    # --- sending settings ----------------------------------------------------------------------
+
+    async def settings(
+        self, org: uuid.UUID, project: uuid.UUID, *, lock: bool = False
+    ) -> OutreachSettings | None:
+        statement = select(OutreachSettings).where(
+            OutreachSettings.organization_id == org, OutreachSettings.project_id == project
         )
-        return {(r.lead_id, r.channel): r.status for r in rows}
+        if lock:
+            statement = statement.with_for_update()
+        return await self.session.scalar(statement)
 
     # --- templates -----------------------------------------------------------------------------
 
@@ -328,45 +586,64 @@ class OutreachRepository:
     # --- a campaign's audience on one channel --------------------------------------------------
 
     def _audience(
-        self, org: uuid.UUID, project: uuid.UUID, campaign_id: uuid.UUID, channel: str
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        rules: CampaignRules,
+        channel: str,
+        people: Any = None,
     ) -> Select[Any]:
-        """The campaign's fixed members with why each cannot get a message on ``channel``."""
-        consent = aliased(LeadConsent)
-        reason = _reason(channel, consent.status)
-        statement = (
-            select(MEMBERS.c.lead_id, reason.label("reason"))
-            .select_from(MEMBERS)
-            .join(
-                LEADS,
-                and_(
-                    LEADS.c.id == MEMBERS.c.lead_id,
-                    LEADS.c.organization_id == MEMBERS.c.organization_id,
-                ),
+        """The campaign's fixed members (or ``people``, a query of lead ids: the live audience
+        before it starts) with why each cannot get a message on ``channel``, and whether the
+        campaign already reached them through a lead merged into them."""
+        reason = _reason(channel, consent_of(LEADS.c.id, channel), rules)
+        merged = _reached_through_merge(rules.campaign_id, channel, LEADS.c.id)
+        if people is None:
+            return (
+                select(LEADS.c.id.label("lead_id"), reason.label("reason"), merged.label("merged"))
+                .select_from(MEMBERS)
+                .join(
+                    LEADS,
+                    and_(
+                        LEADS.c.id == MEMBERS.c.lead_id,
+                        LEADS.c.organization_id == MEMBERS.c.organization_id,
+                    ),
+                )
+                .where(
+                    MEMBERS.c.campaign_id == rules.campaign_id,
+                    MEMBERS.c.organization_id == org,
+                    MEMBERS.c.project_id == project,
+                )
             )
-            .outerjoin(
-                consent,
-                and_(consent.lead_id == MEMBERS.c.lead_id, consent.channel == channel),
-            )
-            .where(
-                MEMBERS.c.campaign_id == campaign_id,
-                MEMBERS.c.organization_id == org,
-                MEMBERS.c.project_id == project,
-            )
+        return select(
+            LEADS.c.id.label("lead_id"), reason.label("reason"), merged.label("merged")
+        ).where(
+            LEADS.c.organization_id == org,
+            LEADS.c.project_id == project,
+            LEADS.c.id.in_(people),
         )
-        return statement
 
     async def dry_run(
-        self, org: uuid.UUID, project: uuid.UUID, campaign_id: uuid.UUID, channel: str
+        self,
+        org: uuid.UUID,
+        project: uuid.UUID,
+        rules: CampaignRules,
+        channel: str,
+        people: Any = None,
     ) -> list[Any]:
         """(already, reason, people): ``already`` when this campaign already reached the member on
-        this channel (anything but a skip)."""
-        audience = self._audience(org, project, campaign_id, channel).subquery()
+        this channel (anything but a skip), itself or through a lead merged into it."""
+        campaign_id = rules.campaign_id
+        audience = self._audience(org, project, rules, channel, people).subquery()
         existing = aliased(OutreachMessage)
         # Worked out in a subquery and grouped there by column: the expressions hold bound values,
         # which Postgres cannot match between the select list and GROUP BY.
         each = (
             select(
-                and_(existing.status.is_not(None), existing.status != "skipped").label("already"),
+                or_(
+                    and_(existing.status.is_not(None), existing.status != "skipped"),
+                    audience.c.merged,
+                ).label("already"),
                 audience.c.reason,
             )
             .select_from(audience)
@@ -399,15 +676,17 @@ class OutreachRepository:
         self,
         org: uuid.UUID,
         project: uuid.UUID,
-        campaign_id: uuid.UUID,
+        rules: CampaignRules,
         channel: str,
         template_id: uuid.UUID | None,
-        queued_by: uuid.UUID,
+        queued_by: uuid.UUID | None,
     ) -> list[Any]:
         """One row per member: queued, or skipped with the reason. A member the campaign already
-        reached on this channel is left alone; a member skipped before is looked at again (they may
-        have agreed since). Returns (status, skip_reason) of the rows written."""
-        audience = self._audience(org, project, campaign_id, channel).subquery()
+        reached on this channel (itself, or a lead merged into it) is left alone; a member skipped
+        before is looked at again (they may have agreed since). Returns (status, skip_reason) of
+        the rows written."""
+        campaign_id = rules.campaign_id
+        audience = self._audience(org, project, rules, channel).subquery()
         chosen = select(
             literal(org, Uuid),
             literal(project, Uuid),
@@ -418,7 +697,7 @@ class OutreachRepository:
             case((audience.c.reason.is_(None), "queued"), else_="skipped"),
             audience.c.reason,
             literal(queued_by, Uuid),
-        )
+        ).where(audience.c.merged.is_(False))
         insert = pg_insert(OutreachMessage).from_select(
             [
                 "organization_id",
@@ -465,6 +744,142 @@ class OutreachRepository:
             .group_by(OutreachMessage.channel, OutreachMessage.status)
         )
         return list((await self.session.execute(statement)).all())
+
+    async def call_results(self, org: uuid.UUID, campaign_id: uuid.UUID) -> list[Any]:
+        """The campaign's placed AI calls by outcome and disposition (null: no result yet)."""
+        statement = (
+            select(
+                VOICE_CALLS.c.outcome, VOICE_CALLS.c.disposition, func.count().label("n")
+            )
+            .select_from(OutreachMessage)
+            .join(
+                VOICE_CALLS,
+                and_(
+                    cast(VOICE_CALLS.c.id, String) == OutreachMessage.provider_message_id,
+                    VOICE_CALLS.c.organization_id == OutreachMessage.organization_id,
+                ),
+            )
+            .where(
+                OutreachMessage.organization_id == org,
+                OutreachMessage.campaign_id == campaign_id,
+                OutreachMessage.channel == "call",
+                OutreachMessage.status == "sent",
+            )
+            .group_by(VOICE_CALLS.c.outcome, VOICE_CALLS.c.disposition)
+        )
+        return list((await self.session.execute(statement)).all())
+
+    async def lead_messages(self, org: uuid.UUID, lead_id: uuid.UUID, limit: int) -> list[Any]:
+        """What campaigns and automations sent (or tried to send) one lead, newest first. Never
+        the text or the address."""
+        o = OutreachMessage
+        statement = (
+            select(
+                o.id,
+                o.channel,
+                o.status,
+                o.skip_reason,
+                o.error,
+                o.campaign_id,
+                cast(CAMPAIGNS.c.name, String).label("campaign_name"),
+                o.automation_id,
+                cast(AUTOMATIONS.c.name, String).label("automation_name"),
+                cast(MessageTemplate.name, String).label("template_name"),
+                o.queued_at,
+                o.sent_at,
+                o.delivered_at,
+            )
+            .outerjoin(CAMPAIGNS, CAMPAIGNS.c.id == o.campaign_id)
+            .outerjoin(AUTOMATIONS, AUTOMATIONS.c.id == o.automation_id)
+            .outerjoin(MessageTemplate, MessageTemplate.id == o.template_id)
+            .where(o.organization_id == org, o.lead_id == lead_id)
+            .order_by(o.queued_at.desc(), o.id.desc())
+            .limit(limit)
+        )
+        return list((await self.session.execute(statement)).all())
+
+    # --- planned sends -------------------------------------------------------------------------
+
+    async def scheduled_sends(self, org: uuid.UUID, campaign_id: uuid.UUID) -> list[Any]:
+        statement = (
+            select(ScheduledSend, cast(MessageTemplate.name, String).label("template_name"))
+            .outerjoin(MessageTemplate, MessageTemplate.id == ScheduledSend.template_id)
+            .where(ScheduledSend.organization_id == org, ScheduledSend.campaign_id == campaign_id)
+            .order_by(ScheduledSend.send_at, ScheduledSend.id)
+            .limit(100)
+        )
+        return list((await self.session.execute(statement)).all())
+
+    async def scheduled_send(
+        self, org: uuid.UUID, campaign_id: uuid.UUID, send_id: uuid.UUID, *, lock: bool = False
+    ) -> ScheduledSend | None:
+        statement = select(ScheduledSend).where(
+            ScheduledSend.id == send_id,
+            ScheduledSend.organization_id == org,
+            ScheduledSend.campaign_id == campaign_id,
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return await self.session.scalar(statement)
+
+    async def count_planned(self, campaign_id: uuid.UUID) -> int:
+        return int(
+            await self.session.scalar(
+                select(func.count())
+                .select_from(ScheduledSend)
+                .where(ScheduledSend.campaign_id == campaign_id, ScheduledSend.status == "planned")
+            )
+            or 0
+        )
+
+    async def due_sends(self, limit: int) -> list[Any]:
+        """Planned sends whose time has come on a campaign that is running or over (a send on a
+        campaign that has not started waits for it), oldest first, locked (``SKIP LOCKED``)."""
+        statement = (
+            select(ScheduledSend, CAMPAIGNS.c.status.label("campaign_status"))
+            .join(CAMPAIGNS, CAMPAIGNS.c.id == ScheduledSend.campaign_id)
+            .where(
+                ScheduledSend.status == "planned",
+                ScheduledSend.send_at <= func.now(),
+                CAMPAIGNS.c.status.in_(("running", "completed", "cancelled")),
+            )
+            .order_by(ScheduledSend.send_at, ScheduledSend.id)
+            .limit(limit)
+            .with_for_update(of=ScheduledSend, skip_locked=True)
+        )
+        return list((await self.session.execute(statement)).all())
+
+    async def copy_planned(self, source: uuid.UUID, target: uuid.UUID, days: int) -> int:
+        """A recurring campaign's next occurrence gets the planned sends of the one before, moved
+        by ``days`` days."""
+        s = ScheduledSend
+        chosen = select(
+            s.organization_id,
+            s.project_id,
+            literal(target, Uuid),
+            s.channel,
+            s.template_id,
+            s.send_at + timedelta(days=days),
+            s.created_by,
+        ).where(s.campaign_id == source, s.status.in_(("planned", "done")))
+        result = await self.session.execute(
+            pg_insert(s)
+            .from_select(
+                [
+                    "organization_id",
+                    "project_id",
+                    "campaign_id",
+                    "channel",
+                    "template_id",
+                    "send_at",
+                    "created_by",
+                ],
+                chosen,
+                include_defaults=False,
+            )
+            .returning(s.id)
+        )
+        return len(result.all())
 
     async def messages(
         self,
@@ -573,17 +988,11 @@ class OutreachRepository:
     ) -> Select[Any]:
         """The leads of the project among ``lead_ids`` with why each cannot get a message on
         ``channel`` (null when it can)."""
-        consent = aliased(LeadConsent)
-        reason = _reason(channel, consent.status)
-        return (
-            select(LEADS.c.id.label("lead_id"), reason.label("reason"))
-            .select_from(LEADS)
-            .outerjoin(consent, and_(consent.lead_id == LEADS.c.id, consent.channel == channel))
-            .where(
-                LEADS.c.organization_id == org,
-                LEADS.c.project_id == project,
-                LEADS.c.id.in_(set(lead_ids)),
-            )
+        reason = _reason(channel, consent_of(LEADS.c.id, channel))
+        return select(LEADS.c.id.label("lead_id"), reason.label("reason")).where(
+            LEADS.c.organization_id == org,
+            LEADS.c.project_id == project,
+            LEADS.c.id.in_(set(lead_ids)),
         )
 
     async def reasons_for_leads(
@@ -600,10 +1009,18 @@ class OutreachRepository:
         channel: str,
         template_id: uuid.UUID | None,
         lead_ids: Sequence[uuid.UUID],
+        site_visits: Mapping[uuid.UUID, uuid.UUID] | None = None,
     ) -> dict[uuid.UUID, str | None]:
         """One row per lead, with the automation: queued, or skipped with the reason (checked
-        again by the dispatcher before it goes out). Returns lead -> skip reason (None: queued)."""
+        again by the dispatcher before it goes out), and the site visit it is about, if any.
+        Returns lead -> skip reason (None: queued)."""
         audience = self._leads_with_reason(org, project, channel, lead_ids).subquery()
+        visit: Any = literal(None, Uuid)
+        if site_visits:
+            visit = case(
+                *[(audience.c.lead_id == lead, literal(v, Uuid)) for lead, v in site_visits.items()],
+                else_=null(),
+            )
         chosen = select(
             literal(org, Uuid),
             literal(project, Uuid),
@@ -613,6 +1030,7 @@ class OutreachRepository:
             literal(template_id, Uuid),
             case((audience.c.reason.is_(None), "queued"), else_="skipped"),
             audience.c.reason,
+            visit,
         )
         statement = (
             pg_insert(OutreachMessage)
@@ -626,6 +1044,7 @@ class OutreachRepository:
                     "template_id",
                     "status",
                     "skip_reason",
+                    "site_visit_id",
                 ],
                 chosen,
                 include_defaults=False,  # the id comes from the database, one per row
