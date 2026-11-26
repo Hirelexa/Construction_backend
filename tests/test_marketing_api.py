@@ -707,6 +707,7 @@ async def upload_asset(
     name: str = "brochure.pdf",
     kind: str = "application/pdf",
     who: str = ADMIN,
+    source: str | None = None,
 ) -> Any:
     return await call(
         api,
@@ -715,6 +716,7 @@ async def upload_asset(
         who,
         content=data,
         headers={"Content-Type": kind, "X-File-Name": quote(name, safe="")},
+        params={"source_id": mk.src[source]} if source else None,
     )
 
 
@@ -902,6 +904,123 @@ async def test_marketing_assets_keep_read_and_manage_permissions_separate(
     ).status_code == 200
     assert (await upload_asset(api, mk, who=VIEWER)).status_code == 403
     assert (await call(api, "DELETE", mk.path(f"/assets/{made['id']}"), VIEWER)).status_code == 403
+
+
+async def test_each_channel_keeps_its_own_assets(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    google = await ok(await upload_asset(api, mk, name="google.pdf", source="Google Ads"), 201)
+    hoarding = await ok(await upload_asset(api, mk, PNG, name="hoarding.png", kind="image/png", source="Hoarding"), 201)  # fmt: skip
+    shared = await ok(await upload_asset(api, mk, name="shared.pdf"), 201)
+    assert google["source_id"] == mk.src["Google Ads"] and shared["source_id"] is None
+
+    async def names(**params: Any) -> list[str]:
+        page = await ok(await call(api, "GET", mk.path("/assets"), params=params))
+        assert page["total"] == len(page["items"])
+        return [item["file_name"] for item in page["items"]]
+
+    assert sorted(await names()) == ["google.pdf", "hoarding.png", "shared.pdf"]
+    assert await names(source_id=mk.src["Google Ads"]) == ["google.pdf"]
+    assert await names(source_id=mk.src["Hoarding"]) == ["hoarding.png"]
+    assert await names(source_id=mk.src["AI calling"]) == []
+
+    # Removing a channel's asset leaves the others where they are.
+    await ok(await call(api, "DELETE", mk.path(f"/assets/{hoarding['id']}")), 204)
+    assert await names(source_id=mk.src["Hoarding"]) == []
+    assert await names(source_id=mk.src["Google Ads"]) == ["google.pdf"]
+
+
+async def test_an_asset_cannot_be_filed_under_a_channel_that_does_not_exist(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    mk.src["Ghost"] = str(uuid.uuid4())
+    assert (await upload_asset(api, mk, source="Ghost")).status_code == 404
+    assert (await ok(await call(api, "GET", mk.path("/assets"))))["total"] == 0
+
+
+# --- return on spend --------------------------------------------------------------------------------
+
+
+async def book(
+    session: AsyncSession,
+    app_role: AppRole,
+    mk: Mk,
+    lead_id: str,
+    unit_id: str,
+    *,
+    cancelled: bool = False,
+) -> None:
+    """A booking of ``lead_id`` worth 50,00,000, inserted directly."""
+    async with tamper(session, app_role):
+        await session.execute(
+            text(
+                "insert into bookings (organization_id, project_id, booking_number, unit_id, lead_id, "
+                "status, booked_on, buyer_name, base_price, cancelled_at, cancel_reason) "
+                "select :o, :p, coalesce(max(booking_number), 0) + 1, :u, :l, :s, current_date, "
+                "'Buyer', 5000000, :cat, :why from bookings where organization_id = :o"
+            ),
+            {
+                "o": mk.org,
+                "p": mk.project,
+                "u": unit_id,
+                "l": lead_id,
+                "s": "cancelled" if cancelled else "booked",
+                "cat": datetime.now(UTC) if cancelled else None,
+                "why": "changed their mind" if cancelled else None,
+            },
+        )
+
+
+async def test_the_summary_values_the_bookings_and_works_out_the_return_on_spend(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    site = await inventory.build_site(api)
+    async with tamper(session, app_role):
+        org = await session.scalar(
+            text("select organization_id::text from projects where id = :p"), {"p": site.project}
+        )
+        mk = Mk(str(org), site.project)
+        for i, (name, kind, active) in enumerate(SOURCES):
+            mk.src[name] = str(
+                await session.scalar(
+                    text(
+                        "insert into lead_sources (organization_id, name, kind, is_active, sort_order) "
+                        "values (:o, :n, :k, :a, :i) returning id::text"
+                    ),
+                    {"o": mk.org, "n": name, "k": kind, "a": active, "i": i},
+                )
+            )
+    units = list(site.units.values())
+    first = await lead(session, app_role, mk, "Google Ads", rating="Booked")
+    second = await lead(session, app_role, mk, "Google Ads", rating="Booked")
+    third = await lead(session, app_role, mk, "Google Ads")
+    await lead(session, app_role, mk, "Hoarding")
+    await lead(session, app_role, mk, "AI calling")
+    await book(session, app_role, mk, first, units[0])
+    await book(session, app_role, mk, second, units[1])
+    await book(session, app_role, mk, third, units[2], cancelled=True)  # worth nothing
+    await add_spend(api, mk, "Google Ads", "2500000.00")
+    await add_spend(api, mk, "Hoarding", "1000.00")
+
+    data = await summary(api, mk)
+    google = row(data, "Google Ads")
+    # Two live bookings of 50,00,000 on 25,00,000 spent: the money made back is three times the spend.
+    assert google["booking_value"] == "10000000.00"
+    assert google["roi"] == "3.0000"
+    # Spend and nothing booked loses all of it; no spend gives no ratio, never zero.
+    hoarding = row(data, "Hoarding")
+    assert (hoarding["booking_value"], hoarding["roi"]) == ("0.00", "-1.0000")
+    calling = row(data, "AI calling")
+    assert (calling["booking_value"], calling["roi"]) == ("0.00", None)
+    assert data["total"]["booking_value"] == "10000000.00"
+    assert data["total"]["roi"] == "2.9984"  # (10,000,000 - 2,501,000) / 2,501,000
+
+    # It follows the channel filter and the comparison period too.
+    only = await summary(api, mk, source_id=mk.src["Google Ads"], compare="previous")
+    assert only["total"]["roi"] == "3.0000"
+    assert only["previous"]["booking_value"] == "0.00" and only["previous"]["roi"] is None
 
 
 # --- export ---------------------------------------------------------------------------------------------

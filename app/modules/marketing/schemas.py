@@ -64,6 +64,7 @@ class AttachmentOut(BaseModel):
 
 class MarketingAssetOut(BaseModel):
     id: uuid.UUID
+    source_id: uuid.UUID | None
     file_name: str
     content_type: str
     size_bytes: int
@@ -120,6 +121,10 @@ class Metrics(BaseModel):
     cost_per_site_visit: Decimal | None
     cost_per_booking: Decimal | None
     visit_rate: Decimal | None
+    # What the live (not cancelled) bookings made by these leads are worth, and the return on the
+    # spend: (booking_value - spend) / spend. Null while nothing was spent: no ratio, not zero.
+    booking_value: Decimal
+    roi: Decimal | None
 
 
 class ChannelRow(Metrics):

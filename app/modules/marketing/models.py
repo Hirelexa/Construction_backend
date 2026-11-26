@@ -184,7 +184,26 @@ class MarketingAsset(UUIDPrimaryKeyMixin, Base):
             ondelete="CASCADE",
             name="fk_marketing_assets_project_id_projects",
         ),
-        Index("ix_marketing_assets_project_created", "project_id", "created_at", "id"),
+        ForeignKeyConstraint(
+            ["source_id", "organization_id"],
+            ["lead_sources.id", "lead_sources.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_marketing_assets_source_id_lead_sources",
+        ),
+        Index(
+            "ix_marketing_assets_project_created",
+            "project_id",
+            text("created_at DESC"),
+            text("id DESC"),
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "ix_marketing_assets_source_created",
+            "source_id",
+            text("created_at DESC"),
+            text("id DESC"),
+            postgresql_where=text("deleted_at IS NULL AND source_id IS NOT NULL"),
+        ),
         Index(
             "ix_marketing_assets_purge",
             "deleted_at",
@@ -192,8 +211,13 @@ class MarketingAsset(UUIDPrimaryKeyMixin, Base):
         ),
     )
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
     project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The channel this asset belongs to; null for a project-wide asset uploaded before channels had
+    # their own.
+    source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     file_name: Mapped[str] = mapped_column(String(255))
     content_type: Mapped[str] = mapped_column(String(100))
     size_bytes: Mapped[int] = mapped_column(Integer)

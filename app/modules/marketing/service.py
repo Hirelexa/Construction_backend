@@ -104,6 +104,7 @@ def metrics(
     converted: int,
     booked: int,
     spend: Decimal,
+    booking_value: Decimal = Decimal(0),
 ) -> Metrics:
     """Rounding happens once, here, at the edge: amounts to 2 places and ratios to 4, half up."""
     return Metrics(
@@ -121,6 +122,10 @@ def metrics(
         visit_rate=None
         if leads == 0
         else (Decimal(visits) / leads).quantize(_RATIO, ROUND_HALF_UP),
+        booking_value=_money(booking_value),
+        roi=None
+        if spend == 0
+        else ((booking_value - spend) / spend).quantize(_RATIO, ROUND_HALF_UP),
     )
 
 
@@ -133,6 +138,7 @@ def _from_row(row: Any) -> Metrics:
         converted=row.converted_leads,
         booked=row.booked_leads,
         spend=Decimal(row.spend),
+        booking_value=Decimal(row.booking_value),
     )
 
 
@@ -145,6 +151,7 @@ def _sum(rows: Sequence[Any]) -> Metrics:
         converted=sum(r.converted_leads for r in rows),
         booked=sum(r.booked_leads for r in rows),
         spend=sum((Decimal(r.spend) for r in rows), Decimal(0)),
+        booking_value=sum((Decimal(r.booking_value) for r in rows), Decimal(0)),
     )
 
 
@@ -623,11 +630,18 @@ class MarketingService:
     # --- marketing assets ----------------------------------------------------------------------
 
     async def list_assets(
-        self, auth: AuthContext, project_id: uuid.UUID, *, offset: int, limit: int
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        *,
+        offset: int,
+        limit: int,
+        source_id: uuid.UUID | None = None,
     ) -> MarketingAssetPage:
+        """The project's assets, or only one channel's when ``source_id`` is given."""
         await self._project(auth, project_id)
         assets, total = await self.repo.assets(
-            auth.organization.id, project_id, offset=offset, limit=limit
+            auth.organization.id, project_id, offset=offset, limit=limit, source_id=source_id
         )
         return MarketingAssetPage(
             items=[
@@ -645,11 +659,14 @@ class MarketingService:
         declared_type: str,
         chunks: AsyncIterator[bytes],
         client: ClientInfo,
+        source_id: uuid.UUID | None = None,
     ) -> MarketingAssetOut:
         org = auth.organization.id
         await self._project(auth, project_id)
         if declared_type not in CONTENT_TYPES:
             raise UnsupportedMediaTypeError
+        if source_id is not None and await self.repo.source(org, source_id) is None:
+            raise NotFoundError("Channel not found.")
 
         head = b""
         async for chunk in chunks:
@@ -685,6 +702,7 @@ class MarketingService:
                     id=asset_id,
                     organization_id=org,
                     project_id=project_id,
+                    source_id=source_id,
                     file_name=clean_file_name(file_name),
                     content_type=actual,
                     size_bytes=size,
