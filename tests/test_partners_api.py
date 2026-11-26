@@ -3,6 +3,7 @@ empanelment and commission rules (docs/PARTNERS_REQUIREMENTS.md section 11, firs
 
 Each test runs as the superuser and as a plain role, where row level security really applies.
 """
+# ruff: noqa: PT018  (tests: compact asserts)
 
 import csv
 import io
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.tenancy import clear_bindings
 from app.modules.auth.service import IdentityService
+from tests import test_inventory_api as inventory
 from tests.conftest import AppRole
 from tests.support import GOOD_PASSWORD, SYSTEM
 from tests.test_flows_api import superuser
@@ -603,3 +605,188 @@ async def test_permissions_are_checked_on_the_server(api: AsyncClient) -> None:
                        json={"projects": []})).status_code == 403  # fmt: skip
     assert (await call(api, "POST", f"/projects/{pid}/commission-rules", VIEWER,
                        json=RULE)).status_code == 403  # fmt: skip
+
+
+# --- more details on a partner ------------------------------------------------------------------
+
+AADHAAR = "234567890123"
+
+
+async def test_a_partner_keeps_alternate_contacts_commission_and_personal_details(
+    api: AsyncClient,
+) -> None:
+    p = await create(
+        api,
+        alternate_emails=["a@example.com", "b@example.com"],
+        alternate_phones=["+919800000099"],
+        commission_percent="2.50",
+        existing_cp_code="CP-77",
+        date_of_birth="1985-04-02",
+        aadhaar=AADHAAR,
+    )
+    assert p["alternate_emails"] == ["a@example.com", "b@example.com"]
+    assert p["alternate_phones"] == ["+919800000099"]
+    assert p["commission_percent"] == "2.50"
+    assert p["existing_cp_code"] == "CP-77"
+    assert p["date_of_birth"] == "1985-04-02"
+    # The Aadhaar number is write-only: reads carry the last four digits and never the number.
+    assert p["aadhaar_last4"] == "0123"
+    shown = await call(api, "GET", f"/partners/{p['id']}")
+    assert AADHAAR not in shown.text and "aadhaar" not in shown.json()
+
+    edited = await ok(
+        await call(
+            api,
+            "PATCH",
+            f"/partners/{p['id']}",
+            json={
+                "version": p["version"],
+                "alternate_emails": [],
+                "commission_percent": None,
+                "date_of_birth": None,
+                "aadhaar": None,
+                "existing_cp_code": "CP-78",
+            },
+        )
+    )
+    assert edited["alternate_emails"] == [] and edited["alternate_phones"] == ["+919800000099"]
+    assert edited["commission_percent"] is None and edited["date_of_birth"] is None
+    assert edited["aadhaar_last4"] is None and edited["existing_cp_code"] == "CP-78"
+    # Changing the Aadhaar number is audited without writing it down.
+    log = await audit(api)
+    assert any(entry["action"] == "Changed Aadhaar" for entry in log)
+    assert AADHAAR not in str(log)
+
+
+async def test_an_aadhaar_number_belongs_to_one_partner_and_the_new_fields_are_checked(
+    api: AsyncClient,
+) -> None:
+    await create(api, n=1, aadhaar=AADHAAR)
+    again = await call(api, "POST", "/partners", json=body(n=2, aadhaar=AADHAAR))
+    assert again.status_code == 409, again.text
+    assert "Aadhaar" in again.text
+    bad: list[dict[str, Any]] = [
+        {"aadhaar": "12345"},
+        {"aadhaar": "123456789012"},  # does not start with 2 to 9
+        {"alternate_emails": ["a@example.com"] * 2},
+        {"alternate_emails": [f"p{i}@example.com" for i in range(4)]},
+        {"alternate_phones": ["+919800000011", "+919800000011"]},
+        {"date_of_birth": "2999-01-01"},
+        {"commission_percent": "101"},
+    ]
+    for extra in bad:
+        response = await call(api, "POST", "/partners", json=body(n=3, **extra))
+        assert response.status_code == 422, extra
+
+
+# --- the Partners Dashboard ---------------------------------------------------------------------
+
+
+async def _lead_for(
+    session: AsyncSession, org: str, project: str, partner: str, **cols: Any
+) -> str:
+    """A lead brought by ``partner``, inserted as the superuser."""
+    return str(
+        await session.scalar(
+            text(
+                "insert into leads (organization_id, project_id, lead_number, phone_e164, partner_id, "
+                "site_visit_count, rating) "
+                "select :o, :p, n, '+919' || lpad(n::text, 9, '0'), :partner, :v, :r "
+                "from (select coalesce(max(lead_number), 0) + 1 as n from leads "
+                "where organization_id = :o) next returning id::text"
+            ),
+            {
+                "o": org,
+                "p": project,
+                "partner": partner,
+                "v": cols.get("visits", 0),
+                "r": cols.get("rating"),
+            },
+        )
+    )
+
+
+async def _book(
+    session: AsyncSession, org: str, project: str, lead: str, unit: str, *, cancelled: bool = False
+) -> None:
+    """A booking of ``lead`` worth 50,00,000, inserted as the superuser."""
+    await session.execute(
+        text(
+            "insert into bookings (organization_id, project_id, booking_number, unit_id, lead_id, "
+            "status, booked_on, buyer_name, base_price, cancelled_at, cancel_reason) "
+            "select :o, :p, coalesce(max(booking_number), 0) + 1, :u, :l, :s, current_date, "
+            "'Buyer', 5000000, :cat, :why from bookings where organization_id = :o"
+        ),
+        {
+            "o": org,
+            "p": project,
+            "u": unit,
+            "l": lead,
+            "s": "cancelled" if cancelled else "booked",
+            "cat": None
+            if not cancelled
+            else __import__("datetime").datetime.now(__import__("datetime").UTC),
+            "why": "changed their mind" if cancelled else None,
+        },
+    )
+
+
+async def test_the_dashboard_counts_each_partners_leads_bookings_and_commission(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    inventory._TOKENS.clear()  # the inventory helpers keep their own sign-in tokens
+    site = await inventory.build_site(api)
+    a = await create(api, n=1, commission_percent="2.00")
+    b = await create(api, name="Sita Rao", n=2)
+    other_org = await create(api, who=BETA, name="Ravi Elsewhere", n=3)
+    units = list(site.units.values())
+    async with inventory.tamper(session, app_role):
+        org = str(
+            await session.scalar(
+                text("select organization_id::text from projects where id = :p"),
+                {"p": site.project},
+            )
+        )
+        booked = await _lead_for(session, org, site.project, a["id"], visits=1, rating="Booked")
+        again = await _lead_for(session, org, site.project, a["id"], visits=2, rating="Booked")
+        await _lead_for(session, org, site.project, a["id"])
+        await _lead_for(session, org, site.project, b["id"])
+        await _book(session, org, site.project, booked, units[0])
+        await _book(session, org, site.project, again, units[1], cancelled=True)  # not counted
+
+    page = await ok(await call(api, "GET", "/partners/analytics"))
+    rows = {r["name"]: r for r in page["items"]}
+    assert page["total"] == 2 and set(rows) == {"Ravi Kumar", "Sita Rao"}  # not the other org's
+    assert other_org["id"] not in {r["id"] for r in page["items"]}
+    ravi, sita = rows["Ravi Kumar"], rows["Sita Rao"]
+    assert (ravi["leads"], ravi["site_visit_leads"], ravi["booked_leads"]) == (3, 2, 2)
+    assert ravi["bookings"] == 1 and ravi["booking_value"] == "5000000.00"
+    # 2% of the one live booking, from the partner's own default percentage.
+    assert ravi["commission_estimate"] == "100000.00"
+    assert (sita["leads"], sita["bookings"], sita["booking_value"]) == (1, 0, "0.00")
+    assert sita["commission_estimate"] is None  # no rate applies and nothing is booked
+    # The busiest partner comes first.
+    assert [r["name"] for r in page["items"]] == ["Ravi Kumar", "Sita Rao"]
+
+    found = await ok(await call(api, "GET", "/partners/analytics", params={"q": "sita"}))
+    assert [r["name"] for r in found["items"]] == ["Sita Rao"] and found["total"] == 1
+    code = await ok(await call(api, "GET", "/partners/analytics", params={"q": a["partner_code"]}))
+    assert [r["name"] for r in code["items"]] == ["Ravi Kumar"]
+    # Another project has none of their leads.
+    elsewhere = await ok(
+        await call(api, "GET", "/partners/analytics", params={"project_id": str(uuid.uuid4())})
+    )
+    assert {r["leads"] for r in elsewhere["items"]} == {0}
+    # A search for a wildcard matches nothing rather than everything.
+    wild = await ok(await call(api, "GET", "/partners/analytics", params={"q": "%"}))
+    assert wild["items"] == []
+
+    download = await call(api, "GET", "/partners/analytics/export")
+    assert download.status_code == 200 and download.headers["content-type"].startswith("text/csv")
+    table = list(csv.reader(io.StringIO(download.text)))
+    assert table[0][:3] == ["Name", "Partner code", "Status"]
+    assert [r[0] for r in table[1:]] == ["Ravi Kumar", "Sita Rao"]
+    assert table[1][5:] == ["1", "5000000.00", "100000.00"]
+    assert any(e["action"] == "Downloaded partner analytics" for e in await audit(api))
+
+    assert (await call(api, "GET", "/partners/analytics", None)).status_code == 401

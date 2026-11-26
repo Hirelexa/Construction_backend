@@ -35,6 +35,7 @@ from app.modules.auth.dependencies import (
     require_permission,
 )
 from app.modules.owners.booking_service import BookingOwnersService
+from app.modules.owners.communications import router as communications_router
 from app.modules.owners.contract_service import ContractService
 from app.modules.owners.contracts import PLACEHOLDERS
 from app.modules.owners.crypto import PanVault
@@ -58,6 +59,7 @@ from app.modules.owners.schemas import (
     DocType,
     DocumentLink,
     DocumentOut,
+    DuesPage,
     KeysetPage,
     OwnerBookingStats,
     PartiesReplace,
@@ -170,6 +172,7 @@ def customer_filters(
 def booking_filters(
     status: Annotated[list[Literal["booked", "registered", "cancelled"]] | None, Query()] = None,
     tower_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    floor: Annotated[list[int] | None, Query()] = None,
     unit_type_id: Annotated[list[uuid.UUID] | None, Query()] = None,
     kyc_status: Annotated[
         list[Literal["pending", "submitted", "verified", "rejected"]] | None, Query()
@@ -177,6 +180,8 @@ def booking_filters(
     loan_status: Annotated[
         list[Literal["not_applied", "applied", "sanctioned", "disbursed"]] | None, Query()
     ] = None,
+    crm_executive_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    document: Annotated[list[Literal["agreement_signed", "sale_deed"]] | None, Query()] = None,
     customer_id: Annotated[uuid.UUID | None, Query()] = None,
     q: Annotated[str | None, Query(max_length=60)] = None,
     sort: Annotated[str, Query(max_length=30)] = "-booked_on",
@@ -184,9 +189,12 @@ def booking_filters(
     return BookingFilters(
         status=tuple(status or ()),
         tower_id=tuple(tower_id or ()),
+        floor=tuple(floor or ()),
         unit_type_id=tuple(unit_type_id or ()),
         kyc_status=tuple(kyc_status or ()),
         loan_status=tuple(loan_status or ()),
+        crm_executive_id=tuple(crm_executive_id or ()),
+        document=tuple(document or ()),
         customer_id=customer_id,
         q=(q or "").strip() or None,
         sort=sort,
@@ -342,6 +350,30 @@ async def owner_booking_stats(
     project_id: uuid.UUID, service: BookingsDep, auth: CurrentAuth, filters: BookingFiltersDep
 ) -> OwnerBookingStats:
     return await service.stats(auth, project_id, filters)
+
+
+@router.get(f"{projects}/owner-dues", response_model=DuesPage, dependencies=[Reader])
+async def owner_dues(
+    project_id: uuid.UUID,
+    service: BookingsDep,
+    auth: CurrentAuth,
+    kind: Annotated[Literal["overdue", "due"], Query()] = "overdue",
+    q: Annotated[str | None, Query(max_length=60)] = None,
+    tower_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    page: Annotated[int, Query(ge=1, le=10_000)] = 1,
+    rows: Annotated[Literal[20, 50, 100], Query()] = 20,
+) -> DuesPage:
+    """Overdue units (unpaid demand invoices past their due date) or due units (still to come),
+    one row per unit with what is outstanding and the oldest due date."""
+    return await service.dues(
+        auth,
+        project_id,
+        overdue=kind == "overdue",
+        q=(q or "").strip() or None,
+        tower_ids=tuple(tower_id or ()),
+        page=page,
+        rows=rows,
+    )
 
 
 @router.get(f"{projects}/owner-bookings/export", dependencies=[Reader])
@@ -635,3 +667,7 @@ async def attach_signed_copy(
 ) -> DocumentOut:
     """The scan of the signed paper, attached to the latest generation. It is set once."""
     return await service.attach_signed_copy(auth, client, contract_id, file)
+
+
+# Communication with owners: its own module, served under the same tag.
+router.include_router(communications_router)

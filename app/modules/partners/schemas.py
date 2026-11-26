@@ -37,6 +37,10 @@ Email = Annotated[str, _str(254, r"^[^\s@]+@[^\s@]+\.[^\s@]+$")]
 Label = Annotated[str, _str(40, r"^[^,]+$")]
 Pincode = Annotated[str, _str(10, r"^[1-9][0-9]{5}$")]
 Pan = Annotated[str, _str(10, r"^[A-Za-z]{5}[0-9]{4}[A-Za-z]$", upper=True)]
+Aadhaar = Annotated[str, _str(12, r"^[2-9][0-9]{11}$")]
+CpCode = Annotated[str, _str(40)]
+AlternateEmails = Annotated[list[Email], Field(max_length=3)]
+AlternatePhones = Annotated[list[Phone], Field(max_length=3)]
 Gst = Annotated[
     str, _str(15, r"^[0-9]{2}[A-Za-z]{5}[0-9]{4}[A-Za-z][1-9A-Za-z][Zz][0-9A-Za-z]$", upper=True)
 ]
@@ -71,13 +75,24 @@ class BankDetails(Strict):
     bank_name: Text100 | None = None
 
 
+def _not_in_the_future(value: date | None) -> date | None:
+    if value is not None and value > date.today():  # noqa: DTZ011  (a calendar date, no timezone)
+        raise ValueError("The date of birth cannot be in the future")
+    return value
+
+
 class PartnerCreate(Strict):
     name: Name
     company_name: Name | None = None
     phone_e164: Phone | None = None
     email: Email | None = None
+    alternate_emails: AlternateEmails = []
+    alternate_phones: AlternatePhones = []
     labels: Labels = []
     source_manager_id: uuid.UUID | None = None
+    commission_percent: Percent | None = None
+    existing_cp_code: CpCode | None = None
+    date_of_birth: date | None = None
     address_line: Text300 | None = None
     locality: Text100 | None = None
     city: Text100 | None = None
@@ -86,6 +101,7 @@ class PartnerCreate(Strict):
     rera_number: Rera | None = None
     gst_number: Gst | None = None
     pan: Pan | None = None
+    aadhaar: Aadhaar | None = None
     tds_percent: Percent = Decimal(0)
     bank: BankDetails | None = None
 
@@ -94,6 +110,9 @@ class PartnerCreate(Strict):
         if self.phone_e164 is None and self.email is None:
             raise ValueError("Provide a mobile number or an email")
         _unique(self.labels, "labels")
+        _unique(self.alternate_emails, "alternate emails")
+        _unique(self.alternate_phones, "alternate mobile numbers")
+        _not_in_the_future(self.date_of_birth)
         return self
 
 
@@ -114,7 +133,11 @@ class PartnerUpdate(Strict):
             "rera_number",
             "gst_number",
             "pan",
+            "aadhaar",
             "bank",
+            "commission_percent",
+            "existing_cp_code",
+            "date_of_birth",
         }
     )
     version: Annotated[int, Field(ge=1)]
@@ -122,8 +145,13 @@ class PartnerUpdate(Strict):
     company_name: Name | None = None
     phone_e164: Phone | None = None
     email: Email | None = None
+    alternate_emails: AlternateEmails | None = None
+    alternate_phones: AlternatePhones | None = None
     labels: Labels | None = None
     source_manager_id: uuid.UUID | None = None
+    commission_percent: Percent | None = None
+    existing_cp_code: CpCode | None = None
+    date_of_birth: date | None = None
     address_line: Text300 | None = None
     locality: Text100 | None = None
     city: Text100 | None = None
@@ -132,6 +160,7 @@ class PartnerUpdate(Strict):
     rera_number: Rera | None = None
     gst_number: Gst | None = None
     pan: Pan | None = None
+    aadhaar: Aadhaar | None = None
     tds_percent: Percent | None = None
     bank: BankDetails | None = None
 
@@ -145,6 +174,11 @@ class PartnerUpdate(Strict):
                 raise ValueError(f"{name} cannot be null")
         if self.labels is not None:
             _unique(self.labels, "labels")
+        if self.alternate_emails is not None:
+            _unique(self.alternate_emails, "alternate emails")
+        if self.alternate_phones is not None:
+            _unique(self.alternate_phones, "alternate mobile numbers")
+        _not_in_the_future(self.date_of_birth)
         return self
 
 
@@ -158,6 +192,30 @@ class PartnerRow(BaseModel):
     company_name: str | None
     email: str | None
     phone_e164: str | None
+
+
+class PartnerAnalyticsRow(BaseModel):
+    """One partner on the Partners Dashboard."""
+
+    id: uuid.UUID
+    partner_code: str
+    name: str
+    status: PartnerStatus
+    company_name: str | None
+    leads: int
+    site_visit_leads: int
+    booked_leads: int
+    bookings: int
+    booking_value: Decimal
+    # An estimate from the commission rules; null when no rate applies to any booking.
+    commission_estimate: Decimal | None
+
+
+class PartnerAnalyticsPage(BaseModel):
+    items: list[PartnerAnalyticsRow]
+    total: int
+    page: int
+    rows: int
 
 
 class PartnerPage(BaseModel):
@@ -199,8 +257,13 @@ class PartnerDetail(BaseModel):
     company_name: str | None
     phone_e164: str | None
     email: str | None
+    alternate_emails: list[str]
+    alternate_phones: list[str]
     labels: list[str]
     source_manager: PersonRef | None
+    commission_percent: Decimal | None
+    existing_cp_code: str | None
+    date_of_birth: date | None
     address_line: str | None
     locality: str | None
     city: str | None
@@ -209,6 +272,7 @@ class PartnerDetail(BaseModel):
     rera_number: str | None
     gst_number: str | None
     pan_last4: str | None
+    aadhaar_last4: str | None
     tds_percent: Decimal
     bank: BankOut | None
     status: PartnerStatus

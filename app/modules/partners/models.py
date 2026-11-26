@@ -80,10 +80,21 @@ class Partner(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint("bank_ifsc ~ '^[A-Z]{4}0[A-Z0-9]{6}$'", name="bank_ifsc"),
         CheckConstraint("tds_percent >= 0 AND tds_percent <= 100", name="tds_percent"),
+        CheckConstraint(
+            "commission_percent IS NULL OR (commission_percent >= 0 AND commission_percent <= 100)",
+            name="commission_percent",
+        ),
+        CheckConstraint("cardinality(alternate_emails) <= 3", name="alternate_emails"),
+        CheckConstraint("cardinality(alternate_phones) <= 3", name="alternate_phones"),
         CheckConstraint(f"status IN ({_sql_list(PARTNER_STATUSES)})", name="status"),
         CheckConstraint(
             "num_nonnulls(pan_encrypted, pan_key_id, pan_hash, pan_last4) IN (0, 4)",
             name="pan_all_or_none",
+        ),
+        CheckConstraint(
+            "num_nonnulls(aadhaar_encrypted, aadhaar_key_id, aadhaar_hash, aadhaar_last4) "
+            "IN (0, 4)",
+            name="aadhaar_all_or_none",
         ),
         CheckConstraint(
             "num_nonnulls(bank_account_encrypted, bank_key_id, bank_account_last4, bank_ifsc, "
@@ -110,6 +121,13 @@ class Partner(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "pan_hash",
             unique=True,
             postgresql_where=text("pan_hash IS NOT NULL"),
+        ),
+        Index(
+            "uq_partners_aadhaar",
+            "organization_id",
+            "aadhaar_hash",
+            unique=True,
+            postgresql_where=text("aadhaar_hash IS NOT NULL"),
         ),
         Index(
             "uq_partners_rera",
@@ -146,10 +164,20 @@ class Partner(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     company_name: Mapped[str | None] = mapped_column(String(200))
     phone_e164: Mapped[str | None] = mapped_column(String(20))
     email: Mapped[str | None] = mapped_column(CITEXT)
+    alternate_emails: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), default=list
+    )
+    alternate_phones: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), default=list
+    )
     labels: Mapped[list[str]] = mapped_column(
         ARRAY(Text), server_default=text("'{}'"), default=list
     )
     source_manager_id: Mapped[uuid.UUID | None] = _user()
+    # The percentage this partner earns when no commission rule of the project says otherwise.
+    commission_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    existing_cp_code: Mapped[str | None] = mapped_column(String(40))
+    date_of_birth: Mapped[date | None] = mapped_column(Date)
     address_line: Mapped[str | None] = mapped_column(String(300))
     locality: Mapped[str | None] = mapped_column(String(100))
     city: Mapped[str | None] = mapped_column(String(100))
@@ -161,6 +189,10 @@ class Partner(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     pan_key_id: Mapped[int | None] = mapped_column(SmallInteger)
     pan_hash: Mapped[str | None] = mapped_column(CHAR(64))
     pan_last4: Mapped[str | None] = mapped_column(CHAR(4))
+    aadhaar_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    aadhaar_key_id: Mapped[int | None] = mapped_column(SmallInteger)
+    aadhaar_hash: Mapped[str | None] = mapped_column(CHAR(64))
+    aadhaar_last4: Mapped[str | None] = mapped_column(CHAR(4))
     tds_percent: Mapped[Decimal] = mapped_column(
         Numeric(5, 2), server_default="0", default=Decimal(0)
     )

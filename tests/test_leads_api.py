@@ -1246,3 +1246,57 @@ async def test_anonymising_a_lead_erases_its_intake_payload(
             (await session.execute(text("select payload from lead_intake_events"))).scalars().all()
         )
     assert payloads == [None]
+
+
+# --- the partner who brought a lead -------------------------------------------------------------
+
+
+async def _partner(api: AsyncClient, name: str, n: int, who: str = ADMIN) -> str:
+    made = await ok(
+        await call(
+            api, "POST", "/partners", who, json={"name": name, "phone_e164": f"+9198000000{n:02d}"}
+        ),
+        201,
+    )
+    return str(made["id"])
+
+
+async def test_a_lead_can_name_the_partner_who_brought_it(api: AsyncClient, site: Setup) -> None:
+    ravi = await _partner(api, "Ravi Kumar", 1)
+    sita = await _partner(api, "Sita Rao", 2)
+    _, made = await add(api, site, partner_id=ravi)
+    path = site.path(f"/leads/{made['lead_id']}")
+    detail = await ok(await call(api, "GET", path))
+    assert detail["partner_id"] == ravi
+    assert detail["partner_name"] == "Ravi Kumar"
+
+    changed = await ok(
+        await call(
+            api, "PATCH", path, ADMIN, json={"version": detail["version"], "partner_id": sita}
+        )
+    )
+    assert changed["partner_id"] == sita
+    assert changed["partner_name"] == "Sita Rao"
+    cleared = await ok(
+        await call(
+            api, "PATCH", path, ADMIN, json={"version": changed["version"], "partner_id": None}
+        )
+    )
+    assert cleared["partner_id"] is None
+    assert cleared["partner_name"] is None
+
+
+async def test_a_lead_cannot_name_a_partner_that_is_not_in_the_organization(
+    api: AsyncClient, site: Setup
+) -> None:
+    elsewhere = await _partner(api, "Ravi Elsewhere", 3, who=BETA)
+    for partner in (str(uuid.uuid4()), elsewhere):
+        response = await call(
+            api,
+            "POST",
+            site.path("/leads"),
+            ADMIN,
+            json={"source_id": site.source, "phone": PHONE, "partner_id": partner},
+        )
+        assert response.status_code == 422, response.text
+    assert await listing(api, site) == []

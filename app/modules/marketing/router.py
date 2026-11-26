@@ -207,8 +207,12 @@ async def list_assets(
     auth: CurrentAuth,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    source_id: uuid.UUID | None = None,
 ) -> MarketingAssetPage:
-    return await service.list_assets(auth, project_id, offset=offset, limit=limit)
+    """The project's assets; pass ``source_id`` for one channel's own."""
+    return await service.list_assets(
+        auth, project_id, offset=offset, limit=limit, source_id=source_id
+    )
 
 
 @router.get("/assets/{asset_id}/file", dependencies=[Viewer])
@@ -253,10 +257,11 @@ async def upload_asset(
     auth: CurrentAuth,
     client: ClientDep,
     x_file_name: Annotated[str | None, Header()] = None,
+    source_id: uuid.UUID | None = None,
 ) -> MarketingAssetOut:
     """Send PDF, PNG or JPEG bytes with the name in X-File-Name.
 
-    Uploads are streamed, up to 5 MB.
+    Uploads are streamed, up to 5 MB. Pass ``source_id`` to file it under a channel.
     """
     declared = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if declared not in CONTENT_TYPES:
@@ -273,6 +278,7 @@ async def upload_asset(
         declared_type=declared,
         chunks=request.stream(),
         client=client,
+        source_id=source_id,
     )
 
 

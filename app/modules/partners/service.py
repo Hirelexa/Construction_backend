@@ -13,6 +13,7 @@ import io
 import uuid
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -34,6 +35,8 @@ from app.modules.partners.schemas import (
     EmpanelmentSet,
     Facets,
     PartnerAction,
+    PartnerAnalyticsPage,
+    PartnerAnalyticsRow,
     PartnerCreate,
     PartnerDetail,
     PartnerFilterBody,
@@ -89,6 +92,7 @@ _PERMISSION = {
 }
 _KNOWN_CONFLICTS = {
     "uq_partners_pan": "Another partner already has this PAN.",
+    "uq_partners_aadhaar": "Another partner already has this Aadhaar number.",
     "uq_partners_rera": "Another partner already has this RERA number.",
     "uq_partners_organization_id_partner_code": "That partner code was just taken. Try again.",
     "ck_partners_active_complete": "An active or suspended partner needs a PAN and bank details.",
@@ -127,8 +131,30 @@ def to_filters(body: PartnerFilterBody | None) -> PartnerFilters:
     )
 
 
+def _analytics_row(r: Any) -> PartnerAnalyticsRow:
+    return PartnerAnalyticsRow(
+        id=r.id,
+        partner_code=r.partner_code,
+        name=r.name,
+        status=r.status,
+        company_name=r.company_name,
+        leads=r.leads,
+        site_visit_leads=r.site_visit_leads,
+        booked_leads=r.booked_leads,
+        bookings=r.bookings,
+        booking_value=Decimal(r.booking_value).quantize(Decimal("0.01")),
+        commission_estimate=None
+        if r.commission is None
+        else Decimal(r.commission).quantize(Decimal("0.01")),
+    )
+
+
 def _pan_context(partner_id: uuid.UUID) -> str:
     return f"partners.pan:{partner_id}"
+
+
+def _aadhaar_context(partner_id: uuid.UUID) -> str:
+    return f"partners.aadhaar:{partner_id}"
 
 
 def _bank_context(partner_id: uuid.UUID) -> str:
@@ -185,7 +211,7 @@ class PartnersService:
     def _sensitive_values(
         self, partner_id: uuid.UUID, values: dict[str, Any], data: PartnerCreate | PartnerUpdate
     ) -> None:
-        """Replace ``pan`` and ``bank`` in ``values`` with their stored (encrypted) columns."""
+        """Replace ``pan``, ``aadhaar`` and ``bank`` in ``values`` with their encrypted columns."""
         fields = data.model_fields_set
         if "pan" in fields:
             values.pop("pan", None)
@@ -199,6 +225,24 @@ class PartnersService:
                     pan_key_id=sealed.key_id,
                     pan_hash=self.cipher.fingerprint(pan, "pan"),
                     pan_last4=pan[-4:],
+                )
+        if "aadhaar" in fields:
+            values.pop("aadhaar", None)
+            aadhaar = data.aadhaar
+            if aadhaar is None:
+                values.update(
+                    aadhaar_encrypted=None,
+                    aadhaar_key_id=None,
+                    aadhaar_hash=None,
+                    aadhaar_last4=None,
+                )
+            else:
+                sealed = self.cipher.encrypt(aadhaar, _aadhaar_context(partner_id))
+                values.update(
+                    aadhaar_encrypted=sealed.data,
+                    aadhaar_key_id=sealed.key_id,
+                    aadhaar_hash=self.cipher.fingerprint(aadhaar, "aadhaar"),
+                    aadhaar_last4=aadhaar[-4:],
                 )
         if "bank" in fields:
             values.pop("bank", None)
@@ -237,6 +281,34 @@ class PartnersService:
             page=page,
             rows=rows,
         )
+
+    async def analytics(
+        self,
+        ctx: AuthContext,
+        *,
+        q: str | None,
+        project_id: uuid.UUID | None,
+        page: int,
+        rows: int,
+    ) -> PartnerAnalyticsPage:
+        found, total = await self.repo.analytics(
+            ctx.organization.id, q=q, project_id=project_id, limit=rows, offset=(page - 1) * rows
+        )
+        return PartnerAnalyticsPage(
+            items=[_analytics_row(r) for r in found], total=total, page=page, rows=rows
+        )
+
+    async def export_analytics(
+        self, ctx: AuthContext, *, q: str | None, project_id: uuid.UUID | None, client: ClientInfo
+    ) -> list[PartnerAnalyticsRow]:
+        found, total = await self.repo.analytics(
+            ctx.organization.id, q=q, project_id=project_id, limit=EXPORT_MAX_ROWS + 1, offset=0
+        )
+        if total > EXPORT_MAX_ROWS:
+            raise UnprocessableError(f"That is more than {EXPORT_MAX_ROWS} partners. Search first.")
+        await self._audit(ctx, client, "Downloaded partner analytics", f"{len(found)} rows")
+        await self.session.commit()
+        return [_analytics_row(r) for r in found]
 
     async def facets(self, ctx: AuthContext) -> Facets:
         org = ctx.organization.id
@@ -295,8 +367,13 @@ class PartnersService:
             company_name=p.company_name,
             phone_e164=p.phone_e164,
             email=p.email,
+            alternate_emails=list(p.alternate_emails),
+            alternate_phones=list(p.alternate_phones),
             labels=list(p.labels),
             source_manager=manager,
+            commission_percent=p.commission_percent,
+            existing_cp_code=p.existing_cp_code,
+            date_of_birth=p.date_of_birth,
             address_line=p.address_line,
             locality=p.locality,
             city=p.city,
@@ -305,6 +382,7 @@ class PartnersService:
             rera_number=p.rera_number,
             gst_number=p.gst_number,
             pan_last4=p.pan_last4,
+            aadhaar_last4=p.aadhaar_last4,
             tds_percent=p.tds_percent,
             bank=bank,
             status=p.status,
@@ -326,7 +404,7 @@ class PartnersService:
         await self._check_manager(ctx, data.source_manager_id)
         org = ctx.organization.id
         partner_id = uuid.uuid4()
-        values = data.model_dump(exclude={"pan", "bank"})
+        values = data.model_dump(exclude={"pan", "aadhaar", "bank"})
         self._sensitive_values(partner_id, values, data)
         try:
             number = await self.repo.next_partner_number(org)
@@ -359,7 +437,7 @@ class PartnersService:
         if "source_manager_id" in fields:
             await self._check_manager(ctx, data.source_manager_id)
         code = partner.partner_code
-        values = data.model_dump(include=fields - {"pan", "bank"})
+        values = data.model_dump(include=fields - {"pan", "aadhaar", "bank"})
         self._sensitive_values(partner_id, values, data)
         try:
             updated = await self.repo.update_partner(
@@ -377,8 +455,10 @@ class PartnersService:
             await self._audit(ctx, client, "Changed bank details", code, partner_id)
         if "pan" in fields:
             await self._audit(ctx, client, "Changed PAN", code, partner_id)
-        if fields - {"bank", "pan"}:
-            changed = ", ".join(sorted(fields - {"bank", "pan"}))
+        if "aadhaar" in fields:
+            await self._audit(ctx, client, "Changed Aadhaar", code, partner_id)
+        if fields - {"bank", "pan", "aadhaar"}:
+            changed = ", ".join(sorted(fields - {"bank", "pan", "aadhaar"}))
             await self._audit(ctx, client, "Edited partner", f"{code}: {changed}", partner_id)
         await self.session.commit()
         self.session.expire(partner)
@@ -746,6 +826,39 @@ def _safe_cell(value: str | None) -> str:
     """Spreadsheet formula injection guard: a cell never starts with a formula character."""
     text = value or ""
     return f"'{text}" if text.startswith(_FORMULA_START) else text
+
+
+ANALYTICS_COLUMNS = (
+    "Name",
+    "Partner code",
+    "Status",
+    "Leads",
+    "Site visits",
+    "Bookings",
+    "Booking value",
+    "Estimated commission",
+)
+
+
+def analytics_csv_chunks(rows: Sequence[PartnerAnalyticsRow]) -> Iterator[str]:
+    """The partner analytics as CSV. Spreadsheets get text for names, numbers as they are."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(ANALYTICS_COLUMNS)
+    for r in rows:
+        writer.writerow(
+            [
+                _safe_cell(r.name),
+                _safe_cell(r.partner_code),
+                r.status,
+                r.leads,
+                r.site_visit_leads,
+                r.bookings,
+                r.booking_value,
+                "" if r.commission_estimate is None else r.commission_estimate,
+            ]
+        )
+    yield buffer.getvalue()
 
 
 def csv_chunks(rows: Sequence[PartnerRow], batch: int = 500) -> Iterator[str]:

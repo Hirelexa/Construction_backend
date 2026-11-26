@@ -231,6 +231,7 @@ class LeadCreate(LeadExtras):
     secondary_phones: Annotated[list[Phone], Field(max_length=4)] = []
     source_id: uuid.UUID
     sub_source_id: uuid.UUID | None = None
+    partner_id: uuid.UUID | None = None  # the channel partner who brought the lead
     owner_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
@@ -251,6 +252,7 @@ class LeadUpdate(Strict):
     secondary_phones: Annotated[list[Phone], Field(max_length=4)] | None = None
     source_id: uuid.UUID | None = None
     sub_source_id: uuid.UUID | None = None
+    partner_id: uuid.UUID | None = None  # null takes the partner off the lead
     campaign: Campaign = None
     description: Annotated[str, Field(max_length=4000)] | None = None
     referral_name: Annotated[str | None, _text(150)] = None
@@ -347,6 +349,8 @@ class AlsoEnquired(BaseModel):
 
 
 class LeadDetail(LeadRow):
+    partner_id: uuid.UUID | None = None
+    partner_name: str | None = None
     country_code: str | None
     secondary_phones: list[str]
     description: str

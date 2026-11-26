@@ -195,7 +195,12 @@ class MarketingRepository:
                 count(*) FILTER (WHERE qualification_status = 'Qualified') AS qualified_leads,
                 count(*) FILTER (WHERE site_visit_count > 0) AS site_visit_leads,
                 count(*) FILTER (WHERE status = 'Converted to Opportunity') AS converted_leads,
-                count(*) FILTER (WHERE rating = 'Booked') AS booked_leads
+                count(*) FILTER (WHERE rating = 'Booked') AS booked_leads,
+                coalesce(sum((
+                  SELECT sum(b.agreement_value) FROM bookings b
+                  WHERE b.lead_id = leads.id AND b.organization_id = :org
+                    AND b.status <> 'cancelled'
+                )), 0) AS booking_value
               FROM leads
               WHERE organization_id = :org AND project_id = :project AND merged_into_id IS NULL
                 AND created_at >= (CAST(:d_from AS date)::timestamp AT TIME ZONE :tz)
@@ -216,6 +221,7 @@ class MarketingRepository:
               coalesce(l.site_visit_leads, 0) AS site_visit_leads,
               coalesce(l.converted_leads, 0) AS converted_leads,
               coalesce(l.booked_leads, 0) AS booked_leads,
+              coalesce(l.booking_value, 0) AS booking_value,
               coalesce(p.spend, 0) AS spend
             FROM lead_agg l FULL OUTER JOIN spend_agg p ON l.k = p.k
             ORDER BY 1
@@ -380,13 +386,21 @@ class MarketingRepository:
     # --- marketing assets ----------------------------------------------------------------------
 
     async def assets(
-        self, organization_id: uuid.UUID, project_id: uuid.UUID, *, offset: int, limit: int
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        offset: int,
+        limit: int,
+        source_id: uuid.UUID | None = None,
     ) -> tuple[list[MarketingAsset], int]:
-        conditions = (
+        conditions = [
             MarketingAsset.organization_id == organization_id,
             MarketingAsset.project_id == project_id,
             MarketingAsset.deleted_at.is_(None),
-        )
+        ]
+        if source_id is not None:
+            conditions.append(MarketingAsset.source_id == source_id)
         total = await self.session.scalar(
             select(func.count()).select_from(MarketingAsset).where(*conditions)
         )
