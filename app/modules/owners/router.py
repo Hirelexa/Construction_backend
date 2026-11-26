@@ -547,6 +547,169 @@ async def delete_document(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+# --- the files a project keeps for its sales team -------------------------------------------
+# Brochures, cost sheets, plans and agreements. They belong to the project, so they are under it and
+# follow the Sales permissions rather than the Owners ones.
+
+ProjectFilesReader = require_permission("sales:view")
+ProjectFilesEditor = require_permission("sales:edit")
+
+
+@router.get(
+    "/projects/{project_id}/documents",
+    response_model=KeysetPage[DocumentOut],
+    dependencies=[ProjectFilesReader],
+)
+async def list_project_documents(
+    project_id: uuid.UUID,
+    service: DocumentsDep,
+    auth: CurrentAuth,
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> KeysetPage[DocumentOut]:
+    """Metadata only, newest first."""
+    return await service.list_project_documents(
+        auth, project_id, media=False, cursor=cursor, limit=limit
+    )
+
+
+@router.post(
+    "/projects/{project_id}/documents",
+    response_model=DocumentOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[ProjectFilesEditor],
+    responses={
+        404: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        415: {"model": ErrorResponse},
+    },
+)
+async def upload_project_document(
+    project_id: uuid.UUID,
+    service: DocumentsDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    file: Annotated[UploadFile, File()],
+    doc_type: Annotated[DocType, Form()],
+) -> DocumentOut:
+    """One file per request, at most 10 MB, PDF, PNG or JPEG (checked from the first bytes)."""
+    return await service.upload_project_document(
+        auth, client, project_id, file, doc_type=doc_type, media=False
+    )
+
+
+@router.get(
+    "/projects/{project_id}/documents/{document_id}/download",
+    dependencies=[ProjectFilesReader],
+    responses=CONFLICT,
+)
+async def download_project_document(
+    project_id: uuid.UUID, document_id: uuid.UUID, service: DocumentsDep, auth: CurrentAuth
+) -> StreamingResponse:
+    doc, stream = await service.download_project_document(
+        auth, project_id, document_id, media=False
+    )
+    return _file(doc.file_name, doc.content_type, doc.size_bytes, stream)
+
+
+@router.delete(
+    "/projects/{project_id}/documents/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[ProjectFilesEditor],
+)
+async def delete_project_document(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    service: DocumentsDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.delete_project_document(auth, client, project_id, document_id, media=False)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- drawings, site layouts and the parking layout of the Inventory page ----------------------
+# The same project files, kept apart from the sales team's: they follow the Inventory permissions.
+
+MediaKind = Literal["drawing", "site_layout", "parking_layout"]
+MediaReader = require_permission("inventory:view")
+MediaEditor = require_permission("inventory:open")
+
+
+@router.get(
+    "/projects/{project_id}/inventory-media",
+    response_model=KeysetPage[DocumentOut],
+    dependencies=[MediaReader],
+)
+async def list_inventory_media(
+    project_id: uuid.UUID,
+    service: DocumentsDep,
+    auth: CurrentAuth,
+    kind: Annotated[list[MediaKind] | None, Query()] = None,
+    unit_id: Annotated[uuid.UUID | None, Query()] = None,
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> KeysetPage[DocumentOut]:
+    """Newest first. ``kind`` narrows to some types; ``unit_id`` to one flat's drawings."""
+    return await service.list_project_documents(
+        auth, project_id, media=True, kinds=kind, unit_id=unit_id, cursor=cursor, limit=limit
+    )
+
+
+@router.post(
+    "/projects/{project_id}/inventory-media",
+    response_model=DocumentOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[MediaEditor],
+    responses={
+        404: {"model": ErrorResponse},
+        413: {"model": ErrorResponse},
+        415: {"model": ErrorResponse},
+    },
+)
+async def upload_inventory_media(
+    project_id: uuid.UUID,
+    service: DocumentsDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    file: Annotated[UploadFile, File()],
+    doc_type: Annotated[DocType, Form()],
+    unit_id: Annotated[uuid.UUID | None, Form()] = None,
+) -> DocumentOut:
+    """A drawing (of one flat, so ``unit_id`` is required), a site layout or the parking layout."""
+    return await service.upload_project_document(
+        auth, client, project_id, file, doc_type=doc_type, media=True, unit_id=unit_id
+    )
+
+
+@router.get(
+    "/projects/{project_id}/inventory-media/{document_id}/download",
+    dependencies=[MediaReader],
+    responses=CONFLICT,
+)
+async def download_inventory_media(
+    project_id: uuid.UUID, document_id: uuid.UUID, service: DocumentsDep, auth: CurrentAuth
+) -> StreamingResponse:
+    doc, stream = await service.download_project_document(auth, project_id, document_id, media=True)
+    return _file(doc.file_name, doc.content_type, doc.size_bytes, stream)
+
+
+@router.delete(
+    "/projects/{project_id}/inventory-media/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[MediaEditor],
+)
+async def delete_inventory_media(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    service: DocumentsDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.delete_project_document(auth, client, project_id, document_id, media=True)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 # --- contract templates and contracts -------------------------------------------------------
 
 

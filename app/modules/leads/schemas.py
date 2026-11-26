@@ -287,6 +287,9 @@ class LeadRow(BaseModel):
     email: str | None
     phone: str | None
     status: str
+    # How far the lead is towards a flat booking (stages.py). Follows the status, site visits
+    # and rating, so it updates by itself.
+    stage: str
     qualification_status: str
     rating: str | None
     source_id: uuid.UUID | None
@@ -306,6 +309,7 @@ class LeadRow(BaseModel):
     city: str | None
     nri: bool
     duplicate_count: int
+    notes_count: int  # the notes written on the lead (not calls, status changes or follow-ups)
     is_favourite: bool
     archived: bool
     created_at: datetime
