@@ -9,6 +9,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +25,7 @@ from app.modules.owners.models import (
     KYC_DOC_TYPES,
     LIBRARY_DOC_TYPES,
     MAX_FILE_BYTES,
+    MEDIA_DOC_TYPES,
     Document,
 )
 from app.modules.owners.projection import document_out
@@ -139,17 +141,22 @@ class DocumentService:
         booking_id: uuid.UUID | None,
         contract_id: uuid.UUID | None = None,
         project_id: uuid.UUID | None = None,
+        tower_id: uuid.UUID | None = None,
     ) -> Document:
         """Validate, write the file and add the row. The caller audits and commits."""
         org = ctx.organization.id
         if project_id is not None:
             if customer_id is not None or booking_id is not None:
                 raise UnprocessableError("A project file has no customer or booking.")
-            if doc_type not in (*LIBRARY_DOC_TYPES, "other"):
+            if doc_type not in (*LIBRARY_DOC_TYPES, *MEDIA_DOC_TYPES, "other"):
                 raise UnprocessableError("This type of document does not belong to a project.")
             if not await project_exists(self.session, org, project_id):
                 raise NotFoundError("Project not found.")
-        elif doc_type in LIBRARY_DOC_TYPES:
+            if tower_id is not None and not await self._tower_of(org, project_id, tower_id):
+                raise NotFoundError("Tower not found.")
+        elif tower_id is not None:
+            raise UnprocessableError("A tower is only given for a project file.")
+        elif doc_type in (*LIBRARY_DOC_TYPES, *MEDIA_DOC_TYPES):
             raise UnprocessableError("This type of document belongs to a project.")
         elif customer_id is None and booking_id is None:
             raise UnprocessableError("A document belongs to a customer or a booking.")
@@ -172,6 +179,7 @@ class DocumentService:
             customer_id=customer_id,
             booking_id=booking_id,
             project_id=project_id,
+            tower_id=tower_id,
             contract_id=contract_id,
             doc_type=doc_type,
             file_name=display_name(upload.filename),
@@ -230,6 +238,7 @@ class DocumentService:
             booking_id=old.booking_id,
             contract_id=old.contract_id,
             project_id=old.project_id,
+            tower_id=old.tower_id,
         )
         old.replaced_by = new.id  # the old row and its file stay until purged
         await self.session.flush()
@@ -264,11 +273,26 @@ class DocumentService:
         )
         await self.session.commit()
 
-    # --- the files a project keeps for its sales team ---------------------------------------
+    # --- the files a project keeps: for the sales team, and the media of the Inventory page ----
+
+    async def _tower_of(self, org: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID) -> bool:
+        """Raw SQL on purpose: the inventory module's internals are not this module's business."""
+        found = await self.session.scalar(
+            text("SELECT 1 FROM towers WHERE id = :t AND project_id = :p AND organization_id = :o"),
+            {"t": tower_id, "p": project_id, "o": org},
+        )
+        return found is not None
 
     async def list_project_documents(
-        self, ctx: AuthContext, project_id: uuid.UUID, *, cursor: str | None, limit: int
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        *,
+        media: bool,
+        cursor: str | None,
+        limit: int,
     ) -> KeysetPage[DocumentOut]:
+        """The sales team's files, or (``media``) the drawings and layouts of the Inventory page."""
         if not await project_exists(self.session, ctx.organization.id, project_id):
             raise NotFoundError("Project not found.")
         docs, next_cursor = await self.repo.page_documents(
@@ -276,6 +300,8 @@ class DocumentService:
             customer_id=None,
             booking_id=None,
             project_id=project_id,
+            types=MEDIA_DOC_TYPES if media else None,
+            not_types=None if media else MEDIA_DOC_TYPES,
             history=False,
             cursor=cursor,
             limit=limit,
@@ -292,7 +318,15 @@ class DocumentService:
         upload: Upload,
         *,
         doc_type: str,
+        media: bool,
+        tower_id: uuid.UUID | None = None,
     ) -> DocumentOut:
+        if (doc_type in MEDIA_DOC_TYPES) != media:
+            raise UnprocessableError(
+                "Choose a drawing or a layout here."
+                if media
+                else "Drawings and layouts are added from the Inventory page."
+            )
         doc = await self.store(
             ctx,
             upload,
@@ -300,6 +334,7 @@ class DocumentService:
             customer_id=None,
             booking_id=None,
             project_id=project_id,
+            tower_id=tower_id,
         )
         await audit(
             self.session,
@@ -314,23 +349,34 @@ class DocumentService:
         return document_out(doc)
 
     async def _of_project(
-        self, ctx: AuthContext, project_id: uuid.UUID, document_id: uuid.UUID
+        self, ctx: AuthContext, project_id: uuid.UUID, document_id: uuid.UUID, *, media: bool
     ) -> Document:
-        """The document, only when it is one of this project's files (else the same 404)."""
+        """The document, only when it is one of this project's files of this kind (else 404)."""
         doc = await self.repo.get_document(ctx.organization.id, document_id)
-        if doc is None or doc.deleted_at is not None or doc.project_id != project_id:
+        if (
+            doc is None
+            or doc.deleted_at is not None
+            or doc.project_id != project_id
+            or (doc.doc_type in MEDIA_DOC_TYPES) != media
+        ):
             raise NotFoundError("Document not found.")
         return doc
 
     async def download_project_document(
-        self, ctx: AuthContext, project_id: uuid.UUID, document_id: uuid.UUID
+        self, ctx: AuthContext, project_id: uuid.UUID, document_id: uuid.UUID, *, media: bool
     ) -> tuple[Document, AsyncIterator[bytes]]:
-        await self._of_project(ctx, project_id, document_id)
+        await self._of_project(ctx, project_id, document_id, media=media)
         doc = await self._servable(ctx.organization.id, document_id)
         return doc, self.storage.stream(doc.storage_key)
 
     async def delete_project_document(
-        self, ctx: AuthContext, client: ClientInfo, project_id: uuid.UUID, document_id: uuid.UUID
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        document_id: uuid.UUID,
+        *,
+        media: bool,
     ) -> None:
-        await self._of_project(ctx, project_id, document_id)
+        await self._of_project(ctx, project_id, document_id, media=media)
         await self.delete(ctx, client, document_id)

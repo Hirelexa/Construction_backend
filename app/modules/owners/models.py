@@ -57,12 +57,16 @@ LIBRARY_DOC_TYPES = (
     "construction_agreement",
     "rera_document",
 )
+# Drawings, site layouts and the parking layout, kept for the Inventory page. Project files too,
+# but listed there and not in the Sales documents.
+MEDIA_DOC_TYPES = ("drawing", "site_layout", "parking_layout")
 DOC_TYPES = (
     *KYC_DOC_TYPES,
     "agreement_signed",
     "sale_deed",
     "payment_proof",
     *LIBRARY_DOC_TYPES,
+    *MEDIA_DOC_TYPES,
     "other",
 )
 CONTENT_TYPES = ("application/pdf", "image/png", "image/jpeg")
@@ -71,7 +75,7 @@ MAX_FILE_BYTES = 10 * 1024 * 1024  # the documents.size_bytes check; same as app
 
 _DOC_TYPE_SQL = ", ".join(f"'{t}'" for t in DOC_TYPES)
 _CONTENT_SQL = ", ".join(f"'{t}'" for t in CONTENT_TYPES)
-_LIBRARY_SQL = ", ".join(f"'{t}'" for t in LIBRARY_DOC_TYPES)
+_LIBRARY_SQL = ", ".join(f"'{t}'" for t in (*LIBRARY_DOC_TYPES, *MEDIA_DOC_TYPES))
 
 
 def _org() -> Mapped[uuid.UUID]:
@@ -393,6 +397,7 @@ class Document(UUIDPrimaryKeyMixin, Base):
             f"doc_type NOT IN ({_LIBRARY_SQL}) OR project_id IS NOT NULL",
             name="library_on_project",
         ),
+        CheckConstraint("tower_id IS NULL OR project_id IS NOT NULL", name="tower_on_project"),
         CheckConstraint(
             "doc_type NOT LIKE 'kyc\\_%' OR customer_id IS NOT NULL", name="kyc_on_customer"
         ),
@@ -419,6 +424,12 @@ class Document(UUIDPrimaryKeyMixin, Base):
             ["projects.id", "projects.organization_id"],
             ondelete="RESTRICT",
             name="fk_documents_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_documents_tower_id_towers",
         ),
         ForeignKeyConstraint(
             ["contract_id", "organization_id"],
@@ -457,6 +468,8 @@ class Document(UUIDPrimaryKeyMixin, Base):
     customer_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     booking_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # A drawing of one tower (its floor plan); empty for a plan of the whole project.
+    tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     contract_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     doc_type: Mapped[str] = mapped_column(String(30))
     file_name: Mapped[str] = mapped_column(String(255))

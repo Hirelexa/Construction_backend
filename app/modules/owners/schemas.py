@@ -36,6 +36,9 @@ DocType = Literal[
     "municipal_agreement",
     "construction_agreement",
     "rera_document",
+    "drawing",
+    "site_layout",
+    "parking_layout",
     "other",
 ]
 ActionName = Literal[
@@ -188,6 +191,7 @@ class DocumentOut(_Out):
     customer_id: uuid.UUID | None
     booking_id: uuid.UUID | None
     project_id: uuid.UUID | None  # set on the files a project keeps for its sales team
+    tower_id: uuid.UUID | None  # the tower a drawing is of, when it is of one
     contract_id: uuid.UUID | None
     doc_type: DocType
     file_name: str
