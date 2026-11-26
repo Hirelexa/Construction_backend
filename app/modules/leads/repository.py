@@ -511,6 +511,12 @@ def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, .
         .correlate(Lead)
         .scalar_subquery()
     )
+    note_count = (
+        select(func.count())
+        .where(LeadActivity.lead_id == Lead.id, LeadActivity.type == "note")
+        .correlate(Lead)
+        .scalar_subquery()
+    )
     scored: tuple[Any, ...] = ()
     if scoring is not None:
         score = score_sql(scoring)
@@ -542,6 +548,7 @@ def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, .
         Lead.city,
         Lead.nri,
         dup_count.label("duplicate_count"),
+        note_count.label("notes_count"),
         is_favourite.label("is_favourite"),
         (Lead.archived_at.is_not(None)).label("archived"),
         Lead.created_at,

@@ -309,6 +309,7 @@ class LeadRow(BaseModel):
     city: str | None
     nri: bool
     duplicate_count: int
+    notes_count: int  # the notes written on the lead (not calls, status changes or follow-ups)
     is_favourite: bool
     archived: bool
     created_at: datetime

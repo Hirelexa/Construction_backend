@@ -217,6 +217,7 @@ def lead_row(row: Any) -> LeadRow:
         city=row.city,
         nri=row.nri,
         duplicate_count=row.duplicate_count,
+        notes_count=row.notes_count,
         is_favourite=row.is_favourite,
         archived=row.archived,
         created_at=row.created_at,
