@@ -57,9 +57,9 @@ LIBRARY_DOC_TYPES = (
     "construction_agreement",
     "rera_document",
 )
-# Drawings, site layouts and the parking layout, kept for the Inventory page. Project files too,
-# but listed there and not in the Sales documents.
-MEDIA_DOC_TYPES = ("drawing", "site_layout", "parking_layout")
+# Drawings, site layouts, the parking layout and other pictures (a described file), kept for the
+# Inventory page. Project files too, but listed there and not in the Sales documents.
+MEDIA_DOC_TYPES = ("drawing", "site_layout", "parking_layout", "media_other")
 DOC_TYPES = (
     *KYC_DOC_TYPES,
     "agreement_signed",
@@ -399,6 +399,10 @@ class Document(UUIDPrimaryKeyMixin, Base):
         ),
         CheckConstraint("tower_id IS NULL OR project_id IS NOT NULL", name="tower_on_project"),
         CheckConstraint("unit_id IS NULL OR project_id IS NOT NULL", name="unit_on_project"),
+        CheckConstraint("char_length(description) BETWEEN 1 AND 500", name="description"),
+        CheckConstraint(
+            "(doc_type = 'media_other') = (description IS NOT NULL)", name="media_other_described"
+        ),
         CheckConstraint(
             "doc_type NOT LIKE 'kyc\\_%' OR customer_id IS NOT NULL", name="kyc_on_customer"
         ),
@@ -487,6 +491,8 @@ class Document(UUIDPrimaryKeyMixin, Base):
     unit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     contract_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     doc_type: Mapped[str] = mapped_column(String(30))
+    # What an "other" picture of the Inventory page shows (migration 0042); only that type has one.
+    description: Mapped[str | None] = mapped_column(String(500))
     file_name: Mapped[str] = mapped_column(String(255))
     content_type: Mapped[str] = mapped_column(String(100))
     size_bytes: Mapped[int] = mapped_column(Integer)

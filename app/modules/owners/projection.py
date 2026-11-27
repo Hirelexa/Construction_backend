@@ -67,6 +67,7 @@ def document_out(doc: Document) -> DocumentOut:
         project_id=doc.project_id,
         tower_id=doc.tower_id,
         unit_id=doc.unit_id,
+        description=doc.description,
         contract_id=doc.contract_id,
         doc_type=doc.doc_type,
         file_name=doc.file_name,
