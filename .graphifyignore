@@ -1,0 +1,3 @@
+# What the code graph leaves out (same syntax as .gitignore; the .gitignore is honored too).
+schema/
+var/

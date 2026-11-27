@@ -29,3 +29,7 @@ var/
 # Server secrets for the AWS deployment
 deploy/.env.prod
 !deploy/.env.prod.example
+
+# Code graph (Graphify): only the graph itself is committed, the rest is rebuilt on each machine
+graphify-out/*
+!graphify-out/graph.json
