@@ -165,6 +165,7 @@ class LeadFilters:
     ids: Sequence[uuid.UUID] = field(default_factory=tuple)
     source_id: Sequence[uuid.UUID] = field(default_factory=tuple)
     sub_source_id: Sequence[uuid.UUID] = field(default_factory=tuple)
+    partner_id: Sequence[uuid.UUID] = field(default_factory=tuple)  # brought by any of them
     campaign: str | None = None
     status: Sequence[str] = field(default_factory=tuple)
     qualification: Sequence[str] = field(default_factory=tuple)
@@ -248,6 +249,8 @@ def _conditions(f: LeadFilters) -> list[Any]:
         clauses.append(Lead.source_id.in_(f.source_id))
     if f.sub_source_id:
         clauses.append(Lead.sub_source_id.in_(f.sub_source_id))
+    if f.partner_id:
+        clauses.append(Lead.partner_id.in_(f.partner_id))
     if f.campaign:
         clauses.append(Lead.campaign.ilike(_like(f.campaign), escape="\\"))
     if f.status:
@@ -535,6 +538,8 @@ def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, .
         LeadSource.name.label("source_name"),
         Lead.sub_source_id,
         LeadSubSource.name.label("sub_source_name"),
+        Lead.partner_id,
+        PARTNERS.c.name.label("partner_name"),
         Lead.campaign,
         Lead.owner_id,
         USERS.c.name.label("owner_name"),
@@ -577,6 +582,13 @@ def _with_joins(statement: Select[Any]) -> Select[Any]:
         .outerjoin(
             USERS,
             and_(USERS.c.id == Lead.owner_id, USERS.c.organization_id == Lead.organization_id),
+        )
+        .outerjoin(
+            PARTNERS,
+            and_(
+                PARTNERS.c.id == Lead.partner_id,
+                PARTNERS.c.organization_id == Lead.organization_id,
+            ),
         )
     )
 
