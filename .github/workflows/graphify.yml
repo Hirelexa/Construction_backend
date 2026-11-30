@@ -1,0 +1,25 @@
+name: Code graph
+
+# Is graphify-out/graph.json what a fresh build of the code gives? A stale graph is reported on the
+# pull request. It does not block the merge: the job is report-only (continue-on-error) until the
+# team decides to make it required. Everything runs here, with no AI model and no API key.
+
+on:
+  pull_request:
+    branches: [development, staging, main]
+
+concurrency:
+  group: graphify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  graph-current:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Graphify (the version pinned in scripts/graph_tool.py)
+        run: uv tool install "graphifyy==$(python3 scripts/graph_tool.py version)"
+      - name: Is the committed graph current?
+        run: python3 scripts/graph_tool.py check

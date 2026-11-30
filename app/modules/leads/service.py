@@ -68,6 +68,7 @@ from app.modules.leads.schemas import (
     StatsOut,
 )
 from app.modules.leads.scoring import breakdown, project_scoring
+from app.modules.leads.stages import lead_stage
 
 DETAIL_LIMIT = 50
 EXPORT_LIMIT = 50_000
@@ -196,12 +197,15 @@ def lead_row(row: Any) -> LeadRow:
         email=row.email,
         phone=row.phone,
         status=row.status,
+        stage=lead_stage(row.status, row.site_visit_count, row.rating),
         qualification_status=row.qualification_status,
         rating=row.rating,
         source_id=row.source_id,
         source_name=row.source_name,
         sub_source_id=row.sub_source_id,
         sub_source_name=row.sub_source_name,
+        partner_id=row.partner_id,
+        partner_name=row.partner_name,
         campaign=row.campaign,
         owner_id=row.owner_id,
         owner_name=row.owner_name,
@@ -215,6 +219,7 @@ def lead_row(row: Any) -> LeadRow:
         city=row.city,
         nri=row.nri,
         duplicate_count=row.duplicate_count,
+        notes_count=row.notes_count,
         is_favourite=row.is_favourite,
         archived=row.archived,
         created_at=row.created_at,
@@ -385,10 +390,6 @@ class LeadService:
             description=lead.description,
             referral_name=lead.referral_name,
             cp_accompanied_customer=lead.cp_accompanied_customer,
-            partner_id=lead.partner_id,
-            partner_name=(
-                await self.repo.partner_name(org, lead.partner_id) if lead.partner_id else None
-            ),
             ad_info=lead.ad_info,
             profile=lead.profile,
             age=lead.age,

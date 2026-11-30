@@ -7,7 +7,7 @@ what was built differently from this document and what is left.
 
 A lead is a person who has shown interest in buying a flat in one project. This feature stores leads, records
 where each one came from (source, sub-source, campaign), lets a team enter or import them, and gives outside
-systems (Instagram, Google Ads, WhatsApp, the AI chatbot, later others) one public way to send leads in.
+systems (Instagram, Google Ads, WhatsApp, the website chatbot, later others) one public way to send leads in.
 
 An organization has several projects. Leads belong to a project, and so do the lead counts, imports, intake
 keys and assignment pools. Sources and sub-sources belong to the organization, so "Instagram" means the same

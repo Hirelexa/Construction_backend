@@ -693,6 +693,34 @@ async def test_upload_checks_the_bytes_not_the_header(api: AsyncClient) -> None:
     assert png["scan_status"] == "pending"
 
 
+async def test_other_inventory_media_needs_a_description(api: AsyncClient, site: inv.Site) -> None:
+    path = site.path("/inventory-media")
+
+    async def add(**form: str) -> Response:
+        return await call(
+            api, "POST", path, ADMIN, files={"file": ("gate.png", PNG, "image/png")}, data=form
+        )
+
+    made = await ok(
+        await add(doc_type="media_other", description="  Clubhouse entrance, east side "), 201
+    )
+    assert made["doc_type"] == "media_other"
+    assert made["description"] == "Clubhouse entrance, east side"
+    assert made["unit_id"] is None
+    assert (await add(doc_type="media_other")).status_code == 422
+    assert (await add(doc_type="media_other", description="   ")).status_code == 422
+    assert (await add(doc_type="media_other", description="x" * 501)).status_code == 422
+    assert (await add(doc_type="site_layout", description="not here")).status_code == 422
+
+    listed = await ok(await call(api, "GET", f"{path}?kind=media_other", ADMIN))
+    assert [d["description"] for d in listed["items"]] == ["Clubhouse entrance, east side"]
+    layouts = await ok(await call(api, "GET", f"{path}?kind=site_layout", ADMIN))
+    assert layouts["items"] == []
+    # It is an Inventory file, not one of the sales team's documents.
+    sales = await ok(await call(api, "GET", site.path("/documents"), ADMIN))
+    assert sales["items"] == []
+
+
 async def test_kyc_file_cannot_belong_to_a_booking_only(
     api: AsyncClient, sold: dict[str, str]
 ) -> None:

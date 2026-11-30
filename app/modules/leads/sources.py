@@ -35,6 +35,7 @@ from app.modules.leads.schemas import (
 )
 
 KEY_PREFIX = "mlk_"
+BUILT_IN = "built_in"
 
 
 def hash_key(key: str) -> str:
@@ -84,6 +85,10 @@ class SourceService:
     async def create_source(
         self, ctx: AuthContext, client: ClientInfo, data: SourceCreate
     ) -> SourceOut:
+        if data.kind == BUILT_IN:
+            raise UnprocessableError(
+                "Built-in sources are part of the product and cannot be added."
+            )
         source = LeadSource(
             organization_id=ctx.organization.id,
             name=data.name,
@@ -112,6 +117,13 @@ class SourceService:
         source = await self.repo.source(ctx.organization.id, source_id)
         if source is None:
             raise NotFoundError("Source not found.")
+        if data.kind == BUILT_IN:
+            raise UnprocessableError("A source cannot be made a built-in one.")
+        if source.kind == BUILT_IN and {"name", "kind"} & data.model_fields_set:
+            # WhatsApp, AI calling and the website chatbot are wired to product features by name.
+            raise ConflictError(
+                "A built-in source cannot be renamed or given another type. You can switch it off."
+            )
         for name in data.model_fields_set:
             value = getattr(data, name)
             if value is None:

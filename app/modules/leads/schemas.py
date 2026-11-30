@@ -287,12 +287,17 @@ class LeadRow(BaseModel):
     email: str | None
     phone: str | None
     status: str
+    # How far the lead is towards a flat booking (stages.py). Follows the status, site visits
+    # and rating, so it updates by itself.
+    stage: str
     qualification_status: str
     rating: str | None
     source_id: uuid.UUID | None
     source_name: str | None
     sub_source_id: uuid.UUID | None
     sub_source_name: str | None
+    partner_id: uuid.UUID | None  # the channel partner who brought the lead, if one did
+    partner_name: str | None
     campaign: str | None
     owner_id: uuid.UUID | None
     owner_name: str | None
@@ -306,6 +311,7 @@ class LeadRow(BaseModel):
     city: str | None
     nri: bool
     duplicate_count: int
+    notes_count: int  # the notes written on the lead (not calls, status changes or follow-ups)
     is_favourite: bool
     archived: bool
     created_at: datetime
@@ -349,8 +355,6 @@ class AlsoEnquired(BaseModel):
 
 
 class LeadDetail(LeadRow):
-    partner_id: uuid.UUID | None = None
-    partner_name: str | None = None
     country_code: str | None
     secondary_phones: list[str]
     description: str

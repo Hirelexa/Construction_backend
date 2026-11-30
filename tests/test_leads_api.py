@@ -1286,6 +1286,28 @@ async def test_a_lead_can_name_the_partner_who_brought_it(api: AsyncClient, site
     assert cleared["partner_name"] is None
 
 
+async def test_the_lead_list_shows_the_partner_and_filters_by_it(
+    api: AsyncClient, site: Setup
+) -> None:
+    ravi = await _partner(api, "Ravi Kumar", 1)
+    sita = await _partner(api, "Sita Rao", 2)
+    await add(api, site, partner_id=ravi)
+    await add(api, site, phone="+919800000002", partner_id=sita)
+    await add(api, site, phone="+919800000003")
+
+    rows = await listing(api, site)
+    by_phone = {r["phone"]: (r["partner_id"], r["partner_name"]) for r in rows}
+    assert by_phone == {
+        PHONE: (ravi, "Ravi Kumar"),
+        "+919800000002": (sita, "Sita Rao"),
+        "+919800000003": (None, None),
+    }
+    brought = await listing(api, site, query=f"&partner_id={ravi}")
+    assert [r["phone"] for r in brought] == [PHONE]
+    both = await listing(api, site, query=f"&partner_id={ravi}&partner_id={sita}")
+    assert len(both) == 2
+
+
 async def test_a_lead_cannot_name_a_partner_that_is_not_in_the_organization(
     api: AsyncClient, site: Setup
 ) -> None:
