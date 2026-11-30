@@ -143,6 +143,7 @@ class DocumentService:
         project_id: uuid.UUID | None = None,
         tower_id: uuid.UUID | None = None,
         unit_id: uuid.UUID | None = None,
+        description: str | None = None,
     ) -> Document:
         """Validate, write the file and add the row. The caller audits and commits."""
         org = ctx.organization.id
@@ -184,6 +185,7 @@ class DocumentService:
             project_id=project_id,
             tower_id=tower_id,
             unit_id=unit_id,
+            description=description,
             contract_id=contract_id,
             doc_type=doc_type,
             file_name=display_name(upload.filename),
@@ -336,7 +338,15 @@ class DocumentService:
         media: bool,
         tower_id: uuid.UUID | None = None,
         unit_id: uuid.UUID | None = None,
+        description: str | None = None,
     ) -> DocumentOut:
+        description = (description or "").strip() or None
+        if (doc_type == "media_other") != (description is not None):
+            raise UnprocessableError(
+                "Describe an other picture; a description is only for that type."
+            )
+        if description is not None and len(description) > 500:
+            raise UnprocessableError("The description is longer than 500 characters.")
         if media and (doc_type == "drawing") != (unit_id is not None):
             raise UnprocessableError(
                 "A drawing belongs to a flat; a site or parking layout belongs to the project."
@@ -356,6 +366,7 @@ class DocumentService:
             project_id=project_id,
             tower_id=tower_id,
             unit_id=unit_id,
+            description=description,
         )
         await audit(
             self.session,

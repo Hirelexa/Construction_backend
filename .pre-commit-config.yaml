@@ -6,10 +6,14 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
+        exclude: ^graphify-out/graph\.json$
       - id: end-of-file-fixer
+        exclude: ^graphify-out/graph\.json$
       - id: check-yaml
       - id: check-toml
       - id: check-added-large-files
+        # The code graph is one large generated file (about 10 MB).
+        exclude: ^graphify-out/graph\.json$
       - id: detect-private-key
       - id: no-commit-to-branch
         args: [--branch, main]
@@ -35,6 +39,14 @@ repos:
         language: system
         types: [python]
         pass_filenames: false
+      # Keeps graphify-out/graph.json in step with the code, in the same commit. It never blocks a
+      # commit: without Graphify installed it only says so. See README, "Code graph".
+      - id: graphify-update
+        name: graphify (update the code graph)
+        entry: uv run python scripts/graph_tool.py update
+        language: system
+        pass_filenames: false
+        always_run: true
       # The full suite takes ~15 minutes (about 1,000 tests on a real Postgres), so it runs in CI and
       # on demand, not on every commit: `uv run pre-commit run --hook-stage manual pytest`.
       - id: pytest

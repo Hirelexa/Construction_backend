@@ -110,6 +110,7 @@ SourceServiceDep = Annotated[SourceService, Depends(get_source_service)]
 def lead_filters(
     source_id: Annotated[list[uuid.UUID] | None, Query()] = None,
     sub_source_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    partner_id: Annotated[list[uuid.UUID] | None, Query()] = None,
     campaign: Annotated[str | None, Query(max_length=200)] = None,
     status: Annotated[list[LeadStatus] | None, Query()] = None,
     qualification: Annotated[list[Qualification] | None, Query()] = None,
@@ -136,6 +137,7 @@ def lead_filters(
     return LeadFilters(
         source_id=tuple(source_id or ()),
         sub_source_id=tuple(sub_source_id or ()),
+        partner_id=tuple(partner_id or ()),
         campaign=(campaign or "").strip() or None,
         status=tuple(status or ()),
         qualification=tuple(qualification or ()),

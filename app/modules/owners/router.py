@@ -631,7 +631,7 @@ async def delete_project_document(
 # --- drawings, site layouts and the parking layout of the Inventory page ----------------------
 # The same project files, kept apart from the sales team's: they follow the Inventory permissions.
 
-MediaKind = Literal["drawing", "site_layout", "parking_layout"]
+MediaKind = Literal["drawing", "site_layout", "parking_layout", "media_other"]
 MediaReader = require_permission("inventory:view")
 MediaEditor = require_permission("inventory:open")
 
@@ -675,10 +675,19 @@ async def upload_inventory_media(
     file: Annotated[UploadFile, File()],
     doc_type: Annotated[DocType, Form()],
     unit_id: Annotated[uuid.UUID | None, Form()] = None,
+    description: Annotated[str | None, Form()] = None,
 ) -> DocumentOut:
-    """A drawing (of one flat, so ``unit_id`` is required), a site layout or the parking layout."""
+    """A drawing (of one flat, so ``unit_id`` is required), a site layout, the parking layout or
+    another picture (``media_other``, which needs a ``description``)."""
     return await service.upload_project_document(
-        auth, client, project_id, file, doc_type=doc_type, media=True, unit_id=unit_id
+        auth,
+        client,
+        project_id,
+        file,
+        doc_type=doc_type,
+        media=True,
+        unit_id=unit_id,
+        description=description,
     )
 
 

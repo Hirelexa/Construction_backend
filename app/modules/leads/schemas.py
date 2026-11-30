@@ -296,6 +296,8 @@ class LeadRow(BaseModel):
     source_name: str | None
     sub_source_id: uuid.UUID | None
     sub_source_name: str | None
+    partner_id: uuid.UUID | None  # the channel partner who brought the lead, if one did
+    partner_name: str | None
     campaign: str | None
     owner_id: uuid.UUID | None
     owner_name: str | None
@@ -353,8 +355,6 @@ class AlsoEnquired(BaseModel):
 
 
 class LeadDetail(LeadRow):
-    partner_id: uuid.UUID | None = None
-    partner_name: str | None = None
     country_code: str | None
     secondary_phones: list[str]
     description: str

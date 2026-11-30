@@ -204,6 +204,8 @@ def lead_row(row: Any) -> LeadRow:
         source_name=row.source_name,
         sub_source_id=row.sub_source_id,
         sub_source_name=row.sub_source_name,
+        partner_id=row.partner_id,
+        partner_name=row.partner_name,
         campaign=row.campaign,
         owner_id=row.owner_id,
         owner_name=row.owner_name,
@@ -388,10 +390,6 @@ class LeadService:
             description=lead.description,
             referral_name=lead.referral_name,
             cp_accompanied_customer=lead.cp_accompanied_customer,
-            partner_id=lead.partner_id,
-            partner_name=(
-                await self.repo.partner_name(org, lead.partner_id) if lead.partner_id else None
-            ),
             ad_info=lead.ad_info,
             profile=lead.profile,
             age=lead.age,
