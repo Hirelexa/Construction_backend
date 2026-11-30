@@ -31,7 +31,7 @@ from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 ORIGINS = ("manual", "invoice", "synced")
 CONTENT_TYPES = ("application/pdf", "image/png", "image/jpeg")
 MAX_AMOUNT = Decimal("1000000000")
-MAX_FILE_BYTES = 5 * 1024 * 1024
+MAX_FILE_BYTES = 10 * 1024 * 1024
 
 
 def _org() -> Mapped[uuid.UUID]:
