@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
+from app.core.file_links import FileLinkOut
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
@@ -237,6 +238,20 @@ async def download_asset(
         service.storage.open(asset.storage_key),
         media_type=asset.content_type,
         headers=headers,
+    )
+
+
+@router.get("/assets/{asset_id}/link", response_model=FileLinkOut, dependencies=[Viewer])
+async def link_asset(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    settings: SettingsDep,
+) -> FileLinkOut:
+    """A short-lived direct link to a marketing asset, so the bytes do not pass through the API."""
+    return await service.asset_link(
+        auth, project_id, asset_id, ttl_seconds=settings.file_link_ttl_seconds
     )
 
 

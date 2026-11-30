@@ -304,3 +304,103 @@ async def test_copy_handles_a_server_with_no_files_yet(aws: Any, tmp_path: Path)
     report = await copy_files_to_s3(make_settings(tmp_path=tmp_path), dry_run=False)
     assert "documents: 0 file(s) on disk: 0 copied" in report
     assert bucket_for(make_settings(), "documents").root == "prod/documents/"
+
+
+# --- direct links -------------------------------------------------------------------------------
+
+
+def query(url: str) -> dict[str, list[str]]:
+    from urllib.parse import parse_qs, urlparse
+
+    return parse_qs(urlparse(url).query)
+
+
+async def test_a_direct_link_fixes_the_expiry_the_type_and_the_file_name(aws: Any) -> None:
+    storage = S3Storage.from_settings(make_settings())
+    await storage.put(DOC_KEY, b"data")
+    url = await storage.link(
+        DOC_KEY, file_name="Site plan é.png", content_type="image/png",
+        disposition="inline", ttl_seconds=90,
+    )  # fmt: skip
+    assert url is not None
+    assert BUCKET in url
+    assert f"prod/documents/{DOC_KEY}" in url
+    q = query(url)
+    assert q["X-Amz-Expires"] == ["90"]
+    assert q["response-content-type"] == ["image/png"]
+    disposition = q["response-content-disposition"][0]
+    assert disposition.startswith("inline;")
+    assert "filename*=UTF-8''Site%20plan%20%C3%A9.png" in disposition
+    assert "X-Amz-Signature" in q
+
+
+async def test_the_link_for_saving_is_an_attachment(aws: Any) -> None:
+    from app.core.file_links import issue_link
+
+    storage = S3Storage.from_settings(make_settings())
+    await storage.put(DOC_KEY, b"data")
+    made = await issue_link(
+        storage, DOC_KEY, file_name="plan.pdf", content_type="application/pdf", ttl_seconds=120
+    )
+    assert made.url is not None
+    assert made.download_url is not None
+    assert query(made.url)["response-content-disposition"][0].startswith("inline;")
+    assert query(made.download_url)["response-content-disposition"][0].startswith("attachment;")
+    assert made.content_type == "application/pdf"
+    assert made.expires_at is not None
+
+
+async def test_a_link_is_refused_for_a_key_of_the_wrong_shape(aws: Any) -> None:
+    storage = S3Storage.from_settings(make_settings())
+    with pytest.raises(ValueError, match="invalid storage key"):
+        await storage.link(
+            "../x", file_name="x", content_type="image/png", disposition="inline", ttl_seconds=60
+        )
+
+
+async def test_a_marketing_file_gets_a_link_under_the_marketing_prefix(aws: Any) -> None:
+    storage = S3FileStorage.from_settings(make_settings())
+    url = await storage.link(
+        MKT_KEY, file_name="a.png", content_type="image/png", disposition="inline", ttl_seconds=60
+    )
+    assert url is not None
+    assert f"prod/marketing/{MKT_KEY}" in url
+
+
+async def test_local_storage_has_no_links_so_files_are_streamed(tmp_path: Path) -> None:
+    from app.core.file_links import issue_link
+
+    local = LocalStorage(tmp_path)
+    assert (
+        await local.link(
+            DOC_KEY,
+            file_name="a.png",
+            content_type="image/png",
+            disposition="inline",
+            ttl_seconds=60,
+        )
+        is None
+    )
+    made = await issue_link(
+        local, DOC_KEY, file_name="a.png", content_type="image/png", ttl_seconds=60
+    )
+    assert (made.url, made.download_url, made.expires_at) == (None, None, None)
+    assert made.file_name == "a.png"
+    marketing = LocalFileStorage(tmp_path)
+    assert (
+        await marketing.link(
+            MKT_KEY,
+            file_name="a.png",
+            content_type="image/png",
+            disposition="inline",
+            ttl_seconds=60,
+        )
+        is None
+    )
+
+
+def test_the_link_lifetime_is_bounded_in_the_settings() -> None:
+    assert make_settings().file_link_ttl_seconds == 120
+    for bad in (5, 100000):
+        with pytest.raises(ValidationError):
+            make_settings(file_link_ttl_seconds=bad)

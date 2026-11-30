@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.file_links import FileLinkOut, issue_link
 from app.core.files import (
     MAX_FILE_BYTES,
     FileStorage,
@@ -226,6 +227,27 @@ class AssetService:
         await self.session.commit()
         await self.session.refresh(row)
         return (await self._out([row]))[0]
+
+    async def link(
+        self, ctx: AuthContext, project_id: uuid.UUID, asset_id: uuid.UUID, *, ttl_seconds: int
+    ) -> FileLinkOut:
+        """A short-lived direct link to the file, once it is scanned clean (as for the download)."""
+        row = await self._asset(ctx, project_id, asset_id)
+        if row.storage_key is None:
+            raise ConflictError("This item is a link, not a file.")
+        if row.scan_status != "clean":
+            raise ConflictError(
+                "This file is waiting for the virus scan."
+                if row.scan_status == "pending"
+                else "This file failed the virus scan and cannot be opened."
+            )
+        return await issue_link(
+            self.storage,
+            row.storage_key,
+            file_name=row.file_name or row.name,
+            content_type=row.content_type or "application/octet-stream",
+            ttl_seconds=ttl_seconds,
+        )
 
     async def download(
         self, ctx: AuthContext, project_id: uuid.UUID, asset_id: uuid.UUID

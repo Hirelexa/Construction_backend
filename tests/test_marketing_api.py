@@ -1237,3 +1237,44 @@ async def test_the_summary_runs_a_fixed_number_of_queries(
     many = await queries()
     assert few == many
     assert len((await summary(api, mk))["rows"]) > 40
+
+
+# --- direct links ----------------------------------------------------------------------------------
+
+
+async def test_a_marketing_asset_gets_a_direct_link_in_the_bucket(
+    fake_s3: str, api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(await upload_asset(api, mk, name="Brochure é.pdf"), 201)
+    link = await ok(await call(api, "GET", mk.path(f"/assets/{made['id']}/link")))
+    assert fake_s3 in link["url"] and "/marketing/" in link["url"]
+    assert "response-content-disposition=inline" in link["url"]
+    assert "response-content-disposition=attachment" in link["download_url"]
+    assert link["content_type"] == "application/pdf" and link["file_name"] == "Brochure é.pdf"
+    # The viewer permission is enough to look, as for the download.
+    assert (
+        await call(api, "GET", mk.path(f"/assets/{made['id']}/link"), VIEWER)
+    ).status_code == 200
+
+
+async def test_a_marketing_asset_link_is_refused_for_a_removed_or_unknown_asset(
+    fake_s3: str, api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(await upload_asset(api, mk), 201)
+    await ok(await call(api, "DELETE", mk.path(f"/assets/{made['id']}")), 204)
+    gone = await call(api, "GET", mk.path(f"/assets/{made['id']}/link"))
+    assert gone.status_code == 404
+    unknown = await call(api, "GET", mk.path(f"/assets/{uuid.uuid4()}/link"))
+    assert unknown.status_code == 404
+
+
+async def test_without_a_bucket_a_marketing_asset_is_streamed(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(await upload_asset(api, mk), 201)
+    link = await ok(await call(api, "GET", mk.path(f"/assets/{made['id']}/link")))
+    assert link["url"] is None
+    assert (await call(api, "GET", mk.path(f"/assets/{made['id']}/file"))).content == PDF

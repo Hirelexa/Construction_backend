@@ -23,6 +23,7 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 
 from app.api.deps import EmailSenderDep, SessionDep
 from app.core.errors import ErrorResponse, NotFoundError
+from app.core.file_links import FileLinkOut
 from app.core.pagination import Page, PageParams, PageQuery
 from app.core.storage import document_storage
 from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
@@ -508,6 +509,24 @@ async def download_asset(
     return StreamingResponse(
         stream,
         headers=_attachment(row.file_name or row.name, row.content_type or "", row.size_bytes),
+    )
+
+
+@projects.get(
+    "/campaign-assets/{asset_id}/link",
+    response_model=FileLinkOut,
+    dependencies=[Viewer],
+    responses=CONFLICT,
+)
+async def link_asset(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    service: Assets,
+    auth: CurrentAuth,
+    settings: SettingsDep,
+) -> FileLinkOut:
+    return await service.link(
+        auth, project_id, asset_id, ttl_seconds=settings.file_link_ttl_seconds
     )
 
 

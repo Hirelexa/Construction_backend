@@ -35,6 +35,11 @@ class FileStorage(Protocol):
     async def delete(self, key: str) -> None:
         """Remove the file. A missing file is not an error."""
 
+    async def link(
+        self, key: str, *, file_name: str, content_type: str, disposition: str, ttl_seconds: int
+    ) -> str | None:
+        """A short-lived direct link to the file, or None when there is none (stream it)."""
+
 
 class LocalFileStorage:
     def __init__(self, root: Path) -> None:
@@ -69,6 +74,11 @@ class LocalFileStorage:
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self._path(key).unlink, True)
+
+    async def link(
+        self, key: str, *, file_name: str, content_type: str, disposition: str, ttl_seconds: int
+    ) -> str | None:
+        return None  # a file on disk has no address of its own: it is streamed
 
 
 def marketing_storage(settings: "Settings") -> FileStorage:

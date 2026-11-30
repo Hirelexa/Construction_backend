@@ -28,6 +28,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from app.core.files import _KEY as _DOCUMENT_KEY
+from app.core.files import content_disposition
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -128,6 +129,27 @@ class S3Bucket:
         finally:
             await asyncio.to_thread(body.close)
 
+    async def presign(
+        self, key: str, *, file_name: str, content_type: str, disposition: str, ttl_seconds: int
+    ) -> str:
+        """A link S3 itself honours for ``ttl_seconds``. The type and the name are fixed here, so
+        the browser gets the type that was checked on upload and the file's own name, whatever
+        the link is used for."""
+        return str(
+            await asyncio.to_thread(
+                self.client.generate_presigned_url,
+                "get_object",
+                Params={
+                    "Bucket": self.bucket,
+                    "Key": self.object_key(key),
+                    "ResponseContentType": content_type,
+                    "ResponseContentDisposition": content_disposition(disposition, file_name),
+                },
+                ExpiresIn=ttl_seconds,
+                HttpMethod="GET",
+            )
+        )
+
     async def delete(self, key: str) -> None:
         """Remove the object. S3 does not complain if it is already gone."""
         await asyncio.to_thread(
@@ -174,6 +196,17 @@ class S3Storage:
     async def delete(self, key: str) -> None:
         await self._bucket.delete(self._check(key))
 
+    async def link(
+        self, key: str, *, file_name: str, content_type: str, disposition: str, ttl_seconds: int
+    ) -> str | None:
+        return await self._bucket.presign(
+            self._check(key),
+            file_name=file_name,
+            content_type=content_type,
+            disposition=disposition,
+            ttl_seconds=ttl_seconds,
+        )
+
 
 class S3FileStorage:
     """The marketing ``FileStorage`` on S3. Keys are ``<org>/<entry>/<random>``, 32 hex each."""
@@ -209,3 +242,14 @@ class S3FileStorage:
 
     async def delete(self, key: str) -> None:
         await self._bucket.delete(self._check(key))
+
+    async def link(
+        self, key: str, *, file_name: str, content_type: str, disposition: str, ttl_seconds: int
+    ) -> str | None:
+        return await self._bucket.presign(
+            self._check(key),
+            file_name=file_name,
+            content_type=content_type,
+            disposition=disposition,
+            ttl_seconds=ttl_seconds,
+        )

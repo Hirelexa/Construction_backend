@@ -165,6 +165,9 @@ class Settings(BaseSettings):
     s3_endpoint_url: str = ""  # only for MinIO, LocalStack or tests; empty for AWS
     # "AES256" asks S3 to encrypt each object; empty relies on the bucket's default encryption.
     s3_server_side_encryption: Literal["AES256", ""] = "AES256"
+    # How long a direct link to a (non-sensitive) file in the bucket works, in seconds. Sensitive
+    # files are never linked: they stream through the API. See app/core/file_links.py.
+    file_link_ttl_seconds: int = Field(default=120, ge=30, le=900)
     kyc_two_person: bool = True  # the verifier of KYC cannot be the uploader
     # Erasure requests: days after a customer is archived before it can be anonymised. Set by the
     # company's legal adviser; the default is 8 years, the usual Indian record-keeping period.
