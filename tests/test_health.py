@@ -61,3 +61,33 @@ async def test_lifespan_wires_a_working_database_session() -> None:
             response = await http.get("/health/ready")
         assert response.status_code == 200
         assert response.json()["database"] == "up"
+
+
+# --- the browser's pre-flight check, for every header the frontend sends -------------------------
+
+FRONTEND_HEADERS = [
+    "authorization",
+    "content-type",
+    "idempotency-key",
+    "x-requested-with",
+    "x-file-name",  # marketing assets, spend invoices and bank statements are sent as raw bytes
+]
+
+
+async def test_the_preflight_allows_every_header_the_frontend_sends() -> None:
+    origin = "https://app.example.test"
+    settings = get_settings().model_copy(update={"cors_origins": [origin]})
+    app = create_app(settings)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        for header in FRONTEND_HEADERS:
+            response = await http.options(
+                "/api/v1/projects/p/marketing/assets",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": header,
+                },
+            )
+            assert response.status_code == 200, f"{header}: {response.status_code} {response.text}"
+            allowed = response.headers["access-control-allow-headers"].lower()
+            assert header in allowed, header

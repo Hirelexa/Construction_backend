@@ -599,6 +599,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "copy-files-to-s3":
         sys.stdout.write(asyncio.run(copy_files_to_s3(get_settings(), dry_run=args.dry_run)) + "\n")
         return 0
+    if args.command == "scan-documents":
+        sys.stdout.write(asyncio.run(scan_documents(get_settings(), trust=args.trust)) + "\n")
+        return 0
+    if args.command == "purge-documents":
+        sys.stdout.write(asyncio.run(purge_documents(get_settings())) + "\n")
+        return 0
     if args.command == "sweep-holds":
         sys.stdout.write(asyncio.run(sweep_holds(get_settings())) + "\n")
         return 0

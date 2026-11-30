@@ -501,3 +501,24 @@ async def test_the_request_commands_open_and_dispose_their_own_engine(
     assert disposed == [True, True, True]
     with pytest.raises(ValueError, match="request id"):
         await cli.review_requests(settings, "approve")
+
+
+def test_the_document_jobs_are_run_by_their_own_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """scan-documents and purge-documents used to fall through to the seed-dev code and crash, so
+    the nightly cron jobs never ran."""
+    seen: list[str] = []
+
+    async def scan(settings: Settings, *, trust: bool) -> str:
+        seen.append(f"scan trust={trust}")
+        return "scanned"
+
+    async def purge(settings: Settings) -> str:
+        seen.append("purge")
+        return "purged"
+
+    monkeypatch.setattr(cli, "scan_documents", scan)
+    monkeypatch.setattr(cli, "purge_documents", purge)
+    assert cli.main(["scan-documents"]) == 0
+    assert cli.main(["scan-documents", "--trust"]) == 0
+    assert cli.main(["purge-documents"]) == 0
+    assert seen == ["scan trust=False", "scan trust=True", "purge"]
