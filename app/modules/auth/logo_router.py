@@ -10,7 +10,8 @@ from fastapi import APIRouter, Depends, File, Header, Response, UploadFile, stat
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
-from app.core.files import FileStorage, LocalStorage
+from app.core.files import FileStorage
+from app.core.storage import document_storage
 from app.modules.auth.auth_service import AuthContext
 from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
 from app.modules.auth.organization_logo import OrganizationLogoService
@@ -32,7 +33,7 @@ UPLOAD_ERRORS: dict[int | str, dict[str, Any]] = {
 
 
 def get_logo_storage(settings: SettingsDep) -> FileStorage:
-    return LocalStorage(settings.storage_dir)
+    return document_storage(settings)
 
 
 def get_logo_service(

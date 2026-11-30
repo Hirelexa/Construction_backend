@@ -8,7 +8,6 @@ permission and limit.
 import uuid
 from collections.abc import AsyncIterator
 from datetime import date
-from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, unquote
@@ -41,7 +40,7 @@ from app.modules.marketing.schemas import (
     SummaryOut,
 )
 from app.modules.marketing.service import MarketingService
-from app.modules.marketing.storage import LocalFileStorage
+from app.modules.marketing.storage import marketing_storage
 
 router = APIRouter(
     prefix="/projects/{project_id}/marketing",
@@ -64,7 +63,7 @@ CHUNK = 64 * 1024
 def get_service(session: SessionDep, settings: SettingsDep) -> MarketingService:
     return MarketingService(
         session,
-        LocalFileStorage(Path(settings.marketing_storage_dir)),
+        marketing_storage(settings),
         low_volume=settings.marketing_low_volume_leads,
         max_age_days=settings.marketing_max_spend_age_days,
     )

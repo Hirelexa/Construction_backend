@@ -23,8 +23,8 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 
 from app.api.deps import EmailSenderDep, SessionDep
 from app.core.errors import ErrorResponse, NotFoundError
-from app.core.files import LocalStorage
 from app.core.pagination import Page, PageParams, PageQuery
+from app.core.storage import document_storage
 from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
 from app.modules.outreach.assets import AssetService, LinkService
 from app.modules.outreach.consents import BulkConsentService, ConsentService, UnsubscribeService
@@ -406,7 +406,7 @@ async def unsubscribe(
 
 
 def asset_service(session: SessionDep, settings: SettingsDep) -> AssetService:
-    return AssetService(session, LocalStorage(settings.storage_dir))
+    return AssetService(session, document_storage(settings))
 
 
 Assets = Annotated[AssetService, Depends(asset_service)]
@@ -524,7 +524,7 @@ async def open_link(
 ) -> RedirectResponse | StreamingResponse:
     """Public: the tracked link to a content item in a message. Records the first open, then
     redirects to the page or serves the file."""
-    storage = LocalStorage(settings.storage_dir)
+    storage = document_storage(settings)
     opened = await LinkService(session, settings, storage).open(token, client.ip)
     if opened.url is not None:
         return RedirectResponse(opened.url, status_code=status.HTTP_302_FOUND)

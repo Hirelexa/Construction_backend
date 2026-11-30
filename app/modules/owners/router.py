@@ -27,7 +27,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
-from app.core.files import FileStorage, LocalStorage
+from app.core.files import FileStorage
+from app.core.storage import document_storage
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
@@ -99,7 +100,7 @@ def get_vault(settings: SettingsDep) -> PanVault:
 
 
 def get_storage(settings: SettingsDep) -> FileStorage:
-    return LocalStorage(settings.storage_dir)
+    return document_storage(settings)
 
 
 VaultDep = Annotated[PanVault, Depends(get_vault)]
