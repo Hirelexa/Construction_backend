@@ -349,7 +349,7 @@ class MarketingService:
             return "Built in"
         if kind == "digital":
             return "Connected" if has_intake_key else "Not connected"
-        return "Manual"
+        return "Connected" if has_intake_key else "Manual"
 
     # --- reading spend -------------------------------------------------------------------------
 

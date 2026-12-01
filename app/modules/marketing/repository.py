@@ -155,11 +155,14 @@ class MarketingRepository:
     async def connected_sources(
         self, organization_id: uuid.UUID, project_id: uuid.UUID
     ) -> set[str]:
-        """Sources that have an active intake key in this project: leads arrive automatically."""
+        """Sources that have an active intake key or capture form in this project."""
         result = await self.session.execute(
             text(
                 "SELECT DISTINCT source_id::text FROM intake_keys "
-                "WHERE organization_id = :org AND project_id = :project AND revoked_at IS NULL"
+                "WHERE organization_id = :org AND project_id = :project AND revoked_at IS NULL "
+                "UNION "
+                "SELECT DISTINCT source_id::text FROM lead_capture_forms "
+                "WHERE organization_id = :org AND project_id = :project AND is_active IS TRUE"
             ),
             {"org": organization_id, "project": project_id},
         )

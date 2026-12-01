@@ -34,6 +34,9 @@ from app.modules.leads.schemas import (
     ActionResult,
     ActivityCreate,
     ActivityOut,
+    CaptureFormCreate,
+    CaptureFormOut,
+    CaptureFormUpdate,
     CityName,
     CreateResult,
     ImportReport,
@@ -79,6 +82,9 @@ Exporter = require_permission("sales:export")
 Importer = require_permission("sales:import")
 SourceManager = require_permission("sales:sources")
 ChannelConnector = require_any_permission("sales:sources", "marketing:connect")
+FormViewer = require_any_permission(
+    "sales:view", "marketing:view", "sales:sources", "marketing:connect"
+)
 # Merge moves ownership, so it needs both.
 Merger = require_permission("sales:edit", "sales:assign")
 
@@ -466,7 +472,7 @@ async def merge_leads(
 # --- round robin rules and intake keys ------------------------------------------------------------
 
 
-@router.get("/lead-sources/rules", response_model=RulesOut, dependencies=[Viewer])
+@router.get("/lead-sources/rules", response_model=RulesOut, dependencies=[FormViewer])
 async def get_rules(
     project_id: uuid.UUID, service: SourceServiceDep, auth: CurrentAuth
 ) -> RulesOut:
@@ -518,4 +524,68 @@ async def revoke_intake_key(
     client: ClientDep,
 ) -> Response:
     await service.revoke_key(auth, client, project_id, source_id, key_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- public capture forms & QR destinations -------------------------------------------------------
+
+
+@router.get("/lead-forms", response_model=list[CaptureFormOut], dependencies=[FormViewer])
+async def list_capture_forms(
+    project_id: uuid.UUID,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    source_id: uuid.UUID | None = None,
+) -> list[CaptureFormOut]:
+    """Lead capture forms & QR code links for this project, optionally filtered by source."""
+    return await service.list_forms(auth, project_id, source_id=source_id)
+
+
+@router.post(
+    "/lead-sources/{source_id}/forms",
+    response_model=CaptureFormOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[ChannelConnector],
+)
+async def create_capture_form(
+    project_id: uuid.UUID,
+    source_id: uuid.UUID,
+    data: CaptureFormCreate,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> CaptureFormOut:
+    """Create a shareable public lead form & QR destination bound to one source and project."""
+    return await service.create_form(auth, client, project_id, source_id, data)
+
+
+@router.patch(
+    "/lead-forms/{form_id}",
+    response_model=CaptureFormOut,
+    dependencies=[ChannelConnector],
+)
+async def update_capture_form(
+    project_id: uuid.UUID,
+    form_id: uuid.UUID,
+    data: CaptureFormUpdate,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> CaptureFormOut:
+    return await service.update_form(auth, client, project_id, form_id, data)
+
+
+@router.delete(
+    "/lead-forms/{form_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[ChannelConnector],
+)
+async def delete_capture_form(
+    project_id: uuid.UUID,
+    form_id: uuid.UUID,
+    service: SourceServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.delete_form(auth, client, project_id, form_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

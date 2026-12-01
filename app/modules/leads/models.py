@@ -237,6 +237,44 @@ class IntakeKey(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class LeadCaptureForm(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A public form / QR code destination bound to one source in one project."""
+
+    __tablename__ = "lead_capture_forms"
+    __table_args__ = (
+        CheckConstraint("char_length(btrim(name)) >= 1", name="name"),
+        CheckConstraint("submissions_count >= 0", name="submissions"),
+        Index("ix_lead_capture_forms_org_project", "organization_id", "project_id", "source_id"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_capture_forms_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["source_id", "organization_id"],
+            ["lead_sources.id", "lead_sources.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_capture_forms_source_id_lead_sources",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(String(100))
+    token: Mapped[str] = mapped_column(String(64), unique=True)
+    campaign: Mapped[str | None] = mapped_column(String(200))
+    headline: Mapped[str] = mapped_column(String(200), server_default="", default="")
+    subtitle: Mapped[str] = mapped_column(String(500), server_default="", default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    submissions_count: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    last_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
 class LeadCounter(Base):
     """Allocates readable per-organization lead numbers. Never reused, never counted."""
 
