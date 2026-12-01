@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.file_links import FileLinkOut, issue_link
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.marketing.errors import (
     IdempotencyKeyReusedError,
@@ -349,7 +350,7 @@ class MarketingService:
             return "Built in"
         if kind == "digital":
             return "Connected" if has_intake_key else "Not connected"
-        return "Manual"
+        return "Connected" if has_intake_key else "Manual"
 
     # --- reading spend -------------------------------------------------------------------------
 
@@ -728,6 +729,19 @@ class MarketingService:
         if asset is None:
             raise NotFoundError("Marketing asset not found.")
         return asset
+
+    async def asset_link(
+        self, auth: AuthContext, project_id: uuid.UUID, asset_id: uuid.UUID, *, ttl_seconds: int
+    ) -> FileLinkOut:
+        """A short-lived direct link to a brochure or image (or the answer to stream it)."""
+        asset = await self.asset_for_download(auth, project_id, asset_id)
+        return await issue_link(
+            self.storage,
+            asset.storage_key,
+            file_name=asset.file_name,
+            content_type=asset.content_type,
+            ttl_seconds=ttl_seconds,
+        )
 
     async def remove_asset(
         self,

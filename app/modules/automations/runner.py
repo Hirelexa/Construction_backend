@@ -166,6 +166,23 @@ class AutomationRunner:
             after = ids[-1]
         return seen, total
 
+    async def run_for_event(
+        self, org: uuid.UUID, project_id: uuid.UUID, trigger_type: str
+    ) -> RunReport:
+        """Run all active automations of ``trigger_type`` in one project right away."""
+        report = RunReport()
+        ids = await self.repo.project_active_ids(org, project_id, trigger_type)
+        for automation_id in ids:
+            try:
+                part = await self.run_one(automation_id)
+            except Exception:
+                logger.exception("Automation %s could not run on %s", automation_id, trigger_type)
+                await self.session.rollback()
+                continue
+            for name in ("handled", "done", "partial", "failed", "skipped"):
+                setattr(report, name, getattr(report, name) + getattr(part, name))
+        return report
+
     async def run_one(self, automation_id: uuid.UUID, *, limit: int = PER_RUN) -> RunReport:
         """One run of one automation: up to ``limit`` leads, a batch per transaction. Nothing
         happens when it is switched off or another runner holds it right now."""

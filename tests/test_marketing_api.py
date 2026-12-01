@@ -753,17 +753,17 @@ async def test_the_type_is_checked_by_content_not_by_name_or_header(
     assert (await upload(api, mk, entry, PNG, kind="image/png", name="a.png")).status_code == 201
 
 
-async def test_a_file_over_5_mb_is_refused_even_without_a_declared_length(
+async def test_a_file_over_10_mb_is_refused_even_without_a_declared_length(
     api: AsyncClient, session: AsyncSession, app_role: AppRole, storage_dir: Path
 ) -> None:
     mk = await build(api, session, app_role)
     entry = (await add_spend(api, mk, "Google Ads"))["id"]
-    big = b"%PDF-" + b"0" * (5 * 1024 * 1024)
+    big = b"%PDF-" + b"0" * (10 * 1024 * 1024)
     assert (await upload(api, mk, entry, big)).status_code == 413
 
     async def chunks() -> AsyncIterator[bytes]:
         yield b"%PDF-"
-        for _ in range(6):
+        for _ in range(11):
             yield b"0" * (1024 * 1024)
 
     streamed = await upload(api, mk, entry, chunks())  # chunked: no Content-Length to check
@@ -888,7 +888,7 @@ async def test_marketing_assets_validate_content_and_size(
     assert (
         await upload_asset(api, mk, PNG, name="brochure.png", kind="image/jpeg")
     ).status_code == 415
-    too_big = b"%PDF-" + b"0" * (5 * 1024 * 1024)
+    too_big = b"%PDF-" + b"0" * (10 * 1024 * 1024)
     assert (await upload_asset(api, mk, too_big)).status_code == 413
     assert (await ok(await call(api, "GET", mk.path("/assets"))))["total"] == 0
 
@@ -1237,3 +1237,44 @@ async def test_the_summary_runs_a_fixed_number_of_queries(
     many = await queries()
     assert few == many
     assert len((await summary(api, mk))["rows"]) > 40
+
+
+# --- direct links ----------------------------------------------------------------------------------
+
+
+async def test_a_marketing_asset_gets_a_direct_link_in_the_bucket(
+    fake_s3: str, api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(await upload_asset(api, mk, name="Brochure é.pdf"), 201)
+    link = await ok(await call(api, "GET", mk.path(f"/assets/{made['id']}/link")))
+    assert fake_s3 in link["url"] and "/marketing/" in link["url"]
+    assert "response-content-disposition=inline" in link["url"]
+    assert "response-content-disposition=attachment" in link["download_url"]
+    assert link["content_type"] == "application/pdf" and link["file_name"] == "Brochure é.pdf"
+    # The viewer permission is enough to look, as for the download.
+    assert (
+        await call(api, "GET", mk.path(f"/assets/{made['id']}/link"), VIEWER)
+    ).status_code == 200
+
+
+async def test_a_marketing_asset_link_is_refused_for_a_removed_or_unknown_asset(
+    fake_s3: str, api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(await upload_asset(api, mk), 201)
+    await ok(await call(api, "DELETE", mk.path(f"/assets/{made['id']}")), 204)
+    gone = await call(api, "GET", mk.path(f"/assets/{made['id']}/link"))
+    assert gone.status_code == 404
+    unknown = await call(api, "GET", mk.path(f"/assets/{uuid.uuid4()}/link"))
+    assert unknown.status_code == 404
+
+
+async def test_without_a_bucket_a_marketing_asset_is_streamed(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    mk = await build(api, session, app_role)
+    made = await ok(await upload_asset(api, mk), 201)
+    link = await ok(await call(api, "GET", mk.path(f"/assets/{made['id']}/link")))
+    assert link["url"] is None
+    assert (await call(api, "GET", mk.path(f"/assets/{made['id']}/file"))).content == PDF

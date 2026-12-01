@@ -8,7 +8,6 @@ permission and limit.
 import uuid
 from collections.abc import AsyncIterator
 from datetime import date
-from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, unquote
@@ -18,6 +17,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
+from app.core.file_links import FileLinkOut
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
@@ -41,7 +41,7 @@ from app.modules.marketing.schemas import (
     SummaryOut,
 )
 from app.modules.marketing.service import MarketingService
-from app.modules.marketing.storage import LocalFileStorage
+from app.modules.marketing.storage import marketing_storage
 
 router = APIRouter(
     prefix="/projects/{project_id}/marketing",
@@ -64,7 +64,7 @@ CHUNK = 64 * 1024
 def get_service(session: SessionDep, settings: SettingsDep) -> MarketingService:
     return MarketingService(
         session,
-        LocalFileStorage(Path(settings.marketing_storage_dir)),
+        marketing_storage(settings),
         low_volume=settings.marketing_low_volume_leads,
         max_age_days=settings.marketing_max_spend_age_days,
     )
@@ -241,6 +241,20 @@ async def download_asset(
     )
 
 
+@router.get("/assets/{asset_id}/link", response_model=FileLinkOut, dependencies=[Viewer])
+async def link_asset(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    settings: SettingsDep,
+) -> FileLinkOut:
+    """A short-lived direct link to a marketing asset, so the bytes do not pass through the API."""
+    return await service.asset_link(
+        auth, project_id, asset_id, ttl_seconds=settings.file_link_ttl_seconds
+    )
+
+
 # --- writes (marketing:spend) -----------------------------------------------------------------
 
 
@@ -261,7 +275,7 @@ async def upload_asset(
 ) -> MarketingAssetOut:
     """Send PDF, PNG or JPEG bytes with the name in X-File-Name.
 
-    Uploads are streamed, up to 5 MB. Pass ``source_id`` to file it under a channel.
+    Uploads are streamed, up to 10 MB. Pass ``source_id`` to file it under a channel.
     """
     declared = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if declared not in CONTENT_TYPES:
@@ -370,7 +384,7 @@ async def add_attachment(
     x_file_name: Annotated[str | None, Header()] = None,
 ) -> AttachmentOut:
     """Send the file as the request body, with its type in ``Content-Type`` (PDF, PNG or JPEG) and
-    its name (percent-encoded) in ``X-File-Name``. It is streamed to storage, up to 5 MB."""
+    its name (percent-encoded) in ``X-File-Name``. It is streamed to storage, up to 10 MB."""
     declared = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if declared not in CONTENT_TYPES:
         raise UnsupportedMediaTypeError

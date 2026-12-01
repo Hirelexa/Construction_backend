@@ -22,6 +22,7 @@ import uuid
 from collections.abc import AsyncIterator, Collection
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import quote
 
 from app.core.errors import AppError, UnprocessableError
 
@@ -106,11 +107,21 @@ def new_key(organization_id: uuid.UUID) -> str:
     return f"{organization_id}/{uuid.uuid4().hex}"
 
 
+def content_disposition(disposition: str, name: str) -> str:
+    """``inline`` or ``attachment`` with the file name, safe for any name (RFC 6266)."""
+    fallback = _UNSAFE_NAME.sub("_", name).strip(" .") or "download"
+    return f"{disposition}; filename=\"{fallback}\"; filename*=UTF-8''{quote(name)}"
+
+
 class FileStorage(Protocol):
     async def put(self, key: str, data: bytes) -> None: ...
     def stream(self, key: str) -> AsyncIterator[bytes]: ...
     async def exists(self, key: str) -> bool: ...
     async def delete(self, key: str) -> None: ...
+    async def link(
+        self, key: str, *, file_name: str, content_type: str, disposition: str, ttl_seconds: int
+    ) -> str | None:
+        """A short-lived direct link to the file, or None when there is none (stream it)."""
 
 
 class LocalStorage:
@@ -148,6 +159,11 @@ class LocalStorage:
     async def delete(self, key: str) -> None:
         path = self._path(key)
         await asyncio.to_thread(path.unlink, missing_ok=True)
+
+    async def link(
+        self, key: str, *, file_name: str, content_type: str, disposition: str, ttl_seconds: int
+    ) -> str | None:
+        return None  # a file on disk has no address of its own: it is streamed
 
 
 # --- virus scan ---------------------------------------------------------------------------------

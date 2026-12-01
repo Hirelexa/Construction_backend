@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.file_links import FileLinkOut, issue_link, streamed
 from app.core.files import FileStorage, Upload, display_name, new_key, read_bounded
 from app.db.tenancy import bind_tenant
 from app.modules.auth.dependencies import AuthContext, ClientInfo
@@ -34,6 +35,18 @@ from app.modules.owners.schemas import DocumentLink, DocumentOut, KeysetPage
 from app.modules.projects.interface import project_exists
 
 _BOOKING_ONLY = ("agreement_signed", "sale_deed")
+# The project files that may be fetched by a short-lived direct link: sales material and the
+# Inventory drawings and layouts. Everything else (agreements, the RERA document, any other type
+# that is added later) streams through the API. An allow-list, so a new type is private by default.
+LINKABLE_DOC_TYPES = (
+    "brochure",
+    "cost_sheet",
+    "application_form",
+    "project_plan",
+    "floor_plan",
+    "unit_plan",
+    *MEDIA_DOC_TYPES,
+)
 
 __all__ = ["DocumentService", "Upload"]
 
@@ -400,6 +413,30 @@ class DocumentService:
         await self._of_project(ctx, project_id, document_id, media=media)
         doc = await self._servable(ctx.organization.id, document_id)
         return doc, self.storage.stream(doc.storage_key)
+
+    async def link_project_document(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        document_id: uuid.UUID,
+        *,
+        media: bool,
+        ttl_seconds: int,
+    ) -> FileLinkOut:
+        """How the browser may fetch one project file: a short-lived direct link for the kinds
+        on ``LINKABLE_DOC_TYPES``, otherwise the answer to stream it through the API. The same
+        checks as the download (this project's file, not deleted, virus scan clean, stored)."""
+        await self._of_project(ctx, project_id, document_id, media=media)
+        doc = await self._servable(ctx.organization.id, document_id)
+        if doc.doc_type not in LINKABLE_DOC_TYPES:
+            return streamed(doc.file_name, doc.content_type)
+        return await issue_link(
+            self.storage,
+            doc.storage_key,
+            file_name=doc.file_name,
+            content_type=doc.content_type,
+            ttl_seconds=ttl_seconds,
+        )
 
     async def delete_project_document(
         self,

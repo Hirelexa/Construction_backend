@@ -152,12 +152,40 @@ async def cancel_queued_messages(
     return Counter(stopped)
 
 
+async def record_form_consents(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    lead_id: uuid.UUID,
+    channels: Sequence[str],
+    note: str = "",
+) -> None:
+    """Record opt-in consent collected from a public capture form (keeps existing opt-outs)."""
+    repo = OutreachRepository(session)
+    for channel in channels:
+        if channel not in ("whatsapp", "sms", "email", "call"):
+            continue
+        await repo.save_consents(
+            org=org,
+            project=project,
+            lead_ids=[lead_id],
+            channel=channel,
+            status="opted_in",
+            source="form",
+            note=note[:300],
+            changed_by=None,
+            keep_opt_outs=True,
+        )
+
+
 __all__ = [
     "cancel_queued_messages",
     "channel_label",
     "channel_ready",
     "message_skip_reasons",
     "queue_lead_messages",
+    "record_form_consents",
     "skip_text",
     "template_problem",
 ]

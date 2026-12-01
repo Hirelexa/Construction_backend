@@ -15,6 +15,7 @@ WhatsApp, the website chatbot).
 import hashlib
 import hmac
 import json
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn
@@ -24,13 +25,24 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import UnauthorizedError, UnprocessableError
+from app.core.config import Settings
+from app.core.errors import NotFoundError, UnauthorizedError, UnprocessableError
 from app.core.rate_limit import Rule, consume, rate_key
-from app.db.tenancy import bind_intake_hash, bind_tenant
+from app.db.tenancy import bind_form_token, bind_intake_hash, bind_tenant
+from app.modules.automations.runner import AutomationRunner
 from app.modules.leads.capture import CaptureCommand, capture_lead
 from app.modules.leads.models import IntakeKey, LeadIntakeEvent
 from app.modules.leads.repository import LeadRepository
-from app.modules.leads.schemas import IntakePayload, IntakeResult
+from app.modules.leads.schemas import (
+    IntakePayload,
+    IntakeResult,
+    PublicFormOut,
+    PublicFormSubmit,
+    PublicFormSubmitResult,
+)
+from app.modules.outreach.interface import record_form_consents
+
+logger = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 32 * 1024
 MAX_AGE = timedelta(days=30)
@@ -46,11 +58,19 @@ class InvalidIntakeKeyError(UnauthorizedError):
 
 
 class IntakeService:
-    def __init__(self, session: AsyncSession, *, default_region: str, rate_per_minute: int) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        default_region: str,
+        rate_per_minute: int,
+        settings: Settings | None = None,
+    ) -> None:
         self.session = session
         self.repo = LeadRepository(session)
         self.region = default_region
         self.rate_per_minute = rate_per_minute
+        self.settings = settings
 
     async def receive(
         self, raw_key: str | None, body: bytes, client_ip: str | None
@@ -161,6 +181,10 @@ class IntakeService:
                 raise
             return 200, IntakeResult(outcome="duplicate", reference=str(seen.id))
         await self.session.commit()
+        if result.outcome == "created" and self.settings is not None:
+            await _trigger_lead_created(
+                self.session, self.settings, key.organization_id, key.project_id
+            )
         return (201 if result.outcome == "created" else 200), IntakeResult(
             outcome=result.outcome, reference=str(event_id)
         )
@@ -205,6 +229,158 @@ class IntakeService:
         )
         await self.session.commit()
         raise UnprocessableError(message)
+
+
+async def _trigger_lead_created(
+    session: AsyncSession,
+    settings: Settings,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+) -> None:
+    """Run active ``lead_created`` automations for a newly captured lead without failing intake."""
+    try:
+        await AutomationRunner(session, settings).run_for_event(
+            organization_id, project_id, "lead_created"
+        )
+    except Exception:
+        logger.exception("Failed running lead_created automations for project %s", project_id)
+        await session.rollback()
+
+
+class PublicFormService:
+    """Public QR and web lead capture forms (`/intake/forms/{token}`)."""
+
+    def __init__(self, session: AsyncSession, settings: Settings) -> None:
+        self.session = session
+        self.settings = settings
+        self.repo = LeadRepository(session)
+
+    async def get_form(self, token: str, client_ip: str | None) -> PublicFormOut:
+        await consume(self.session, rate_key("form-read", client_ip or "-"), [Rule(60, 60)])
+        await bind_form_token(self.session, token)
+        form = await self.repo.form_by_token(token)
+        if form is None:
+            raise NotFoundError("This enquiry form was not found.")
+        await bind_tenant(self.session, form.organization_id)
+        (
+            org_name,
+            project_name,
+            project_city,
+            source_name,
+            source_active,
+        ) = await self.repo.public_form_labels(
+            form.organization_id, form.project_id, form.source_id
+        )
+        return PublicFormOut(
+            token=form.token,
+            organization_name=org_name,
+            project_name=project_name,
+            project_city=project_city,
+            source_name=source_name,
+            campaign=form.campaign,
+            name=form.name,
+            headline=form.headline,
+            subtitle=form.subtitle,
+            is_active=bool(form.is_active and source_active),
+        )
+
+    async def submit(
+        self, token: str, body: bytes, client_ip: str | None
+    ) -> tuple[int, PublicFormSubmitResult]:
+        await consume(self.session, rate_key("form-submit", client_ip or "-"), [Rule(20, 60)])
+        await bind_form_token(self.session, token)
+        form = await self.repo.form_by_token(token)
+        if form is None:
+            raise NotFoundError("This enquiry form was not found.")
+        await bind_tenant(self.session, form.organization_id)
+
+        source = await self.repo.source(form.organization_id, form.source_id)
+        if not form.is_active or source is None or not source.is_active:
+            raise UnprocessableError("This enquiry form is currently closed.")
+
+        try:
+            decoded = json.loads(body)
+        except (ValueError, RecursionError):
+            raise UnprocessableError("Invalid submission data.") from None
+        if not isinstance(decoded, dict):
+            raise UnprocessableError("Invalid submission data.")
+        try:
+            payload = PublicFormSubmit.model_validate(decoded)
+        except ValidationError as exc:
+            first_msg = exc.errors()[0].get("msg", "Check the form fields.")
+            raise UnprocessableError(str(first_msg)) from None
+
+        first, _, last = payload.name.strip().partition(" ")
+        command = CaptureCommand(
+            organization_id=form.organization_id,
+            project_id=form.project_id,
+            via="intake",
+            source_id=form.source_id,
+            campaign=(form.campaign or "").strip()[:200] or None,
+            first_name=first.strip()[:100],
+            last_name=last.strip()[:100],
+            email=payload.email,
+            phone=payload.phone,
+            actor_label=f"form:{form.name}"[:150],
+            default_region=self.settings.default_phone_region,
+            extras={"description": payload.message or ""},
+        )
+        event_id = uuid.uuid4()
+        async with self.session.begin_nested():
+            result = await capture_lead(self.repo, command)
+            self.session.add(
+                LeadIntakeEvent(
+                    id=event_id,
+                    organization_id=form.organization_id,
+                    project_id=form.project_id,
+                    source_id=form.source_id,
+                    intake_key_id=None,
+                    external_id=None,
+                    outcome=result.outcome,
+                    lead_id=result.lead_id,
+                    error=None,
+                    payload=IntakeService._storable(
+                        {
+                            "form_id": str(form.id),
+                            "form_name": form.name,
+                            "campaign": form.campaign,
+                            **decoded,
+                        }
+                    ),
+                )
+            )
+            await self.repo.record_form_submission(form.id)
+            channels: list[str] = []
+            if payload.consent_whatsapp:
+                channels.append("whatsapp")
+            if payload.consent_call:
+                channels.append("call")
+            if channels:
+                await record_form_consents(
+                    self.session,
+                    org=form.organization_id,
+                    project=form.project_id,
+                    lead_id=result.lead_id,
+                    channels=channels,
+                    note=f"Submitted via {form.name}",
+                )
+            await self.session.flush()
+
+        await self.session.commit()
+        if result.outcome == "created":
+            await _trigger_lead_created(
+                self.session, self.settings, form.organization_id, form.project_id
+            )
+        msg = (
+            "Thank you! Your enquiry has been received and our team will reach out shortly."
+            if result.outcome == "created"
+            else "Thank you! We already have your contact details and have updated your enquiry."
+        )
+        return (201 if result.outcome == "created" else 200), PublicFormSubmitResult(
+            outcome=result.outcome,
+            reference=str(event_id),
+            message=msg,
+        )
 
 
 async def purge_intake_payloads(session: AsyncSession, *, days: int, batch: int = 1000) -> int:

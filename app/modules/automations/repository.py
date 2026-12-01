@@ -225,6 +225,23 @@ class AutomationRepository:
             statement = statement.where(Automation.id > after)
         return list(await self.session.scalars(statement.order_by(Automation.id).limit(limit)))
 
+    async def project_active_ids(
+        self, org: uuid.UUID, project_id: uuid.UUID, trigger_type: str
+    ) -> list[uuid.UUID]:
+        """Active automations for one trigger in one project."""
+        return list(
+            await self.session.scalars(
+                select(Automation.id)
+                .where(
+                    Automation.organization_id == org,
+                    Automation.project_id == project_id,
+                    Automation.trigger_type == trigger_type,
+                    Automation.active.is_(True),
+                )
+                .order_by(Automation.id)
+            )
+        )
+
     async def lock_active(self, automation_id: uuid.UUID) -> Automation | None:
         """The automation, locked for this batch, when it is switched on and no other run holds it
         (``SKIP LOCKED``: a second runner moves on instead of waiting)."""

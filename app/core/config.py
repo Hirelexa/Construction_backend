@@ -13,6 +13,7 @@ from app.core.security.encryption import parse_key_entry
 Environment = Literal["local", "test", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 CookieSameSite = Literal["lax", "strict", "none"]
+StorageBackend = Literal["local", "s3"]
 OutreachProvider = Literal["log"]
 
 # Only for local development and tests. Staging and production refuse to start with it.
@@ -149,8 +150,24 @@ class Settings(BaseSettings):
     owners_pan_keys: Annotated[list[SecretStr], NoDecode] = []
     owners_pan_hash_key: SecretStr = SecretStr(DEV_PAN_HASH_KEY)
     owners_pan_reveals_per_hour: int = Field(default=20, ge=1, le=1000)
-    # Uploaded owner documents. The directory is created on first upload. Use a mounted volume.
+    # Uploaded files (owner documents, Inventory media, logos, marketing files). "local" keeps them
+    # under STORAGE_DIR and MARKETING_STORAGE_DIR (create the directory on first upload; use a
+    # mounted volume). "s3" keeps them in the bucket below, under <S3_PREFIX>/documents/ and
+    # <S3_PREFIX>/marketing/. Without S3_ACCESS_KEY_ID the AWS default credentials are used (an IAM
+    # role on the server), which is the safer way. See docs/DEPLOYMENT.md.
     storage_dir: str = "var/storage"
+    storage_backend: StorageBackend = "local"
+    s3_bucket: str = ""
+    s3_region: str = ""
+    s3_prefix: str = ""
+    s3_access_key_id: SecretStr = SecretStr("")
+    s3_secret_access_key: SecretStr = SecretStr("")
+    s3_endpoint_url: str = ""  # only for MinIO, LocalStack or tests; empty for AWS
+    # "AES256" asks S3 to encrypt each object; empty relies on the bucket's default encryption.
+    s3_server_side_encryption: Literal["AES256", ""] = "AES256"
+    # How long a direct link to a (non-sensitive) file in the bucket works, in seconds. Sensitive
+    # files are never linked: they stream through the API. See app/core/file_links.py.
+    file_link_ttl_seconds: int = Field(default=120, ge=30, le=900)
     kyc_two_person: bool = True  # the verifier of KYC cannot be the uploader
     # Erasure requests: days after a customer is archived before it can be anonymised. Set by the
     # company's legal adviser; the default is 8 years, the usual Indian record-keeping period.
@@ -242,6 +259,27 @@ class Settings(BaseSettings):
     def _check_cookie(self) -> Self:
         if self.auth_cookie_samesite == "none" and not self.auth_cookie_secure:
             raise ValueError("AUTH_COOKIE_SAMESITE=none requires AUTH_COOKIE_SECURE=true")
+        return self
+
+    @model_validator(mode="after")
+    def _check_storage(self) -> Self:
+        if self.storage_backend != "s3":
+            return self
+        missing = [
+            name
+            for name, value in (("S3_BUCKET", self.s3_bucket), ("S3_REGION", self.s3_region))
+            if not value.strip()
+        ]
+        if missing:
+            raise ValueError(f"STORAGE_BACKEND=s3 requires {' and '.join(missing)}")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*|", self.s3_prefix):
+            raise ValueError(
+                "S3_PREFIX must be folder names separated by '/', with no leading or trailing '/'"
+            )
+        if bool(self.s3_access_key_id.get_secret_value()) != bool(
+            self.s3_secret_access_key.get_secret_value()
+        ):
+            raise ValueError("S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must be set together")
         return self
 
     @model_validator(mode="after")

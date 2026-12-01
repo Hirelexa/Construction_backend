@@ -27,7 +27,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
-from app.core.files import FileStorage, LocalStorage
+from app.core.file_links import FileLinkOut
+from app.core.files import FileStorage
+from app.core.storage import document_storage
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
@@ -99,7 +101,7 @@ def get_vault(settings: SettingsDep) -> PanVault:
 
 
 def get_storage(settings: SettingsDep) -> FileStorage:
-    return LocalStorage(settings.storage_dir)
+    return document_storage(settings)
 
 
 VaultDep = Annotated[PanVault, Depends(get_vault)]
@@ -612,6 +614,26 @@ async def download_project_document(
     return _file(doc.file_name, doc.content_type, doc.size_bytes, stream)
 
 
+@router.get(
+    "/projects/{project_id}/documents/{document_id}/link",
+    response_model=FileLinkOut,
+    dependencies=[ProjectFilesReader],
+    responses=CONFLICT,
+)
+async def link_project_document(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    service: DocumentsDep,
+    auth: CurrentAuth,
+    settings: SettingsDep,
+) -> FileLinkOut:
+    """A short-lived direct link for a brochure, plan or similar file; ``url`` is null for a
+    file that must be streamed from the download route (agreements, the RERA document)."""
+    return await service.link_project_document(
+        auth, project_id, document_id, media=False, ttl_seconds=settings.file_link_ttl_seconds
+    )
+
+
 @router.delete(
     "/projects/{project_id}/documents/{document_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -701,6 +723,24 @@ async def download_inventory_media(
 ) -> StreamingResponse:
     doc, stream = await service.download_project_document(auth, project_id, document_id, media=True)
     return _file(doc.file_name, doc.content_type, doc.size_bytes, stream)
+
+
+@router.get(
+    "/projects/{project_id}/inventory-media/{document_id}/link",
+    response_model=FileLinkOut,
+    dependencies=[MediaReader],
+    responses=CONFLICT,
+)
+async def link_inventory_media(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    service: DocumentsDep,
+    auth: CurrentAuth,
+    settings: SettingsDep,
+) -> FileLinkOut:
+    return await service.link_project_document(
+        auth, project_id, document_id, media=True, ttl_seconds=settings.file_link_ttl_seconds
+    )
 
 
 @router.delete(

@@ -61,6 +61,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "Idempotency-Key",
                 "If-None-Match",
                 "X-Intake-Key",
+                # The file's name, sent with the raw bytes of a marketing asset, a spend invoice
+                # and a bank statement. Without it the browser's preflight is refused and the
+                # upload never starts ("Cannot reach the server").
+                "X-File-Name",
+                "X-Support-Key",
             ],
             expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition", "ETag"],
         )
