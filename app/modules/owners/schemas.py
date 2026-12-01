@@ -81,6 +81,7 @@ class CustomerFields(_In):
     full_name: Name | None = None
     relation_type: Literal["son_of", "daughter_of", "wife_of", "husband_of"] | None = None
     relative_name: Name | None = None
+    occupation: Annotated[str, StringConstraints(max_length=100)] | None = None
     email: (
         Annotated[str, StringConstraints(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
         | None
@@ -140,6 +141,7 @@ class CustomerOut(_Out):
     full_name: str
     relation_type: str | None = None
     relative_name: str | None = None
+    occupation: str | None = None
     email: str | None
     phone: str | None
     alternate_phone: str | None

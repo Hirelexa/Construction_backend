@@ -31,6 +31,7 @@ def customer_out(customer: Customer, *, units: int = 0) -> CustomerOut:
         full_name=customer.full_name,
         relation_type=customer.relation_type,
         relative_name=customer.relative_name,
+        occupation=customer.occupation,
         email=customer.email,
         phone=customer.phone_e164,
         alternate_phone=customer.alternate_phone,

@@ -136,8 +136,10 @@ def get_documents(
     return DocumentService(session, storage, links)
 
 
-def get_contracts(session: SessionDep, storage: StorageDep) -> ContractService:
-    return ContractService(session, storage)
+def get_contracts(
+    session: SessionDep, storage: StorageDep, vault: Annotated[PanVault, Depends(get_vault)]
+) -> ContractService:
+    return ContractService(session, storage, vault)
 
 
 CustomersDep = Annotated[CustomerService, Depends(get_customers)]

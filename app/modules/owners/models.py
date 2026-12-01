@@ -159,6 +159,7 @@ class Customer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # "Son of", "Daughter of", "Wife of" or "Husband of", and the name of that person.
     relation_type: Mapped[str | None] = mapped_column(String(12))
     relative_name: Mapped[str | None] = mapped_column(String(200))
+    occupation: Mapped[str | None] = mapped_column(String(100))  # printed in the AOS
     email: Mapped[str | None] = mapped_column(CITEXT)
     phone_e164: Mapped[str | None] = mapped_column(String(20))
     alternate_phone: Mapped[str | None] = mapped_column(String(20))

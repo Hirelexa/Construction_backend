@@ -16,7 +16,9 @@ from decimal import Decimal
 from typing import Any
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.textpdf import make_pdf
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_system_audit
+from app.modules.finance import demand
 from app.modules.finance.base import FinanceBase, check_key, request_hash
 from app.modules.finance.common import (
     decode_cursor,
@@ -263,7 +265,9 @@ class BillingService(FinanceBase):
                 raise UnprocessableError(f"Milestone {m.seq} ({m.name}) needs a date.")
 
         await self.repo.delete_booking_milestones(booking_id)
-        agreed = Decimal(booking.agreement_value)
+        # The stages are shares of the price before GST: the GST in the agreement value (its
+        # "GST (...)" charge line) is added back on each invoice at the booking's rate.
+        agreed = Decimal(booking.agreement_value) - Decimal(booking.gst_in_value or 0)
         running = Decimal(0)
         for index, m in enumerate(items):
             last = index == len(items) - 1
@@ -330,7 +334,7 @@ class BillingService(FinanceBase):
                 row.project_id,
                 milestone,
                 by=auth.user.id if auth else None,
-                tax_percent=self.default_tax,
+                tax_percent=None,
             )
             if invoice is not None:
                 done += 1
@@ -360,10 +364,11 @@ class BillingService(FinanceBase):
         milestone: BookingMilestone,
         *,
         by: uuid.UUID | None,
-        tax_percent: Decimal,
+        tax_percent: Decimal | None,
     ) -> Invoice | None:
         """Complete the milestone and raise its invoice in the same transaction. If it was completed
-        already, return its live invoice (the same one), and raise nothing."""
+        already, return its live invoice (the same one), and raise nothing. ``tax_percent`` None
+        uses the booking's GST rate (the booking form's), or the default rate without one."""
         completed = await self.repo.complete_milestone(milestone.id, by)
         existing = await self.repo.live_invoice_for_milestone(milestone.id)
         if existing is not None:
@@ -375,6 +380,10 @@ class BillingService(FinanceBase):
         if project is None or booking is None:
             return None
         issued = project.today
+        if tax_percent is None:
+            tax_percent = (
+                Decimal(booking.gst_rate) if booking.gst_rate is not None else self.default_tax
+            )
         return await self._new_invoice(
             org,
             project_id,
@@ -422,9 +431,7 @@ class BillingService(FinanceBase):
                     project_id,
                     m,
                     by=auth.user.id,
-                    tax_percent=data.tax_percent
-                    if data.tax_percent is not None
-                    else self.default_tax,
+                    tax_percent=data.tax_percent,
                 )
                 if invoice is None:
                     skipped.append(Skipped(id=mid, reason="Already completed."))
@@ -677,6 +684,47 @@ class BillingService(FinanceBase):
             timeline=[TimelineEntry.model_validate(dict(t._mapping)) for t in timeline],
             reminders=[ReminderOut.model_validate(r, from_attributes=True) for r in reminders],
         )
+
+    async def demand_letter(
+        self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID
+    ) -> tuple[str, bytes]:
+        """The demand letter for one invoice, as a PDF, with its file name."""
+        await self.project(auth, project_id)
+        row = await self.repo.demand_context(auth.organization.id, project_id, invoice_id)
+        if row is None:
+            raise NotFoundError("Invoice not found.")
+        if row.voided_at is not None:
+            raise ConflictError("A voided invoice has no demand letter.")
+        account = (
+            row.collection_account_name,
+            row.collection_account_no,
+            row.collection_ifsc,
+            row.collection_bank,
+            row.collection_branch,
+        )
+        if not all(account):
+            raise UnprocessableError(
+                "Set the project's collection account (name, number, IFSC, bank and branch) in "
+                "the project settings first."
+            )
+        text = demand.letter(
+            demand.Demand(
+                issued_on=row.issued_on,
+                due_date=row.due_date,
+                buyers=[row.buyers or row.billed_to_name.upper()],
+                unit=row.unit_number,
+                floor=row.floor,
+                project=row.project_name,
+                stage=row.milestone_name,
+                construction_stage=row.milestone_trigger == "on_stage",
+                base=Decimal(row.taxable_amount),
+                gst=Decimal(row.tax_amount),
+                total=Decimal(row.total_amount),
+                account=demand.Account(*account),
+            )
+        )
+        name = f"Demand letter {row.unit_number} {row.issued_on:%d-%m-%Y}.pdf"
+        return name, make_pdf(text, labelled=False)
 
     # --- payments ---------------------------------------------------------------------------------
 

@@ -204,6 +204,23 @@ async def get_invoice(
     return await service.invoice_detail(auth, project_id, invoice_id)
 
 
+@router.get(
+    "/invoices/{invoice_id}/demand-letter",
+    dependencies=[Viewer],
+    responses={200: {"content": {"application/pdf": {}}}, **CONFLICT},
+)
+async def demand_letter(
+    project_id: uuid.UUID, invoice_id: uuid.UUID, service: BillingDep, auth: CurrentAuth
+) -> Response:
+    """The demand letter for the invoice, in the company's format, as a PDF."""
+    name, pdf = await service.demand_letter(auth, project_id, invoice_id)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
 @router.post(
     "/invoices",
     response_model=InvoiceDetail,

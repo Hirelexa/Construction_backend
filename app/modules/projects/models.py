@@ -30,6 +30,8 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="booking_terms",
         ),
         CheckConstraint("aos_cancellation_charge >= 0", name="aos_cancellation_charge"),
+        CheckConstraint("collection_account_no ~ '^[0-9]{6,30}$'", name="collection_account_no"),
+        CheckConstraint("collection_ifsc ~ '^[A-Z]{4}0[A-Z0-9]{6}$'", name="collection_ifsc"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -46,6 +48,12 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # terms. The charge is levied when a booking is cancelled for missing the Agreement of Sale.
     booking_terms: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
     aos_cancellation_charge: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    # The account buyers pay into, printed in full on every demand letter of the project.
+    collection_account_name: Mapped[str | None] = mapped_column(String(120))
+    collection_account_no: Mapped[str | None] = mapped_column(String(30))
+    collection_ifsc: Mapped[str | None] = mapped_column(String(11))
+    collection_bank: Mapped[str | None] = mapped_column(String(100))
+    collection_branch: Mapped[str | None] = mapped_column(String(100))
     # Reporting (marketing) uses the project's calendar days, so every day boundary agrees.
     timezone: Mapped[str] = mapped_column(
         String(50), server_default="Asia/Kolkata", default="Asia/Kolkata"

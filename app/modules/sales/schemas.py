@@ -297,6 +297,7 @@ class ApplicantIn(Strict):
     salutation: Annotated[str, Field(max_length=10)] | None = None
     relation_type: Literal["son_of", "daughter_of", "wife_of", "husband_of"] | None = None
     relative_name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    occupation: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     date_of_birth: date | None = None
     pan: Annotated[str, Field(min_length=10, max_length=10)] | None = None
     # Only the last four digits of the Aadhaar number are ever sent or kept.
@@ -324,6 +325,7 @@ class ParkingIn(Strict):
 
     type: Literal["side_by_side", "back_to_back", "open", "covered"]
     level: Literal["B1", "B2"] | None = None
+    size: Annotated[str, Field(min_length=1, max_length=40)] | None = None  # e.g. "9 x 18 ft"
     slots: Annotated[int, Field(ge=1, le=20)] = 1
     amount: PositiveMoney
 
@@ -423,6 +425,7 @@ class BookingDetail(BookingRow):
     internal_notes: str | None = None
     aos_due_on: date | None = None
     parking_level: str | None = None
+    parking_size: str | None = None
     signatures: dict[str, Any] = {}
     terms_snapshot: list[str] | None = None
     cancellation_charge: OutMoney | None = None

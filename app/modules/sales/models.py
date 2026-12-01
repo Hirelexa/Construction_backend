@@ -439,6 +439,7 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The printed form: the basement level of the parking, the sign-offs ({role: {by, name, at}}),
     # the terms the customer accepted (as worded then) and the charge levied on cancellation.
     parking_level: Mapped[str | None] = mapped_column(String(10))
+    parking_size: Mapped[str | None] = mapped_column(String(40))  # e.g. "9 x 18 ft", for the AOS
     signatures: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), default=dict
     )

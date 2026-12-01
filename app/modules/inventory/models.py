@@ -106,6 +106,10 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "maintenance_deposit IS NULL OR maintenance_deposit >= 0", name="maintenance_deposit"
         ),
         CheckConstraint("cardinality(labels) <= 20", name="labels"),
+        CheckConstraint("balcony_area >= 0", name="balcony_area"),
+        CheckConstraint("walls_area >= 0", name="walls_area"),
+        CheckConstraint("common_area >= 0", name="common_area"),
+        CheckConstraint("land_share >= 0", name="land_share"),
         UniqueConstraint("project_id", "number", name="uq_units_project_id_number"),
         UniqueConstraint("tower_id", "floor", "position", name="uq_units_tower_id_floor_position"),
         UniqueConstraint("id", "organization_id", name="uq_units_id_organization_id"),
@@ -164,6 +168,11 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     ready_to_move_in: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
     corpus_fund: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     maintenance_deposit: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    # The area statement of the Agreement of Sale (sq ft), and the undivided land share (sq yds).
+    balcony_area: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    walls_area: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    common_area: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    land_share: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     north: Mapped[str | None] = mapped_column(String(60))
     south: Mapped[str | None] = mapped_column(String(60))
     east: Mapped[str | None] = mapped_column(String(60))

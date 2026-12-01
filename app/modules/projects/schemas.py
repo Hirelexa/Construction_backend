@@ -37,6 +37,32 @@ Term = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 BookingTerms = Annotated[list[Term], Field(min_length=1, max_length=30)]
 Charge = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
 
+# The collection account printed on demand letters. Empty text clears a field.
+AccountName = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None,
+    BeforeValidator(_blank_is_none),
+]
+AccountNo = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{6,30}$")] | None,
+    BeforeValidator(_blank_is_none),
+]
+
+
+def _ifsc(value: Any) -> Any:
+    """An IFSC is written in capitals; empty means no value."""
+    value = _blank_is_none(value)
+    return value.strip().upper() if isinstance(value, str) else value
+
+
+Ifsc = Annotated[
+    Annotated[str, StringConstraints(pattern=r"^[A-Z]{4}0[A-Z0-9]{6}$")] | None,
+    BeforeValidator(_ifsc),
+]
+BankText = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None,
+    BeforeValidator(_blank_is_none),
+]
+
 Code = Annotated[
     str,
     StringConstraints(
@@ -77,6 +103,11 @@ class ProjectUpdate(BaseModel):
     # booking is cancelled for missing the Agreement of Sale (null uses the default charge).
     booking_terms: BookingTerms | None = None
     aos_cancellation_charge: Charge | None = None
+    collection_account_name: AccountName = None
+    collection_account_no: AccountNo = None
+    collection_ifsc: Ifsc = None
+    collection_bank: BankText = None
+    collection_branch: BankText = None
 
     @model_validator(mode="after")
     def _check_fields(self) -> Self:
@@ -102,6 +133,11 @@ class ProjectRead(BaseModel):
     status: ProjectStatus
     booking_terms: list[str] | None = None
     aos_cancellation_charge: Decimal | None = None
+    collection_account_name: str | None = None
+    collection_account_no: str | None = None
+    collection_ifsc: str | None = None
+    collection_bank: str | None = None
+    collection_branch: str | None = None
     created_at: datetime
     updated_at: datetime
 
