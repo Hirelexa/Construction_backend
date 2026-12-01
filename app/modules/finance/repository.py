@@ -118,7 +118,14 @@ def invoice_where(f: InvoiceFilters, today: date) -> tuple[str, dict[str, Any]]:
         parts.append("i.issued_on < :date_to")
         params["date_to"] = f.date_to
     if f.q:
-        parts.append("(i.invoice_number ILIKE :q OR i.billed_to_name ILIKE :q)")
+        # The flat too, by a sub-query, so the tiles and the list (which join different tables)
+        # both accept it.
+        parts.append(
+            "(i.invoice_number ILIKE :q OR i.billed_to_name ILIKE :q OR EXISTS ("
+            "SELECT 1 FROM bookings qb JOIN units qu ON qu.id = qb.unit_id "
+            "AND qu.organization_id = qb.organization_id WHERE qb.id = i.booking_id "
+            "AND qb.organization_id = i.organization_id AND qu.number ILIKE :q))"
+        )
         params["q"] = f"%{f.q}%"
     return (" AND " + " AND ".join(parts)) if parts else "", params
 
@@ -484,12 +491,14 @@ class FinanceRepository:
             params |= {"a_day": after[0], "a_id": after[1]}
         sql = f"""
             SELECT i.id, i.invoice_number, i.booking_id, b.booking_number, i.billed_to_name,
+                   u.number AS unit_number,
                    i.milestone_name, i.issued_on, i.due_date, i.total_amount, i.received_amount,
                    i.total_amount - i.received_amount AS balance,
                    round(i.received_amount * 100 / i.total_amount, 2) AS percent_paid,
                    {INVOICE_STATUS} AS status
               FROM invoices i
               JOIN bookings b ON b.id = i.booking_id AND b.organization_id = i.organization_id
+              LEFT JOIN units u ON u.id = b.unit_id AND u.organization_id = b.organization_id
              WHERE i.organization_id = :org AND i.project_id = :project {where}
              ORDER BY i.issued_on DESC, i.id DESC
              LIMIT :limit
@@ -524,6 +533,7 @@ class FinanceRepository:
     ) -> Row[Any] | None:
         sql = f"""
             SELECT i.id, i.invoice_number, i.booking_id, b.booking_number, i.billed_to_name,
+                   u.number AS unit_number,
                    i.milestone_name, i.issued_on, i.due_date, i.total_amount, i.received_amount,
                    i.total_amount - i.received_amount AS balance,
                    round(i.received_amount * 100 / i.total_amount, 2) AS percent_paid,
@@ -532,6 +542,7 @@ class FinanceRepository:
                    i.tax_percent, i.tax_amount, i.void_reason
               FROM invoices i
               JOIN bookings b ON b.id = i.booking_id AND b.organization_id = i.organization_id
+              LEFT JOIN units u ON u.id = b.unit_id AND u.organization_id = b.organization_id
              WHERE i.id = :id AND i.organization_id = :org AND i.project_id = :project
         """
         return (
@@ -568,12 +579,14 @@ class FinanceRepository:
     ) -> list[Row[Any]]:
         sql = f"""
             SELECT i.id, i.invoice_number, i.booking_id, b.booking_number, i.billed_to_name,
+                   u.number AS unit_number,
                    i.milestone_name, i.issued_on, i.due_date, i.total_amount, i.received_amount,
                    i.total_amount - i.received_amount AS balance,
                    round(i.received_amount * 100 / i.total_amount, 2) AS percent_paid,
                    {INVOICE_STATUS} AS status, i.milestone_id
               FROM invoices i
               JOIN bookings b ON b.id = i.booking_id AND b.organization_id = i.organization_id
+              LEFT JOIN units u ON u.id = b.unit_id AND u.organization_id = b.organization_id
              WHERE i.booking_id = :b AND i.organization_id = :org
              ORDER BY i.issued_on, i.id
         """
