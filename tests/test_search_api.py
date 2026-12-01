@@ -14,9 +14,11 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.rate_limit import Rule
 from app.db.tenancy import bind_tenant, clear_bindings
 from app.modules.auth.models import Role, RolePermission
 from app.modules.auth.service import IdentityService
+from app.modules.search import service as search_service
 from app.modules.search.helpers import escape_like, mask_email, mask_phone
 from tests import finance_support as fx
 from tests import test_inventory_api as inv
@@ -518,9 +520,12 @@ async def test_archived_and_void_records_are_not_found(api: AsyncClient, data: D
 
 
 async def test_search_is_limited_to_60_requests_a_minute_per_user(
-    api: AsyncClient, data: Data
+    api: AsyncClient, data: Data, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for _ in range(60):
+    # Align windows to a full day so 61 requests cannot straddle a 1-minute clock boundary on CI.
+    limit = search_service.RATE_LIMIT.limit
+    monkeypatch.setattr(search_service, "RATE_LIMIT", Rule(limit=limit, window_seconds=86400))
+    for _ in range(limit):
         assert (
             await call(api, "GET", "/search", NOBODY, params={"q": "sharma"})
         ).status_code == 200

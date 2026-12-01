@@ -53,6 +53,10 @@ def upgrade() -> None:
             FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
         )""")
     op.execute(
+        "CREATE INDEX ix_lead_capture_forms_organization_id "
+        "ON lead_capture_forms (organization_id)"
+    )
+    op.execute(
         "CREATE INDEX ix_lead_capture_forms_org_project "
         "ON lead_capture_forms (organization_id, project_id, source_id)"
     )
