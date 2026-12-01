@@ -329,7 +329,27 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("agreement_value > 0", name="agreement_positive"),
         CheckConstraint("token_amount <= agreement_value", name="token_within_value"),
         CheckConstraint("gst_rate >= 0 AND gst_rate <= 100", name="gst_rate"),
-        CheckConstraint("parking_type IN ('open', 'covered')", name="parking_type"),
+        CheckConstraint(
+            "parking_type IN ('open', 'covered', 'side_by_side', 'back_to_back')",
+            name="parking_type",
+        ),
+        CheckConstraint(
+            "parking_level IS NULL OR (parking_level IN ('B1', 'B2') AND parking_type IS NOT NULL)",
+            name="parking_level",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(signatures) = 'object' AND octet_length(signatures::text) <= 4096",
+            name="signatures",
+        ),
+        CheckConstraint(
+            "terms_snapshot IS NULL OR (jsonb_typeof(terms_snapshot) = 'array' "
+            "AND octet_length(terms_snapshot::text) <= 20000)",
+            name="terms_snapshot",
+        ),
+        CheckConstraint(
+            "cancellation_charge IS NULL OR (cancellation_charge >= 0 AND status = 'cancelled')",
+            name="cancellation_charge",
+        ),
         CheckConstraint("parking_slots >= 1 AND parking_slots <= 20", name="parking_slots"),
         CheckConstraint(
             "(parking_type IS NULL) = (parking_slots IS NULL)", name="parking_entitlement"
@@ -409,13 +429,21 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The booking form's terms (docs/SALES_REQUIREMENTS.md): the GST rate the server applied, the
     # parking entitlement (bays are allotted later through Inventory), and what the buyer agreed to.
     gst_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
-    parking_type: Mapped[str | None] = mapped_column(String(10))
+    parking_type: Mapped[str | None] = mapped_column(String(20))
     parking_slots: Mapped[int | None] = mapped_column(SmallInteger)
     terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     terms_accepted_by: Mapped[uuid.UUID | None] = _user()
     form_signed: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     internal_notes: Mapped[str | None] = mapped_column(String(1000))
     aos_due_on: Mapped[date | None] = mapped_column(Date)
+    # The printed form: the basement level of the parking, the sign-offs ({role: {by, name, at}}),
+    # the terms the customer accepted (as worded then) and the charge levied on cancellation.
+    parking_level: Mapped[str | None] = mapped_column(String(10))
+    signatures: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    terms_snapshot: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
+    cancellation_charge: Mapped[Decimal | None] = mapped_column(MONEY)
     created_by: Mapped[uuid.UUID | None] = _user()
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
 

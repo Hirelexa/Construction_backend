@@ -1,8 +1,16 @@
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from app.modules.projects.models import ProjectStatus
 
@@ -24,6 +32,11 @@ ReraNumber = Annotated[
     Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] | None,
     BeforeValidator(_blank_is_none),
 ]
+# One numbered term of the booking form; a project keeps at most 30 of them.
+Term = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+BookingTerms = Annotated[list[Term], Field(min_length=1, max_length=30)]
+Charge = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
+
 Code = Annotated[
     str,
     StringConstraints(
@@ -60,6 +73,10 @@ class ProjectUpdate(BaseModel):
     launch_date: date | None = None
     possession_date: date | None = None
     status: ProjectStatus | None = None
+    # The booking form's terms (null goes back to the default terms) and the charge levied when a
+    # booking is cancelled for missing the Agreement of Sale (null uses the default charge).
+    booking_terms: BookingTerms | None = None
+    aos_cancellation_charge: Charge | None = None
 
     @model_validator(mode="after")
     def _check_fields(self) -> Self:
@@ -83,6 +100,8 @@ class ProjectRead(BaseModel):
     launch_date: date | None
     possession_date: date | None
     status: ProjectStatus
+    booking_terms: list[str] | None = None
+    aos_cancellation_charge: Decimal | None = None
     created_at: datetime
     updated_at: datetime
 

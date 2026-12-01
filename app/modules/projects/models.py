@@ -1,8 +1,11 @@
 import uuid
 from datetime import date
+from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
-from sqlalchemy import Date, Enum, ForeignKey, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -21,6 +24,12 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("organization_id", "code", name="uq_projects_organization_id_code"),
         # Lets other tables hold a composite foreign key (project_id, organization_id).
         UniqueConstraint("id", "organization_id", name="uq_projects_id_organization_id"),
+        CheckConstraint(
+            "booking_terms IS NULL OR (jsonb_typeof(booking_terms) = 'array' "
+            "AND octet_length(booking_terms::text) <= 20000)",
+            name="booking_terms",
+        ),
+        CheckConstraint("aos_cancellation_charge >= 0", name="aos_cancellation_charge"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -33,6 +42,10 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     rera_number: Mapped[str | None] = mapped_column(String(60))
     launch_date: Mapped[date | None] = mapped_column(Date)
     possession_date: Mapped[date | None] = mapped_column(Date)
+    # The booking form's terms and conditions, one string per numbered term. None uses the default
+    # terms. The charge is levied when a booking is cancelled for missing the Agreement of Sale.
+    booking_terms: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
+    aos_cancellation_charge: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     # Reporting (marketing) uses the project's calendar days, so every day boundary agrees.
     timezone: Mapped[str] = mapped_column(
         String(50), server_default="Asia/Kolkata", default="Asia/Kolkata"

@@ -27,6 +27,7 @@ from app.modules.sales.schemas import (
     BookingDetail,
     BookingPage,
     BookingStatus,
+    BookingTermsOut,
     ConvertRequest,
     CostSheetCreate,
     CostSheetDetail,
@@ -399,6 +400,14 @@ async def booking_stats(
     group_by: Literal["status", "tower", "executive"] = "status",
 ) -> StatsOut:
     return await service.stats(auth, project_id, filters, group_by)
+
+
+@router.get("/bookings/terms", response_model=BookingTermsOut, dependencies=[Booker])
+async def booking_terms(
+    project_id: uuid.UUID, service: BookingServiceDep, auth: CurrentAuth
+) -> BookingTermsOut:
+    """The booking form's terms for the project (its own, or the default terms)."""
+    return await service.booking_terms(auth, project_id)
 
 
 @router.post(

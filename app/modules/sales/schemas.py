@@ -281,6 +281,12 @@ class CostSheetPage(BaseModel):
 
 # --- bookings ---------------------------------------------------------------------------------
 
+# The signature boxes of the printed booking form, in the order they are printed.
+SIGNATORIES = ("applicant_1", "applicant_2", "sales", "customer_support", "finance", "management")
+Signatory = Literal[
+    "applicant_1", "applicant_2", "sales", "customer_support", "finance", "management"
+]
+
 
 class ApplicantIn(Strict):
     """One applicant of the booking form. The first is the primary buyer. Give ``customer_id`` to
@@ -303,14 +309,29 @@ class ApplicantIn(Strict):
     state: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     postal_code: Annotated[str, Field(max_length=20)] | None = None
 
+    @model_validator(mode="after")
+    def _pan(self) -> Self:
+        # The printed form marks PAN as mandatory. An existing customer is used as it is.
+        if self.customer_id is None and self.pan is None:
+            raise ValueError("PAN is mandatory for every applicant")
+        return self
+
 
 class ParkingIn(Strict):
     """A parking entitlement sold with the flat: its price is added to the agreement value. The
-    bays themselves are allotted later through Inventory."""
+    bays themselves are allotted later through Inventory. The form sells it by basement level
+    (``level``) and bay type; ``open`` and ``covered`` are the older types, kept for old clients."""
 
-    type: Literal["open", "covered"]
+    type: Literal["side_by_side", "back_to_back", "open", "covered"]
+    level: Literal["B1", "B2"] | None = None
     slots: Annotated[int, Field(ge=1, le=20)] = 1
     amount: PositiveMoney
+
+    @model_validator(mode="after")
+    def _level(self) -> Self:
+        if self.type in ("side_by_side", "back_to_back") and self.level is None:
+            raise ValueError("Choose the basement level (B1 or B2) for the parking")
+        return self
 
 
 class CostIn(Strict):
@@ -348,6 +369,8 @@ class PaymentIn(Strict):
 class TermsIn(Strict):
     accepted: bool = False  # the customer accepted the terms and conditions
     signed: bool = False  # the form is signed by the applicant(s)
+    # The signature boxes ticked when the form is saved; the rest can be ticked later.
+    signatures: Annotated[list[Signatory], Field(max_length=6)] = []
     notes: Annotated[str, Field(min_length=1, max_length=1000)] | None = None
 
 
@@ -399,7 +422,21 @@ class BookingDetail(BookingRow):
     form_signed: bool = False
     internal_notes: str | None = None
     aos_due_on: date | None = None
+    parking_level: str | None = None
+    signatures: dict[str, Any] = {}
+    terms_snapshot: list[str] | None = None
+    cancellation_charge: OutMoney | None = None
     events: list[BookingEventOut]
+
+
+class BookingTermsOut(BaseModel):
+    """The terms the booking form shows for a project, with the AOS rules they describe."""
+
+    terms: list[str]
+    custom: bool  # the project's own terms (false: the default terms)
+    aos_days: int
+    aos_share_percent: int
+    cancellation_charge: OutMoney
 
 
 class BookingPage(BaseModel):
@@ -438,11 +475,14 @@ class DraftOut(BaseModel):
 
 
 class BookingActionRequest(Strict):
-    action: Literal["register", "cancel", "reassign", "reprice"]
+    action: Literal["register", "cancel", "reassign", "reprice", "sign"]
     booking_id: uuid.UUID
     version: Annotated[int, Field(ge=1)]
     registered_on: date | None = None  # register
     reason: Annotated[str, Field(min_length=1, max_length=300)] | None = None  # cancel
+    cancellation_charge: Money | None = None  # cancel: levied on the buyer, e.g. a missed AOS
+    role: Signatory | None = None  # sign: the signature box
+    signed: bool | None = None  # sign: tick (true) or clear (false) the box
     sales_executive_id: uuid.UUID | None = None  # reassign
     discount_amount: Money | None = None  # reprice
     charge_lines: Annotated[list[ChargeLineIn], Field(max_length=30)] | None = None  # reprice
@@ -453,6 +493,10 @@ class BookingActionRequest(Strict):
             raise ValueError("registered_on is required for register")
         if self.action == "cancel" and self.reason is None:
             raise ValueError("reason is required for cancel")
+        if self.action != "cancel" and self.cancellation_charge is not None:
+            raise ValueError("cancellation_charge is only for cancel")
+        if self.action == "sign" and (self.role is None or self.signed is None):
+            raise ValueError("role and signed are required for sign")
         if self.action == "reassign" and self.sales_executive_id is None:
             raise ValueError("sales_executive_id is required for reassign")
         if self.action == "reprice" and self.discount_amount is None and self.charge_lines is None:

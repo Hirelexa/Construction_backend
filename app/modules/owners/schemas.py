@@ -279,6 +279,9 @@ class OwnerBookingBasic(BaseModel):
     status: BookingStatus
     booked_on: date
     registered_on: date | None
+    # The Agreement of Sale is due by this date; overdue once it passes without an agreement date.
+    aos_due_on: date | None = None
+    aos_overdue: bool = False
     unit: UnitRef
     buyer_name: str
     buyer_phone: str | None

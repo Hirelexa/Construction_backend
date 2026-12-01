@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.owners.interface import shares
 from app.modules.sales.bookings import _fingerprint, _receipt_key
 from app.modules.sales.drafts import scrub
-from app.modules.sales.schemas import ApplicantIn, BookingCreate
+from app.modules.sales.schemas import ApplicantIn, BookingCreate, CostIn
+from app.modules.sales.terms import default_terms, rupees
 from tests.conftest import AppRole
 from tests.test_inventory_api import (  # noqa: F401  (fixtures)
     ADMIN,
@@ -32,6 +34,7 @@ from tests.test_inventory_api import (  # noqa: F401  (fixtures)
     world,
 )
 from tests.test_sales_api import (  # noqa: F401  (fixtures)
+    action,
     book,
     booked,
     key,
@@ -47,7 +50,8 @@ LISTED = Decimal("5000000.00")  # A-0101: 1,000 sq ft at 5,000, no floor rise, n
 
 
 def person(name: str = "Asha Rao", phone: str = "+919876543210", **extra: Any) -> dict[str, Any]:
-    return {"full_name": name, "phone": phone, **extra}
+    # PAN is mandatory on the form; each test person gets one from their phone's last digits.
+    return {"full_name": name, "phone": phone, "pan": f"ABCDE{phone[-4:]}F", **extra}
 
 
 def cheque(reference: str = "123456", amount: str = "100000.00") -> dict[str, Any]:
@@ -101,7 +105,34 @@ def test_the_request_fingerprint_never_carries_a_pan() -> None:
     )
     assert "ABCDE1234F" not in str(_fingerprint(body))
     assert _fingerprint(body)["applicants"][0]["pan"] is True
-    assert ApplicantIn.model_validate(person()).pan is None
+    assert ApplicantIn.model_validate(person()).pan == "ABCDE3210F"
+
+
+def test_pan_is_mandatory_unless_an_existing_customer_is_used() -> None:
+    no_pan = {"full_name": "Asha Rao", "phone": "+919876543210"}
+    with pytest.raises(ValueError, match="PAN is mandatory"):
+        ApplicantIn.model_validate(no_pan)
+    existing = {"full_name": "Asha Rao", "customer_id": "00000000-0000-0000-0000-000000000003"}
+    assert ApplicantIn.model_validate(existing).pan is None
+
+
+def test_basement_parking_needs_its_level() -> None:
+    body = {"unit_cost": "1.00", "parking": {"type": "back_to_back", "amount": "1.00"}}
+    with pytest.raises(ValueError, match="basement level"):
+        CostIn.model_validate(body)
+    body["parking"] = {"type": "back_to_back", "level": "B2", "amount": "1.00"}
+    assert CostIn.model_validate(body).parking is not None
+
+
+def test_the_default_terms_carry_the_company_and_the_charge() -> None:
+    terms = default_terms("Bonsai Housing", Decimal("200000.00"))
+    assert len(terms) == 8
+    assert all("{" not in t for t in terms)
+    assert "Rs. 2,00,000/-" in terms[5]
+    assert "within 15 days" in terms[5]
+    assert "Bonsai Housing" in terms[0]
+    assert rupees(Decimal("12345678.00")) == "Rs. 1,23,45,678/-"
+    assert rupees(Decimal("999.00")) == "Rs. 999/-"
 
 
 def test_the_receipt_key_is_derived_and_safe() -> None:
@@ -231,12 +262,17 @@ async def test_the_exact_body_the_frontend_form_sends_is_accepted(
                 "state": "MH",
                 "postal_code": "411001",
             },
-            {"full_name": "Karan Iyer", "relation_type": "husband_of", "phone": "+919811122244"},
+            {
+                "full_name": "Karan Iyer",
+                "relation_type": "husband_of",
+                "phone": "+919811122244",
+                "pan": "FGHIJ5678K",
+            },
         ],
         "cost": {
             "unit_cost": "6900000.00",
             "gst_rate": "5.00",
-            "parking": {"type": "covered", "slots": 2, "amount": "200000.00"},
+            "parking": {"type": "back_to_back", "level": "B2", "slots": 2, "amount": "200000.00"},
             "corpus_fund": "50000.00",
             "caution_deposit": "25000.00",
         },
@@ -248,12 +284,18 @@ async def test_the_exact_body_the_frontend_form_sends_is_accepted(
             "received_on": YESTERDAY,
             "drawee_bank": "HDFC Bank",
         },
-        "terms": {"accepted": True, "signed": True, "notes": "Wants an east view"},
+        "terms": {
+            "accepted": True,
+            "signed": True,
+            "signatures": ["applicant_1", "applicant_2", "sales"],
+            "notes": "Wants an east view",
+        },
     }
     response = await call(api, "POST", site.path("/bookings"), ADMIN, json=body, headers=key())
     created = await ok(response, 201)
     # 6,900,000 + 200,000 parking, then 5% GST on that.
     assert created["agreement_value"] == "7455000.00"
+    assert created["charge_lines"][0]["name"] == "Car parking (B2, back to back, 2 slots)"
     assert [
         p["role"]
         for p in (
@@ -266,7 +308,10 @@ async def test_the_exact_body_the_frontend_form_sends_is_accepted(
     thin = {
         "unit_id": site.units["A-0101"],
         "lead_id": other,
-        "applicants": [person("Solo Buyer", "+919811122255"), {"full_name": "No Contact"}],
+        "applicants": [
+            person("Solo Buyer", "+919811122255"),
+            {"full_name": "No Contact", "pan": "NOCON1234T"},
+        ],
     }
     refused = await call(api, "POST", site.path("/bookings"), ADMIN, json=thin, headers=key())
     assert refused.status_code == 422
@@ -317,6 +362,8 @@ async def test_the_server_refuses_what_the_screen_would_not_send(
     await refused(applicants=[person(phone="12345")])  # a bad phone, found after the booking
     await refused(applicants=[person(aadhaar_last4="12")])
     await refused(applicants=[person(relation_type="uncle_of")])
+    await refused(applicants=[{"full_name": "No Pan", "phone": "+919876500129"}])
+    await refused(cost={"parking": {"type": "side_by_side", "slots": 1, "amount": "1000.00"}})
 
 
 async def test_each_section_needs_its_own_permission(
@@ -373,7 +420,11 @@ async def test_a_matching_customer_is_offered_and_can_be_chosen(
     [existing] = await customers(api)
 
     again = await book(
-        api, site, second, "A-0102", applicants=[person("Meera I.", "+919876500151")]
+        api,
+        site,
+        second,
+        "A-0102",
+        applicants=[person("Meera I.", "+919876500151", pan="MEERA9999I")],
     )
     assert again.status_code == 409, again.text
     await session.rollback()  # what closing the request's session does in production
@@ -531,3 +582,104 @@ async def test_drafts_are_closed_to_those_who_cannot_book(api: AsyncClient, site
     assert viewer.status_code == 403
     other = await call(api, "GET", draft_path(site), "admin@beta.test")
     assert other.status_code == 404  # another organization's project
+
+
+# --- the printed form: basement parking, sign-offs, terms, the missed AOS ---------------------
+
+
+async def test_the_form_as_printed_keeps_parking_level_signatures_and_terms(
+    api: AsyncClient, site: Site, source: str
+) -> None:
+    lead_id = await lead(api, site, source, "+919876500171")
+    terms = await ok(await call(api, "GET", site.path("/bookings/terms")))
+    assert terms["custom"] is False
+    assert (terms["aos_days"], terms["aos_share_percent"]) == (15, 20)
+    assert terms["cancellation_charge"] == "200000.00"
+    assert len(terms["terms"]) == 8
+
+    created = await booked(
+        api, site, lead_id, "A-0101",
+        applicants=[person("Asha Rao", "+919876500171")],
+        cost={
+            "unit_cost": "4500000.00",
+            "parking": {"type": "back_to_back", "level": "B1", "slots": 1, "amount": "300000.00"},
+        },
+        terms={"accepted": True, "signatures": ["applicant_1", "sales"]},
+    )  # fmt: skip
+    assert (created["parking_type"], created["parking_level"]) == ("back_to_back", "B1")
+    assert created["charge_lines"][0]["name"] == "Car parking (B1, back to back, 1 slot)"
+    assert sorted(created["signatures"]) == ["applicant_1", "sales"]
+    assert created["signatures"]["sales"]["name"]
+    assert created["form_signed"] is True  # the first applicant signed
+    assert created["terms_snapshot"] == terms["terms"]
+
+    # Finance signs later; a box can be cleared again. Each change needs the current version.
+    signed = await ok(
+        await action(
+            api, site, action="sign", booking_id=created["id"], version=created["version"],
+            role="finance", signed=True,
+        )
+    )  # fmt: skip
+    assert sorted(signed["signatures"]) == ["applicant_1", "finance", "sales"]
+    cleared = await ok(
+        await action(
+            api, site, action="sign", booking_id=created["id"], version=signed["version"],
+            role="applicant_1", signed=False,
+        )
+    )  # fmt: skip
+    assert sorted(cleared["signatures"]) == ["finance", "sales"]
+    assert cleared["form_signed"] is False
+    stale = await action(
+        api, site, action="sign", booking_id=created["id"], version=created["version"],
+        role="management", signed=True,
+    )  # fmt: skip
+    assert stale.status_code == 409
+
+
+async def test_a_project_keeps_its_own_terms_and_charge(
+    api: AsyncClient, site: Site, source: str
+) -> None:
+    own = ["Term one of this project.", "Term two, naming HMDA permit 0346."]
+    project = await ok(
+        await call(
+            api, "PATCH", f"/projects/{site.project}", ADMIN,
+            json={"booking_terms": own, "aos_cancellation_charge": "150000.00"},
+        )
+    )  # fmt: skip
+    assert project["booking_terms"] == own
+    terms = await ok(await call(api, "GET", site.path("/bookings/terms")))
+    assert (terms["custom"], terms["terms"]) == (True, own)
+    assert terms["cancellation_charge"] == "150000.00"
+    # Back to the default terms.
+    await ok(
+        await call(api, "PATCH", f"/projects/{site.project}", ADMIN, json={"booking_terms": None})
+    )
+    assert (await ok(await call(api, "GET", site.path("/bookings/terms"))))["custom"] is False
+
+
+async def test_a_missed_aos_is_flagged_and_cancelled_with_the_charge(
+    api: AsyncClient, site: Site, source: str
+) -> None:
+    lead_id = await lead(api, site, source, "+919876500181")
+    late = (TODAY - timedelta(days=20)).isoformat()
+    created = await booked(api, site, lead_id, "A-0101", booked_on=late, token_amount="1000.00")
+    rows = (await ok(await call(api, "GET", site.path("/owner-bookings"))))["items"]
+    [row] = [r for r in rows if r["id"] == created["id"]]
+    assert row["aos_overdue"] is True
+    assert row["aos_due_on"] == (TODAY - timedelta(days=5)).isoformat()
+
+    cancelled = await ok(
+        await action(
+            api, site, action="cancel", booking_id=created["id"], version=created["version"],
+            reason="AOS not signed within 15 days", cancellation_charge="200000.00",
+        )
+    )  # fmt: skip
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["cancellation_charge"] == "200000.00"
+    assert cancelled["events"][0]["detail"]["cancellation_charge"] == "200000.00"
+    # The charge belongs to a cancel only.
+    other = await action(
+        api, site, action="register", booking_id=created["id"], version=cancelled["version"],
+        registered_on=TODAY.isoformat(), cancellation_charge="1.00",
+    )  # fmt: skip
+    assert other.status_code == 422

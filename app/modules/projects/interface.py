@@ -2,6 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,4 +39,32 @@ async def project_call_context(
     )
 
 
-__all__ = ["ProjectCallContext", "project_call_context", "project_exists"]
+@dataclass(frozen=True)
+class BookingTermsSettings:
+    name: str
+    terms: list[str] | None  # None: the project uses the default terms
+    cancellation_charge: Decimal | None
+
+
+async def booking_terms_settings(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> BookingTermsSettings | None:
+    """The project's own booking-form terms and AOS cancellation charge, if it has set them."""
+    project = await ProjectRepository(session).get(organization_id, project_id)
+    if project is None:
+        return None
+    terms = project.booking_terms
+    return BookingTermsSettings(
+        name=project.name,
+        terms=[str(t) for t in terms] if terms else None,
+        cancellation_charge=project.aos_cancellation_charge,
+    )
+
+
+__all__ = [
+    "BookingTermsSettings",
+    "ProjectCallContext",
+    "booking_terms_settings",
+    "project_call_context",
+    "project_exists",
+]

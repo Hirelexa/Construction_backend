@@ -586,6 +586,13 @@ class OwnersRepository:
             Booking.booked_on,
             Booking.registered_on,
             Booking.agreement_value,
+            Booking.aos_due_on,
+            # Overdue: still booked, past the AOS date, and no Agreement of Sale dated yet.
+            and_(
+                Booking.status == "booked",
+                Booking.aos_due_on < func.current_date(),
+                BookingDetails.agreement_date.is_(None),
+            ).label("aos_overdue"),
             Unit.id.label("unit_id"),
             Unit.number.label("unit_number"),
             Unit.floor.label("floor"),
