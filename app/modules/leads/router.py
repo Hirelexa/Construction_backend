@@ -56,6 +56,7 @@ from app.modules.leads.schemas import (
     RulePut,
     RulesOut,
     SourceCreate,
+    SourceKind,
     SourceList,
     SourceOut,
     SourceUpdate,
@@ -115,6 +116,7 @@ SourceServiceDep = Annotated[SourceService, Depends(get_source_service)]
 
 def lead_filters(
     source_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    source_kind: Annotated[list[SourceKind] | None, Query()] = None,
     sub_source_id: Annotated[list[uuid.UUID] | None, Query()] = None,
     partner_id: Annotated[list[uuid.UUID] | None, Query()] = None,
     campaign: Annotated[str | None, Query(max_length=200)] = None,
@@ -122,6 +124,7 @@ def lead_filters(
     qualification: Annotated[list[Qualification] | None, Query()] = None,
     rating: Annotated[list[Rating] | None, Query()] = None,
     owner_id: Annotated[list[uuid.UUID] | None, Query()] = None,
+    label: Annotated[list[str] | None, Query()] = None,
     unassigned: bool = False,
     created_from: datetime | None = None,
     created_to: datetime | None = None,
@@ -142,6 +145,7 @@ def lead_filters(
 ) -> LeadFilters:
     return LeadFilters(
         source_id=tuple(source_id or ()),
+        source_kind=tuple(source_kind or ()),
         sub_source_id=tuple(sub_source_id or ()),
         partner_id=tuple(partner_id or ()),
         campaign=(campaign or "").strip() or None,
@@ -149,6 +153,7 @@ def lead_filters(
         qualification=tuple(qualification or ()),
         rating=tuple(rating or ()),
         owner_id=tuple(owner_id or ()),
+        labels=tuple(s.strip() for s in (label or ()) if s.strip()),
         unassigned=unassigned,
         created_from=created_from,
         created_to=created_to,
