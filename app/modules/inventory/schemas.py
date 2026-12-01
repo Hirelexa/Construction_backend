@@ -240,6 +240,7 @@ class UnitDetailsUpdate(Strict):
             "walls_area",
             "common_area",
             "land_share",
+            "allocation",
             "north",
             "south",
             "east",
@@ -258,6 +259,7 @@ class UnitDetailsUpdate(Strict):
     walls_area: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
     common_area: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
     land_share: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
+    allocation: Literal["landowner", "developer"] | None = None  # whose share the flat is
     north: Side | None = None
     south: Side | None = None
     east: Side | None = None
@@ -331,6 +333,7 @@ class UnitFull(UnitGrid):
     walls_area: Decimal | None = None
     common_area: Decimal | None = None
     land_share: Decimal | None = None
+    allocation: str | None = None
     north: str | None
     south: str | None
     east: str | None
@@ -499,3 +502,5 @@ class ImportReport(BaseModel):
     unchanged: int
     skipped: list[ImportIssue]
     errors: list[ImportIssue]
+    # What the import worked out or will create, for a person to check (row 0: the whole file).
+    notes: list[ImportIssue] = []

@@ -95,6 +95,19 @@ class PaymentPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             unique=True,
             postgresql_where=text("is_default"),
         ),
+        # A tower follows at most one plan in use; a booking picks its tower's plan by itself.
+        Index(
+            "uq_payment_plans_one_per_tower",
+            "tower_id",
+            unique=True,
+            postgresql_where=text("tower_id IS NOT NULL AND is_active"),
+        ),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            ondelete="CASCADE",
+            name="fk_payment_plans_tower_id_towers",
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -102,6 +115,7 @@ class PaymentPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(100))
     is_default: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class PaymentPlanMilestone(UUIDPrimaryKeyMixin, Base):
@@ -128,6 +142,9 @@ class PaymentPlanMilestone(UUIDPrimaryKeyMixin, Base):
     percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
     trigger: Mapped[str] = mapped_column(String(15))
     due_in_days: Mapped[int] = mapped_column(SmallInteger, server_default="7", default=7)
+    # A construction stage: when it is expected to end, and the day it was completed.
+    expected_on: Mapped[date | None] = mapped_column(Date)
+    completed_on: Mapped[date | None] = mapped_column(Date)
 
 
 class BookingMilestone(UUIDPrimaryKeyMixin, Base):
@@ -157,6 +174,17 @@ class BookingMilestone(UUIDPrimaryKeyMixin, Base):
             "due_date",
             postgresql_where=text("completed_at IS NULL"),
         ),
+        ForeignKeyConstraint(
+            ["plan_id", "organization_id"],
+            ["payment_plans.id", "payment_plans.organization_id"],
+            name="fk_booking_milestones_plan_id_payment_plans",
+        ),
+        Index(
+            "ix_booking_milestones_plan",
+            "plan_id",
+            "name",
+            postgresql_where=text("plan_id IS NOT NULL AND completed_at IS NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -169,6 +197,9 @@ class BookingMilestone(UUIDPrimaryKeyMixin, Base):
     trigger: Mapped[str] = mapped_column(String(15))
     due_in_days: Mapped[int] = mapped_column(SmallInteger, server_default="7", default=7)
     due_date: Mapped[date | None] = mapped_column(Date)
+    # The plan it was copied from (completing a plan's stage reaches it) and the expected date.
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    expected_on: Mapped[date | None] = mapped_column(Date)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_by: Mapped[uuid.UUID | None] = _user()
 

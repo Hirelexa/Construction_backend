@@ -78,6 +78,10 @@ def translate_db_error(exc: Exception) -> AppError:
         ),
         "uq_payment_plans_project_id_name": ConflictError("A plan with this name already exists."),
         "uq_payment_plans_one_default": ConflictError("The project already has a default plan."),
+        "uq_payment_plans_one_per_tower": ConflictError(
+            "This tower already has a plan in use. Turn that plan off first."
+        ),
+        "fk_payment_plans_tower_id_towers": UnprocessableError("The tower was not found."),
         "uq_bank_accounts_project_id_name": ConflictError(
             "A bank account with this name already exists."
         ),

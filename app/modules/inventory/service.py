@@ -9,6 +9,7 @@ The rules that matter most:
 
 import hashlib
 import uuid
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -798,11 +799,17 @@ class InventoryService:
         raw: bytes,
         dry_run: bool,
         client: ClientInfo,
+        default_base_rate: Decimal | None = None,
+        create_missing: bool = False,
     ) -> ImportReport:
-        """Two phases: a dry run reports every problem and writes nothing; a real run is atomic."""
+        """Two phases: a dry run reports every problem and writes nothing; a real run is atomic.
+        A price sheet (the client's own columns, an Excel or a CSV) is read too; with
+        ``create_missing`` its towers and unit types are created when the project lacks them."""
         org = await self._project(ctx, project_id)
         if kind == "units":
-            report = await self._plan_units(org, project_id, raw, dry_run)
+            report = await self._plan_units(
+                org, project_id, raw, dry_run, default_base_rate, create_missing
+            )
         else:
             report = await self._plan_parking(org, project_id, raw, dry_run)
         if report.errors and not dry_run:
@@ -830,13 +837,45 @@ class InventoryService:
         return report
 
     async def _plan_units(
-        self, org: uuid.UUID, project_id: uuid.UUID, raw: bytes, dry_run: bool
+        self,
+        org: uuid.UUID,
+        project_id: uuid.UUID,
+        raw: bytes,
+        dry_run: bool,
+        default_base_rate: Decimal | None = None,
+        create_missing: bool = False,
     ) -> ImportReport:
-        rows, errors = importer.check_rows(
-            importer.parse_csv(raw, importer.UNIT_REQUIRED), importer.UnitRow
+        sheet = importer.is_price_sheet(raw)
+        table = importer.parse_table(
+            raw, importer.SHEET_REQUIRED if sheet else importer.UNIT_REQUIRED
         )
-        towers = {t.name: t for t in await self.repo.towers(org, project_id)}
-        types = {t.name: t for t in await self.repo.unit_types(org, project_id)}
+        extras: dict[int, importer.SheetExtras] = {}
+        said: Counter[str] = Counter()
+        if sheet:
+            if default_base_rate is None and not any(v.get("basic_rate") for _, v in table):
+                raise UnprocessableError(
+                    "The file has no basic price. Give the basic price per sq ft for the import."
+                )
+            converted: list[tuple[int, dict[str, str]]] = []
+            for line, cells in table:
+                out, sheet_extras = importer.sheet_unit(cells, default_base_rate)
+                converted.append((line, out))
+                extras[line] = sheet_extras
+                said.update(sheet_extras.notes)
+            table = converted
+        rows, errors = importer.check_rows(table, importer.UnitRow)
+        towers: dict[str, Any] = {t.name: t for t in await self.repo.towers(org, project_id)}
+        types: dict[str, Any] = {t.name: t for t in await self.repo.unit_types(org, project_id)}
+        if sheet:  # a sheet's "A" is the project's "Tower A"
+            by_key = {importer.tower_key(name): name for name in towers}
+            rows = [
+                (line, row)
+                if row.tower in towers or importer.tower_key(row.tower) not in by_key
+                else (line, row.model_copy(update={"tower": by_key[importer.tower_key(row.tower)]}))
+                for line, row in rows
+            ]
+        if create_missing:
+            await self._create_missing(org, project_id, rows, towers, types, said, dry_run)
         existing = await self.repo.units_by_number(org, project_id, [r.number for _, r in rows])
         seen_numbers: dict[str, int] = {}
         seen_places: dict[tuple[str, int, int], int] = {}
@@ -876,6 +915,21 @@ class InventoryService:
                 "view_charge_amount": row.view_charge_amount,
             }
             unit = existing.get(row.number)
+            found = extras.get(line)
+            if found is not None:  # what a price sheet says beyond the app's columns
+                for key in (
+                    "corpus_fund",
+                    "maintenance_deposit",
+                    "is_mortgaged",
+                    "is_corner",
+                    "ready_to_move_in",
+                    "allocation",
+                ):
+                    if getattr(found, key) is not None:
+                        values[key] = getattr(found, key)
+                if found.labels:
+                    kept = list(unit.labels or []) if unit is not None else []
+                    values["labels"] = list(dict.fromkeys([*kept, *found.labels]))[:20]
             if unit is None:
                 created += 1
                 if not dry_run:
@@ -899,16 +953,51 @@ class InventoryService:
                         setattr(unit, k, v)
                     unit.version += 1
         errors.sort(key=lambda e: e.row)
+        notes = [
+            ImportIssue(row=0, message=f"{count} flat(s): {message}" if count > 1 else message)
+            for message, count in said.items()
+        ]
         return ImportReport(
             kind="units", dry_run=dry_run, ok=not errors, created=created, updated=updated,
-            unchanged=unchanged, skipped=skipped, errors=errors,
+            unchanged=unchanged, skipped=skipped, errors=errors, notes=notes,
         )  # fmt: skip
+
+    async def _create_missing(
+        self,
+        org: uuid.UUID,
+        project_id: uuid.UUID,
+        rows: list[Any],
+        towers: dict[str, Any],
+        types: dict[str, Any],
+        said: Counter[str],
+        dry_run: bool,
+    ) -> None:
+        """Towers (as tall as their highest floor in the file) and unit types the project lacks.
+        A dry run only says what it would create."""
+        floors: dict[str, int] = {}
+        for _, row in rows:
+            if row.tower not in towers:
+                floors[row.tower] = max(floors.get(row.tower, 0), row.floor, 1)
+        for name, height in floors.items():
+            said[f"tower '{name}' is created with {height} floors"] += 1
+            tower = Tower(organization_id=org, project_id=project_id, name=name, floors=height)
+            if not dry_run:
+                self.session.add(tower)
+            towers[name] = tower
+        for name in dict.fromkeys(row.unit_type for _, row in rows if row.unit_type not in types):
+            said[f"unit type '{name}' is created"] += 1
+            utype = UnitType(organization_id=org, project_id=project_id, name=name)
+            if not dry_run:
+                self.session.add(utype)
+            types[name] = utype
+        if not dry_run and (floors or types):
+            await self.session.flush()
 
     async def _plan_parking(
         self, org: uuid.UUID, project_id: uuid.UUID, raw: bytes, dry_run: bool
     ) -> ImportReport:
         rows, errors = importer.check_rows(
-            importer.parse_csv(raw, importer.PARKING_REQUIRED), importer.ParkingRow
+            importer.parse_table(raw, importer.PARKING_REQUIRED), importer.ParkingRow
         )
         areas = {a.name: a for a in await self.repo.parking_areas(org, project_id)}
         existing = await self.repo.slots_by_key(org, [a.id for a in areas.values()])

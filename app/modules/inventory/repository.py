@@ -148,6 +148,7 @@ _FULL: tuple[Any, ...] = (
     Unit.walls_area,
     Unit.common_area,
     Unit.land_share,
+    Unit.allocation,
     Unit.north,
     Unit.south,
     Unit.east,
