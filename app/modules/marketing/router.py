@@ -275,7 +275,7 @@ async def upload_asset(
 ) -> MarketingAssetOut:
     """Send PDF, PNG or JPEG bytes with the name in X-File-Name.
 
-    Uploads are streamed, up to 5 MB. Pass ``source_id`` to file it under a channel.
+    Uploads are streamed, up to 10 MB. Pass ``source_id`` to file it under a channel.
     """
     declared = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if declared not in CONTENT_TYPES:
@@ -384,7 +384,7 @@ async def add_attachment(
     x_file_name: Annotated[str | None, Header()] = None,
 ) -> AttachmentOut:
     """Send the file as the request body, with its type in ``Content-Type`` (PDF, PNG or JPEG) and
-    its name (percent-encoded) in ``X-File-Name``. It is streamed to storage, up to 5 MB."""
+    its name (percent-encoded) in ``X-File-Name``. It is streamed to storage, up to 10 MB."""
     declared = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if declared not in CONTENT_TYPES:
         raise UnsupportedMediaTypeError

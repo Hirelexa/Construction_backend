@@ -65,6 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # and a bank statement. Without it the browser's preflight is refused and the
                 # upload never starts ("Cannot reach the server").
                 "X-File-Name",
+                "X-Support-Key",
             ],
             expose_headers=["X-Request-ID", "Retry-After", "Content-Disposition", "ETag"],
         )
