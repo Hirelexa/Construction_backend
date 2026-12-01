@@ -553,3 +553,37 @@ class BookingEvent(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
     )
+
+
+class SalesTarget(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """How many flats a tower is to sell in a month (the first day of the month), and the
+    average price per sq ft aimed for. Units not sold are added to the next month's target."""
+
+    __tablename__ = "sales_targets"
+    __table_args__ = (
+        UniqueConstraint("tower_id", "month", name="uq_sales_targets_tower_id_month"),
+        CheckConstraint("extract(day FROM month) = 1", name="month"),
+        CheckConstraint("target_units >= 0", name="target_units"),
+        CheckConstraint("avg_price >= 0", name="avg_price"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_sales_targets_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            ondelete="CASCADE",
+            name="fk_sales_targets_tower_id_towers",
+        ),
+        Index("ix_sales_targets_project_month", "project_id", "month"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    tower_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    month: Mapped[date] = mapped_column(Date)
+    target_units: Mapped[int] = mapped_column(SmallInteger)
+    avg_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    updated_by: Mapped[uuid.UUID | None] = _user()

@@ -505,3 +505,80 @@ class BookingActionRequest(Strict):
         if self.action == "reprice" and self.discount_amount is None and self.charge_lines is None:
             raise ValueError("send discount_amount or charge_lines for reprice")
         return self
+
+
+# --- sales targets and receivables -------------------------------------------------------------
+
+MonthText = Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
+
+
+class TargetIn(Strict):
+    """One tower's target for one month. Zero units and no price clears it."""
+
+    tower_id: uuid.UUID
+    month: MonthText
+    target_units: Annotated[int, Field(ge=0, le=9999)]
+    avg_price: Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)] | None = None
+
+
+class TargetsSave(Strict):
+    items: Annotated[list[TargetIn], Field(min_length=1, max_length=600)]
+
+
+class TargetTower(BaseModel):
+    id: uuid.UUID
+    name: str
+    flats: int
+
+
+class TargetCell(BaseModel):
+    tower_id: uuid.UUID
+    month: str
+    target_units: int
+    avg_price: OutMoney | None
+
+
+class TargetsOut(BaseModel):
+    months: list[str]
+    towers: list[TargetTower]
+    cells: list[TargetCell]
+
+
+class TargetReportRow(BaseModel):
+    """A tower's month (or, with no tower, all towers together)."""
+
+    tower_id: uuid.UUID | None
+    month: str
+    target: int  # set for the month
+    target_avg_price: OutMoney | None
+    carried_in: int  # not sold the month before, added to this month
+    effective_target: int
+    sold: int
+    shortfall: int  # carried to the next month
+    sale_value: OutMoney  # the agreement values of the month's bookings
+    avg_price: OutMoney | None  # the flats' price per sq ft sold (before parking and GST)
+    available: int  # flats not yet sold when the month starts
+    not_achievable: bool  # the target is more than the flats left
+    cumulative_sold: int
+    cumulative_value: OutMoney
+
+
+class ReceivableRow(BaseModel):
+    month: str
+    expected_booking: OutMoney  # booking and AOS instalments (due on booking)
+    expected_work: OutMoney  # construction stages, by their (expected) completion
+    expected_other: OutMoney  # agreement, registration, dates and invoices raised by hand
+    expected_total: OutMoney
+    received: OutMoney
+    cumulative_expected: OutMoney  # everything due up to the month's end, since the start
+    cumulative_received: OutMoney
+    outstanding: OutMoney  # the receivable check: due so far less received so far
+
+
+class TargetReport(BaseModel):
+    months: list[str]
+    towers: list[TargetTower]
+    rows: list[TargetReportRow]
+    totals: list[TargetReportRow]
+    receivables: list[ReceivableRow]
+    unscheduled_work: OutMoney  # stages with no expected date yet
