@@ -357,3 +357,53 @@ async def test_a_phone_is_still_one_lead_across_lists(api: AsyncClient, site: Se
     expo = await make_list(api, site)
     result = await add_members(api, site, expo["id"], [first["lead_id"], again["lead_id"]])
     assert result == {"added": 1, "already_in_list": 0, "skipped": 0}
+
+
+async def test_source_kind_label_filters_multi_list_segment_and_engagement_fields(
+    api: AsyncClient, site: Setup
+) -> None:
+    offline = await ok(
+        await call(
+            api, "POST", "/lead-sources", ADMIN, json={"name": "Expo Stall", "kind": "offline"}
+        ),
+        201,
+    )
+    _, lead_a = await add(
+        api, site, phone="+919876500201", source_id=offline["id"], labels=["VIP", "Physical"]
+    )
+    _, lead_b = await add(api, site, phone="+919876500202", labels=["DigitalOnly"])
+    await ok(
+        await call(
+            api,
+            "POST",
+            site.path(f"/leads/{lead_a['lead_id']}/activities"),
+            ADMIN,
+            json={"type": "note", "detail": "Replied on WhatsApp for Sunday visit"},
+        ),
+        201,
+    )
+
+    assert await members(api, site, "source_kind=offline") == [lead_a["lead_id"]]
+    assert await members(api, site, "label=VIP") == [lead_a["lead_id"]]
+
+    rows = (await ok(await call(api, "GET", site.path("/leads?source_kind=offline"), ADMIN)))[
+        "items"
+    ]
+    assert len(rows) == 1
+    assert rows[0]["source_kind"] == "offline"
+    assert rows[0]["latest_note"] == "Replied on WhatsApp for Sunday visit"
+    assert rows[0]["email_replied"] is False
+
+    l1 = await make_list(api, site, "Expo Batch 1")
+    l2 = await make_list(api, site, "Expo Batch 2")
+    await add_members(api, site, l1["id"], [lead_a["lead_id"]])
+    await add_members(api, site, l2["id"], [lead_b["lead_id"]])
+    combined = await make_segment(
+        api,
+        site,
+        {"in_lists": [l1["id"], l2["id"]], "source_kind": ["offline"]},
+        "Combined Physical",
+    )
+    assert await members(api, site, f"segment_id={combined['id']}") == [lead_a["lead_id"]]
+    in_use = await call(api, "DELETE", site.path(f"/lead-lists/{l1['id']}"), ADMIN)
+    assert in_use.status_code == 409

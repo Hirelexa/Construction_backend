@@ -393,6 +393,14 @@ class LeadRow(BaseModel):
     # Worked out from the project's scoring model when read (docs/LEAD_SCORING.md).
     score: int
     score_band: ScoreBand
+    source_kind: str | None = None
+    latest_note: str | None = None
+    latest_note_at: datetime | None = None
+    email_replied: bool = False
+    latest_whatsapp_status: str | None = None
+    latest_email_status: str | None = None
+    latest_call_outcome: str | None = None
+    latest_call_disposition: str | None = None
 
 
 class LeadPage(BaseModel):
@@ -681,6 +689,7 @@ class SegmentConditions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_id: list[uuid.UUID] | None = Field(default=None, max_length=50)
+    source_kind: list[SourceKind] | None = None
     status: list[LeadStatus] | None = None
     qualification: list[Qualification] | None = None
     rating: list[Rating | Literal["Unknown"]] | None = None  # Unknown: not rated
@@ -698,6 +707,7 @@ class SegmentConditions(BaseModel):
     site_visit: SiteVisitState | None = None
     follow_up_due: bool | None = None
     list_id: uuid.UUID | None = None
+    in_lists: list[uuid.UUID] | None = Field(default=None, max_length=20)
     budget_min: Budget | None = None  # budget at least this
     budget_max: Budget | None = None  # budget at most this
     property_types: list[PropertyType] | None = None  # looking for any of these
@@ -800,7 +810,8 @@ class SegmentRules(SegmentConditions):
         blocks: list[SegmentConditions] = [self, *(self.groups or ())]
         if self.exclude is not None:
             blocks.append(self.exclude)
-        return {b.list_id for b in blocks if b.list_id is not None}
+        used = {b.list_id for b in blocks if b.list_id is not None}
+        return used | {lid for b in blocks for lid in (b.in_lists or ())}
 
     def campaign_ids(self) -> set[uuid.UUID]:
         """Every campaign the rules use ("member of campaign"), at any level."""

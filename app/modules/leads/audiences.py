@@ -65,6 +65,7 @@ def _together(rules: SegmentConditions, now: datetime, score: Any) -> LeadFilter
     at read time. ``score`` is the project's score as SQL, used by the score conditions."""
     return LeadFilters(
         source_id=tuple(rules.source_id or ()),
+        source_kind=tuple(rules.source_kind or ()),
         status=tuple(rules.status or ()),
         qualification=tuple(rules.qualification or ()),
         rating=tuple(rules.rating or ()),
@@ -96,6 +97,7 @@ def _together(rules: SegmentConditions, now: datetime, score: Any) -> LeadFilter
         message_statuses=tuple(rules.message_status or ()),
         follow_up_due=bool(rules.follow_up_due),
         list_id=rules.list_id,
+        in_lists=tuple(rules.in_lists or ()),
         budget_min=rules.budget_min,
         budget_max=rules.budget_max,
         property_types=tuple(rules.property_types or ()),
