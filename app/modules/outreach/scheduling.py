@@ -27,7 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
-from app.core.files import ClamdScanner, LocalStorage, Scanner, TrustAllScanner
+from app.core.files import ClamdScanner, Scanner, TrustAllScanner
+from app.core.storage import document_storage
 from app.modules.auth.dependencies import (
     AuthContext,
     ClientInfo,
@@ -260,9 +261,7 @@ async def run_campaign_schedule(session: AsyncSession, settings: Settings) -> Sc
     report = ScheduleReport()
     scanner = _scanner(settings)
     if scanner is not None:
-        report.files_scanned = await scan_assets(
-            session, LocalStorage(settings.storage_dir), scanner
-        )
+        report.files_scanned = await scan_assets(session, document_storage(settings), scanner)
     calendar = await advance_campaigns(session)
     report.started, report.completed = calendar.started, calendar.completed
     repo = OutreachRepository(session)

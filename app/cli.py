@@ -44,16 +44,17 @@ import sys
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.files import ClamdScanner, LocalStorage, Scanner, TrustAllScanner
+from app.core.files import ClamdScanner, Scanner, TrustAllScanner
 from app.core.mailer import Email, build_email_sender
+from app.core.s3_tools import check_storage, copy_files_to_s3
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
+from app.core.storage import document_storage
 from app.db.session import create_engine, create_session_factory
 from app.db.tenancy import bind_tenant
 from app.modules.auth.access_requests import AccessRequestService, request_summary
@@ -75,7 +76,7 @@ from app.modules.leads.intake import purge_intake_payloads
 from app.modules.leads.interface import follow_ups_due
 from app.modules.leads.seed import ensure_default_sources
 from app.modules.marketing.service import purge_deleted_attachments
-from app.modules.marketing.storage import LocalFileStorage
+from app.modules.marketing.storage import marketing_storage
 from app.modules.notifications.interface import format_rupees, notify
 from app.modules.notifications.maintenance import purge_old_notifications
 from app.modules.outreach.dispatcher import Dispatcher
@@ -426,9 +427,7 @@ async def purge_attachments(settings: Settings) -> str:
     engine = create_engine(settings)
     try:
         async with create_session_factory(engine)() as session:
-            removed = await purge_deleted_attachments(
-                session, LocalFileStorage(Path(settings.marketing_storage_dir))
-            )
+            removed = await purge_deleted_attachments(session, marketing_storage(settings))
         return f"Deleted {removed} marketing file(s)."
     finally:
         await engine.dispose()
@@ -459,7 +458,7 @@ async def scan_documents(settings: Settings, *, trust: bool) -> str:
     engine = create_engine(settings)
     try:
         async with create_session_factory(engine)() as session:
-            counts = await scan_pending(session, LocalStorage(settings.storage_dir), scanner)
+            counts = await scan_pending(session, document_storage(settings), scanner)
         return "Scanned: " + ", ".join(f"{n} {status}" for status, n in counts.items()) + "."
     finally:
         await engine.dispose()
@@ -469,7 +468,7 @@ async def purge_documents(settings: Settings) -> str:
     engine = create_engine(settings)
     try:
         async with create_session_factory(engine)() as session:
-            removed = await purge_deleted(session, LocalStorage(settings.storage_dir))
+            removed = await purge_deleted(session, document_storage(settings))
         return f"Removed {removed} deleted document(s)."
     finally:
         await engine.dispose()
@@ -553,6 +552,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser(
         "run-campaigns", help="start, complete and repeat campaigns; queue planned sends"
     )
+    commands.add_parser(
+        "check-storage", help="test the S3 bucket and credentials (write, read, delete)"
+    )
+    copy = commands.add_parser(
+        "copy-files-to-s3", help="copy the uploaded files from the server's disk to the S3 bucket"
+    )
+    copy.add_argument("--dry-run", action="store_true", help="count what would be copied")
     args = parser.parse_args(argv)
 
     if args.command == "register-organization":
@@ -586,6 +592,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             + "\n"
         )
+        return 0
+    if args.command == "check-storage":
+        sys.stdout.write(asyncio.run(check_storage(get_settings())) + "\n")
+        return 0
+    if args.command == "copy-files-to-s3":
+        sys.stdout.write(asyncio.run(copy_files_to_s3(get_settings(), dry_run=args.dry_run)) + "\n")
+        return 0
+    if args.command == "scan-documents":
+        sys.stdout.write(asyncio.run(scan_documents(get_settings(), trust=args.trust)) + "\n")
+        return 0
+    if args.command == "purge-documents":
+        sys.stdout.write(asyncio.run(purge_documents(get_settings())) + "\n")
         return 0
     if args.command == "sweep-holds":
         sys.stdout.write(asyncio.run(sweep_holds(get_settings())) + "\n")

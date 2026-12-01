@@ -1,7 +1,7 @@
 """Test harness: real Postgres, schema built by the Alembic migrations, per-test rollback."""
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 
 from dotenv import dotenv_values
 
@@ -165,3 +165,38 @@ def passwords() -> PasswordService:
 @pytest_asyncio.fixture
 async def identity(session: AsyncSession, passwords: PasswordService) -> IdentityService:
     return IdentityService(session, passwords)
+
+
+FAKE_BUCKET = "hirelexa-test-files"
+
+
+@pytest.fixture
+def fake_s3(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """The API's files in an in-memory S3 bucket. List it BEFORE ``client``/``api`` in a test, so the
+    application is built with these settings."""
+    import boto3
+    from moto import mock_aws
+
+    from app.core import s3 as s3_module
+
+    for name, value in {
+        "AWS_ACCESS_KEY_ID": "testing",
+        "AWS_SECRET_ACCESS_KEY": "testing",
+        "STORAGE_BACKEND": "s3",
+        "S3_BUCKET": FAKE_BUCKET,
+        "S3_REGION": "ap-south-1",
+        "S3_PREFIX": "t",
+        "S3_ACCESS_KEY_ID": "test-key-id",
+        "S3_SECRET_ACCESS_KEY": "test-secret",
+    }.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    s3_module._clients.clear()
+    with mock_aws():
+        boto3.client("s3", region_name="ap-south-1").create_bucket(
+            Bucket=FAKE_BUCKET, CreateBucketConfiguration={"LocationConstraint": "ap-south-1"}
+        )
+        yield FAKE_BUCKET
+    s3_module._clients.clear()
+    monkeypatch.undo()
+    get_settings.cache_clear()

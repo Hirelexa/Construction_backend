@@ -1221,3 +1221,87 @@ async def test_scan_job_clears_or_quarantines_and_purge_removes_old_deletions(
         )
     assert gone == 0
     assert not await storage.exists(key)
+
+
+# --- direct links for files that are not sensitive ------------------------------------------------
+
+
+async def _put_project_file(api: AsyncClient, site: inv.Site, tail: str, kind: str) -> str:
+    made = await ok(
+        await call(
+            api, "POST", site.path(tail), ADMIN,
+            files={"file": (f"{kind}.png", PNG, "image/png")}, data={"doc_type": kind},
+        ),
+        201,
+    )  # fmt: skip
+    return str(made["id"])
+
+
+async def test_normal_project_files_get_a_direct_link_and_sensitive_ones_are_streamed(
+    fake_s3: str,
+    api: AsyncClient,
+    site: inv.Site,
+    session: AsyncSession,
+    app_role: AppRole,
+) -> None:
+    brochure = await _put_project_file(api, site, "/documents", "brochure")
+    agreement = await _put_project_file(api, site, "/documents", "construction_agreement")
+    rera = await _put_project_file(api, site, "/documents", "rera_document")
+    layout = await _put_project_file(api, site, "/inventory-media", "site_layout")
+    for doc in (brochure, agreement, rera, layout):
+        await mark_clean(session, app_role, doc)
+
+    for path in (f"/documents/{brochure}/link", f"/inventory-media/{layout}/link"):
+        link = await ok(await call(api, "GET", site.path(path), ADMIN))
+        assert fake_s3 in link["url"]
+        assert "X-Amz-Expires=120" in link["url"]
+        assert "response-content-disposition=inline" in link["url"]
+        assert "response-content-disposition=attachment" in link["download_url"]
+        assert link["content_type"] == "image/png"
+        assert link["expires_at"]
+
+    for doc in (agreement, rera):  # on the project's library, but not on the allow-list
+        link = await ok(await call(api, "GET", site.path(f"/documents/{doc}/link"), ADMIN))
+        assert link["url"] is None
+        assert link["download_url"] is None
+        assert link["file_name"].endswith(".png")
+        # ... and they still stream through the API after the same checks.
+        assert (
+            await call(api, "GET", site.path(f"/documents/{doc}/download"), ADMIN)
+        ).status_code == 200
+
+
+async def test_a_link_is_only_given_after_the_virus_scan_and_the_same_checks(
+    fake_s3: str, api: AsyncClient, site: inv.Site, session: AsyncSession, app_role: AppRole
+) -> None:
+    waiting = await _put_project_file(api, site, "/documents", "brochure")
+    link_path = site.path(f"/documents/{waiting}/link")
+    assert (await call(api, "GET", link_path, ADMIN)).status_code == 409  # not scanned yet
+
+    await mark_clean(session, app_role, waiting)
+    assert (await call(api, "GET", link_path, ADMIN)).status_code == 200
+    # A document of the media kind is not reachable through the documents route, nor the reverse.
+    layout = await _put_project_file(api, site, "/inventory-media", "site_layout")
+    await mark_clean(session, app_role, layout)
+    assert (
+        await call(api, "GET", site.path(f"/documents/{layout}/link"), ADMIN)
+    ).status_code == 404
+    assert (
+        await call(api, "GET", site.path(f"/inventory-media/{waiting}/link"), ADMIN)
+    ).status_code == 404
+    # Another organization cannot ask for it, and a deleted file has no link.
+    assert (await call(api, "GET", link_path, BETA)).status_code == 404
+    assert (await call(api, "DELETE", site.path(f"/documents/{waiting}"), ADMIN)).status_code == 204
+    assert (await call(api, "GET", link_path, ADMIN)).status_code == 404
+
+
+async def test_without_a_bucket_every_file_is_streamed(
+    api: AsyncClient, site: inv.Site, session: AsyncSession, app_role: AppRole
+) -> None:
+    brochure = await _put_project_file(api, site, "/documents", "brochure")
+    await mark_clean(session, app_role, brochure)
+    link = await ok(await call(api, "GET", site.path(f"/documents/{brochure}/link"), ADMIN))
+    assert (link["url"], link["download_url"], link["expires_at"]) == (None, None, None)
+    assert (
+        await call(api, "GET", site.path(f"/documents/{brochure}/download"), ADMIN)
+    ).status_code == 200
