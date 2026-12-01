@@ -187,6 +187,7 @@ class InvoiceRow(BaseModel):
     booking_id: uuid.UUID
     booking_number: int
     billed_to_name: str
+    unit_number: str | None = None  # the flat the booking is for
     milestone_name: str | None
     issued_on: date
     due_date: date
@@ -541,6 +542,10 @@ class CashFlowOut(BaseModel):
     cash_in_hand: Decimal
     series: list[CashFlowPoint]
     outflow_by_head: list[HeadTotal]
+    # Where the money in came from, as outflow_by_head says where it went: the milestone each
+    # payment paid (summed over buyers), payments not yet applied to an invoice, and bank
+    # interest. Adds up to ``inflow``.
+    inflow_by_source: list[HeadTotal] = Field(default_factory=list)
     expected_inflow: list[ExpectedInflow]
 
 

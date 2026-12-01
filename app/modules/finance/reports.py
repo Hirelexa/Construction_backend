@@ -68,6 +68,54 @@ class ReportService(FinanceBase):
             raise UnprocessableError(f"The range can be at most {MAX_DAYS} days.")
         return start, end
 
+    async def _inflow_sources(self, params: dict[str, Any]) -> list[HeadTotal]:
+        """The money in, by where it came from: the milestone each payment paid (over all
+        buyers), payments not yet applied to an invoice, and bank interest. Built from the same
+        rows as ``inflow``, so the parts add up to it."""
+        paid_for = (
+            await self.session.execute(
+                text(
+                    "SELECT coalesce(i.milestone_name, 'Other invoices') AS head, "
+                    "sum(a.amount) AS total FROM payment_allocations a "
+                    "JOIN payments p ON p.id = a.payment_id AND p.organization_id = a.organization_id "
+                    "JOIN invoices i ON i.id = a.invoice_id AND i.organization_id = a.organization_id "
+                    "WHERE a.organization_id = :org AND p.project_id = :project "
+                    "AND p.status = 'recorded' AND a.voided_at IS NULL "
+                    "AND p.received_on >= :d_from AND p.received_on < :d_to GROUP BY 1"
+                ),
+                params,
+            )
+        ).all()
+        payments = await self.session.scalar(
+            text(
+                "SELECT coalesce(sum(amount), 0) FROM payments WHERE organization_id = :org "
+                "AND project_id = :project AND status = 'recorded' "
+                "AND received_on >= :d_from AND received_on < :d_to"
+            ),
+            params,
+        )
+        interest = await self.session.scalar(
+            text(
+                "SELECT coalesce(sum(a.amount), 0) FROM bank_adjustments a "
+                "JOIN bank_accounts k ON k.id = a.bank_account_id "
+                "AND k.organization_id = a.organization_id "
+                "WHERE a.organization_id = :org AND k.project_id = :project "
+                "AND a.kind = 'interest' AND a.voided_at IS NULL "
+                "AND a.adj_date >= :d_from AND a.adj_date < :d_to"
+            ),
+            params,
+        )
+        sources: dict[str, Decimal] = {str(r.head): Decimal(r.total) for r in paid_for}
+        unapplied = Decimal(payments or 0) - sum(sources.values(), Decimal(0))
+        if unapplied > 0:
+            sources["Not yet applied to an invoice"] = unapplied
+        if interest and Decimal(interest) > 0:
+            sources["Bank interest"] = Decimal(interest)
+        return [
+            HeadTotal(head=h, amount=money(a))
+            for h, a in sorted(sources.items(), key=lambda kv: -kv[1])
+        ]
+
     async def cash_flow(
         self,
         auth: AuthContext,
@@ -195,6 +243,7 @@ class ReportService(FinanceBase):
                 HeadTotal(head=h, amount=money(a))
                 for h, a in sorted(heads.items(), key=lambda kv: -kv[1])
             ],
+            inflow_by_source=await self._inflow_sources(params),
             expected_inflow=[
                 ExpectedInflow(period=r.period, amount=money(r.total)) for r in expected
             ],

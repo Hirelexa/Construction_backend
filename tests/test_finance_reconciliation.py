@@ -688,3 +688,28 @@ async def test_the_database_rejects_a_cross_organization_bank_link(
             a=uuid.UUID(theirs["id"]),
         )
     await session.rollback()
+
+
+async def test_a_matched_payment_names_the_invoice_it_paid(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    bank = await loaded(api, session, app_role)
+    invoice = await fx.raise_invoice(api, bank.fin, bank.b, "100000.00")
+    await fx.post(
+        api,
+        bank.fin,
+        "/payments/actions",
+        {
+            "action": "allocate",
+            "payment_id": bank.p1["id"],
+            "auto_allocate": True,
+        },
+    )
+    await act(api, bank, "auto_match", bank_account_id=bank.id, month=str(PREV))
+    neft = await line_of(api, bank, "NEFT UTR1001 Buyer")
+    assert neft["state"] == "matched"
+    label = neft["matched_label"]
+    assert label.startswith(bank.p1["receipt_number"]) and invoice["invoice_number"] in label
+    # A payment that paid nothing yet keeps the plain label.
+    cheque = await line_of(api, bank, "UPI credit")
+    assert " · for " not in (cheque["suggestion"] or {}).get("label", "")
