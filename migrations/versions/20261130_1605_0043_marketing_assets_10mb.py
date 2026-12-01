@@ -1,7 +1,7 @@
 """marketing assets and spend attachments max size 10mb
 
-Revision ID: 0044
-Revises: 0043
+Revision ID: 0043
+Revises: 0042
 Create Date: 2026-11-30 16:05:00
 
 Increases the max upload file size from 5 MB (5242880 bytes) to 10 MB (10485760 bytes)
@@ -12,8 +12,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0044"
-down_revision: str | None = "0043"
+revision: str = "0043"
+down_revision: str | None = "0042"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
