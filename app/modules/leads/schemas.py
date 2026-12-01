@@ -195,6 +195,80 @@ class IntakeKeyCreated(BaseModel):
     key: str  # shown once; only its hash is stored
 
 
+class CaptureFormCreate(Strict):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    campaign: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+        | None
+    ) = None
+    headline: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
+    subtitle: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
+
+
+class CaptureFormUpdate(Strict):
+    name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+        | None
+    ) = None
+    campaign: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+        | None
+    ) = None
+    headline: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
+    subtitle: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+    is_active: bool | None = None
+
+
+class CaptureFormOut(BaseModel):
+    id: uuid.UUID
+    project_id: uuid.UUID
+    source_id: uuid.UUID
+    source_name: str
+    name: str
+    token: str
+    campaign: str | None
+    headline: str
+    subtitle: str
+    is_active: bool
+    submissions_count: int
+    last_submitted_at: datetime | None
+    created_at: datetime
+
+
+class PublicFormOut(BaseModel):
+    token: str
+    organization_name: str
+    project_name: str
+    project_city: str | None
+    source_name: str
+    campaign: str | None
+    name: str
+    headline: str
+    subtitle: str
+    is_active: bool
+
+
+class PublicFormSubmit(Strict):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    phone: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=40)] = None
+    email: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=254)] = None
+    message: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
+    consent_whatsapp: bool = True
+    consent_call: bool = True
+
+    @model_validator(mode="after")
+    def _contact(self) -> Self:
+        if not self.phone and not self.email:
+            raise ValueError("Please enter a phone number or email address.")
+        return self
+
+
+class PublicFormSubmitResult(BaseModel):
+    outcome: Literal["created", "duplicate"]
+    reference: str
+    message: str
+
+
 # --- leads -----------------------------------------------------------------------------------
 
 

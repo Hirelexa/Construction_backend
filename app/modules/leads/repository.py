@@ -61,6 +61,7 @@ from app.modules.leads.models import (
     LeadCampaign,
     LeadCampaignAudience,
     LeadCampaignMember,
+    LeadCaptureForm,
     LeadCounter,
     LeadDuplicate,
     LeadFavourite,
@@ -1249,6 +1250,106 @@ class LeadRepository:
                 .where(IntakeKey.organization_id == org, IntakeKey.project_id == project)
                 .order_by(IntakeKey.created_at)
             )
+        )
+
+    # --- capture forms (QR & web links) --------------------------------------------------------
+
+    async def form_by_token(self, token: str) -> LeadCaptureForm | None:
+        return await self.session.scalar(
+            select(LeadCaptureForm).where(LeadCaptureForm.token == token)
+        )
+
+    async def forms(
+        self, org: uuid.UUID, project: uuid.UUID, *, source_id: uuid.UUID | None = None
+    ) -> list[tuple[LeadCaptureForm, str]]:
+        statement = (
+            select(LeadCaptureForm, sa_cast(LeadSource.name, String).label("source_name"))
+            .join(
+                LeadSource,
+                and_(
+                    LeadSource.id == LeadCaptureForm.source_id,
+                    LeadSource.organization_id == LeadCaptureForm.organization_id,
+                ),
+            )
+            .where(
+                LeadCaptureForm.organization_id == org,
+                LeadCaptureForm.project_id == project,
+            )
+            .order_by(LeadCaptureForm.created_at.desc())
+        )
+        if source_id is not None:
+            statement = statement.where(LeadCaptureForm.source_id == source_id)
+        rows = await self.session.execute(statement)
+        return [(r[0], str(r[1])) for r in rows]
+
+    async def get_form(
+        self, org: uuid.UUID, project: uuid.UUID, form_id: uuid.UUID
+    ) -> tuple[LeadCaptureForm, str] | None:
+        row = (
+            await self.session.execute(
+                select(LeadCaptureForm, sa_cast(LeadSource.name, String).label("source_name"))
+                .join(
+                    LeadSource,
+                    and_(
+                        LeadSource.id == LeadCaptureForm.source_id,
+                        LeadSource.organization_id == LeadCaptureForm.organization_id,
+                    ),
+                )
+                .where(
+                    LeadCaptureForm.id == form_id,
+                    LeadCaptureForm.organization_id == org,
+                    LeadCaptureForm.project_id == project,
+                )
+            )
+        ).first()
+        return (row[0], str(row[1])) if row is not None else None
+
+    async def delete_form(self, org: uuid.UUID, project: uuid.UUID, form_id: uuid.UUID) -> bool:
+        result = await self.session.execute(
+            delete(LeadCaptureForm).where(
+                LeadCaptureForm.id == form_id,
+                LeadCaptureForm.organization_id == org,
+                LeadCaptureForm.project_id == project,
+            )
+        )
+        return bool(result.rowcount)  # type: ignore[attr-defined]
+
+    async def record_form_submission(self, form_id: uuid.UUID) -> None:
+        await self.session.execute(
+            update(LeadCaptureForm)
+            .where(LeadCaptureForm.id == form_id)
+            .values(
+                submissions_count=LeadCaptureForm.submissions_count + 1,
+                last_submitted_at=func.now(),
+            )
+        )
+
+    async def public_form_labels(
+        self, org: uuid.UUID, project: uuid.UUID, source_id: uuid.UUID
+    ) -> tuple[str, str, str | None, str, bool]:
+        """Organization name, project name, project city, source name and source active flag."""
+        row = (
+            await self.session.execute(
+                text(
+                    "SELECT o.name AS org_name, p.name AS project_name, p.city AS project_city, "
+                    "s.name::text AS source_name, s.is_active AS source_active "
+                    "FROM projects p "
+                    "JOIN organizations o ON o.id = p.organization_id "
+                    "JOIN lead_sources s ON s.organization_id = p.organization_id "
+                    "AND s.id = :source "
+                    "WHERE p.id = :project AND p.organization_id = :org"
+                ),
+                {"org": org, "project": project, "source": source_id},
+            )
+        ).first()
+        if row is None:
+            return ("", "", None, "", False)
+        return (
+            str(row.org_name),
+            str(row.project_name),
+            row.project_city,
+            str(row.source_name),
+            bool(row.source_active),
         )
 
     async def rejected_counts(self, org: uuid.UUID, project: uuid.UUID) -> dict[uuid.UUID, int]:

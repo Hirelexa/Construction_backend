@@ -536,6 +536,75 @@ async def seed() -> None:
                 )
                 print(f"Created automation: {aname}")
 
+        # 8. Create Public QR & Capture Forms for key sources
+        form_data = [
+            (
+                "Hoardings",
+                "Jubilee Hills Billboard QR",
+                "Jubilee Hills Billboard Wave",
+                "Cedar Luxury Residences — Financial District",
+                "Scan to receive the Cedar floor plans, pricing & an instant advisor callback.",
+                "frm_cedar_hoarding_jh",
+            ),
+            (
+                "Newspaper",
+                "Times Property Print Ad QR",
+                "Times Property Print Feature",
+                "Explore Cedar Hyderabad — 2, 3 & 4 BHK Homes",
+                "Submit your details for the digital brochure and weekend site-visit pass.",
+                "frm_cedar_print_times",
+            ),
+            (
+                "Events & exhibitions",
+                "HITEX Expo Kiosk QR",
+                "HITEX Property Expo 2026",
+                "Welcome to the Cedar Stall B4!",
+                "Check in to receive exclusive expo pricing & brochure on WhatsApp.",
+                "frm_cedar_expo_hitex",
+            ),
+            (
+                "Google Ads",
+                "Google Search Landing Form",
+                "Q4 High-Intent Search",
+                "Book Your Site Visit at Cedar Hyderabad",
+                "Get instant floor plans & availability from our sales advisor.",
+                "frm_cedar_gads_search",
+            ),
+        ]
+
+        for s_name, fname, fcamp, fhead, fsub, ftok in form_data:
+            s_id = sources.get(s_name)
+            if not s_id:
+                continue
+            f_row = (
+                await conn.execute(
+                    text("SELECT id FROM lead_capture_forms WHERE token = :tok"),
+                    {"tok": ftok},
+                )
+            ).fetchone()
+            if not f_row:
+                await conn.execute(
+                    text("""
+                    INSERT INTO lead_capture_forms
+                    (id, organization_id, project_id, source_id, name, token, campaign, headline, subtitle, is_active, submissions_count, created_by, created_at, updated_at)
+                    VALUES
+                    (:id, :org, :p, :s, :name, :tok, :camp, :head, :sub, true, 0, :u, now(), now())
+                """),
+                    {
+                        "id": uuid.uuid4(),
+                        "org": ORG_ID,
+                        "p": PROJECT_ID,
+                        "s": s_id,
+                        "name": fname,
+                        "tok": ftok,
+                        "camp": fcamp,
+                        "head": fhead,
+                        "sub": fsub,
+                        "u": USER_ID,
+                    },
+                )
+                print(f"Created capture form/QR for {s_name}: {fname} ({ftok})")
+
     await engine.dispose()
     print("ALL CONNECTED DATA SUCCESSFULLY POPULATED!")
 

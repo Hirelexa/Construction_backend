@@ -16,9 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
-from app.modules.leads.models import IntakeKey, LeadSource, LeadSubSource
+from app.modules.leads.models import IntakeKey, LeadCaptureForm, LeadSource, LeadSubSource
 from app.modules.leads.repository import LeadRepository
 from app.modules.leads.schemas import (
+    CaptureFormCreate,
+    CaptureFormOut,
+    CaptureFormUpdate,
     IntakeKeyCreate,
     IntakeKeyCreated,
     IntakeKeyStatus,
@@ -299,6 +302,100 @@ class SourceService:
         if key.revoked_at is None:
             key.revoked_at = datetime.now(UTC)
             await self._audit(ctx, client, "Revoked intake key", key.name)
+        await self.session.commit()
+
+    # --- capture forms (QR & web links, per project) -------------------------------------------
+
+    @staticmethod
+    def _form_out(form: LeadCaptureForm, source_name: str) -> CaptureFormOut:
+        return CaptureFormOut(
+            id=form.id,
+            project_id=form.project_id,
+            source_id=form.source_id,
+            source_name=source_name,
+            name=form.name,
+            token=form.token,
+            campaign=form.campaign,
+            headline=form.headline,
+            subtitle=form.subtitle,
+            is_active=form.is_active,
+            submissions_count=form.submissions_count,
+            last_submitted_at=form.last_submitted_at,
+            created_at=form.created_at,
+        )
+
+    async def list_forms(
+        self, ctx: AuthContext, project_id: uuid.UUID, *, source_id: uuid.UUID | None = None
+    ) -> list[CaptureFormOut]:
+        org = await self._project(ctx, project_id)
+        rows = await self.repo.forms(org, project_id, source_id=source_id)
+        return [self._form_out(form, source_name) for form, source_name in rows]
+
+    async def create_form(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        source_id: uuid.UUID,
+        data: CaptureFormCreate,
+    ) -> CaptureFormOut:
+        org = await self._project(ctx, project_id)
+        source = await self.repo.source(org, source_id)
+        if source is None:
+            raise NotFoundError("Source not found.")
+        if not source.is_active:
+            raise UnprocessableError("This source is switched off.")
+        token = f"frm_{secrets.token_urlsafe(16)}"
+        form = LeadCaptureForm(
+            organization_id=org,
+            project_id=project_id,
+            source_id=source_id,
+            name=data.name,
+            token=token,
+            campaign=data.campaign,
+            headline=data.headline or f"Enquire via {source.name}",
+            subtitle=data.subtitle,
+            created_by=ctx.user.id,
+        )
+        self.session.add(form)
+        await self.session.flush()
+        await self._audit(ctx, client, "Created lead capture form", f"{source.name}: {data.name}")
+        await self.session.commit()
+        return self._form_out(form, str(source.name))
+
+    async def update_form(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        form_id: uuid.UUID,
+        data: CaptureFormUpdate,
+    ) -> CaptureFormOut:
+        org = await self._project(ctx, project_id)
+        found = await self.repo.get_form(org, project_id, form_id)
+        if found is None:
+            raise NotFoundError("Lead capture form not found.")
+        form, source_name = found
+        for field in data.model_fields_set:
+            value = getattr(data, field)
+            if field in ("name", "headline", "subtitle", "is_active") and value is None:
+                raise UnprocessableError(f"{field} cannot be empty.")
+            setattr(form, field, value)
+        await self.session.flush()
+        await self._audit(ctx, client, "Updated lead capture form", form.name)
+        await self.session.commit()
+        return self._form_out(form, source_name)
+
+    async def delete_form(
+        self, ctx: AuthContext, client: ClientInfo, project_id: uuid.UUID, form_id: uuid.UUID
+    ) -> None:
+        org = await self._project(ctx, project_id)
+        found = await self.repo.get_form(org, project_id, form_id)
+        if found is None:
+            raise NotFoundError("Lead capture form not found.")
+        form, _ = found
+        await self.repo.delete_form(org, project_id, form_id)
+        await self._audit(ctx, client, "Deleted lead capture form", form.name)
         await self.session.commit()
 
 
