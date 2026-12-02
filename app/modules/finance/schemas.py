@@ -42,6 +42,7 @@ class MilestoneIn(Strict):
     percent: Percent
     trigger: Trigger
     due_in_days: Annotated[int, Field(ge=0, le=365)] = 7
+    expected_on: date | None = None  # a construction stage's estimated end date
 
 
 def _check_milestones(items: list[MilestoneIn]) -> None:
@@ -54,6 +55,7 @@ def _check_milestones(items: list[MilestoneIn]) -> None:
 class PlanCreate(Strict):
     name: Name100
     is_default: bool = False
+    tower_id: uuid.UUID | None = None  # the tower that follows this plan (its bookings pick it)
     milestones: Annotated[list[MilestoneIn], Field(min_length=1, max_length=30)]
 
     @model_validator(mode="after")
@@ -66,13 +68,14 @@ class PlanUpdate(Strict):
     name: Name100 | None = None
     is_default: bool | None = None
     is_active: bool | None = None
+    tower_id: uuid.UUID | None = None  # null: the plan is no longer a tower's plan
     milestones: Annotated[list[MilestoneIn], Field(min_length=1, max_length=30)] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("Provide at least one field to change")
-        for name in self.model_fields_set:
+        for name in self.model_fields_set - {"tower_id"}:
             if getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null")
         if self.milestones is not None:
@@ -87,6 +90,8 @@ class MilestoneOut(BaseModel):
     percent: Decimal
     trigger: Trigger
     due_in_days: int
+    expected_on: date | None = None
+    completed_on: date | None = None
 
 
 class PlanOut(BaseModel):
@@ -94,7 +99,17 @@ class PlanOut(BaseModel):
     name: str
     is_default: bool
     is_active: bool
+    tower_id: uuid.UUID | None = None
     milestones: list[MilestoneOut]
+
+
+class StageComplete(Strict):
+    """A construction stage of a plan is reached: every booking on the plan is billed for it."""
+
+    completed_on: date | None = None  # today when omitted
+    tax_percent: Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)] | None = (
+        None
+    )
 
 
 class MilestoneDate(Strict):
@@ -105,7 +120,8 @@ class MilestoneDate(Strict):
 class ApplyPlan(Strict):
     """Apply a plan to a booking, or rewrite its schedule after a repricing."""
 
-    plan_id: uuid.UUID | None = None  # the project's default plan when omitted
+    # Omitted: the plan of the flat's tower, or else the project's default plan.
+    plan_id: uuid.UUID | None = None
     dates: list[MilestoneDate] = Field(default_factory=list, max_length=30)
 
 
@@ -120,6 +136,7 @@ class BookingMilestoneOut(BaseModel):
     due_date: date | None
     completed_at: datetime | None
     invoice_id: uuid.UUID | None = None
+    expected_on: date | None = None
 
 
 class MilestoneAction(Strict):

@@ -329,7 +329,27 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("agreement_value > 0", name="agreement_positive"),
         CheckConstraint("token_amount <= agreement_value", name="token_within_value"),
         CheckConstraint("gst_rate >= 0 AND gst_rate <= 100", name="gst_rate"),
-        CheckConstraint("parking_type IN ('open', 'covered')", name="parking_type"),
+        CheckConstraint(
+            "parking_type IN ('open', 'covered', 'side_by_side', 'back_to_back')",
+            name="parking_type",
+        ),
+        CheckConstraint(
+            "parking_level IS NULL OR (parking_level IN ('B1', 'B2') AND parking_type IS NOT NULL)",
+            name="parking_level",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(signatures) = 'object' AND octet_length(signatures::text) <= 4096",
+            name="signatures",
+        ),
+        CheckConstraint(
+            "terms_snapshot IS NULL OR (jsonb_typeof(terms_snapshot) = 'array' "
+            "AND octet_length(terms_snapshot::text) <= 20000)",
+            name="terms_snapshot",
+        ),
+        CheckConstraint(
+            "cancellation_charge IS NULL OR (cancellation_charge >= 0 AND status = 'cancelled')",
+            name="cancellation_charge",
+        ),
         CheckConstraint("parking_slots >= 1 AND parking_slots <= 20", name="parking_slots"),
         CheckConstraint(
             "(parking_type IS NULL) = (parking_slots IS NULL)", name="parking_entitlement"
@@ -409,13 +429,22 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The booking form's terms (docs/SALES_REQUIREMENTS.md): the GST rate the server applied, the
     # parking entitlement (bays are allotted later through Inventory), and what the buyer agreed to.
     gst_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
-    parking_type: Mapped[str | None] = mapped_column(String(10))
+    parking_type: Mapped[str | None] = mapped_column(String(20))
     parking_slots: Mapped[int | None] = mapped_column(SmallInteger)
     terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     terms_accepted_by: Mapped[uuid.UUID | None] = _user()
     form_signed: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
     internal_notes: Mapped[str | None] = mapped_column(String(1000))
     aos_due_on: Mapped[date | None] = mapped_column(Date)
+    # The printed form: the basement level of the parking, the sign-offs ({role: {by, name, at}}),
+    # the terms the customer accepted (as worded then) and the charge levied on cancellation.
+    parking_level: Mapped[str | None] = mapped_column(String(10))
+    parking_size: Mapped[str | None] = mapped_column(String(40))  # e.g. "9 x 18 ft", for the AOS
+    signatures: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    terms_snapshot: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
+    cancellation_charge: Mapped[Decimal | None] = mapped_column(MONEY)
     created_by: Mapped[uuid.UUID | None] = _user()
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
 
@@ -524,3 +553,37 @@ class BookingEvent(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp()
     )
+
+
+class SalesTarget(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """How many flats a tower is to sell in a month (the first day of the month), and the
+    average price per sq ft aimed for. Units not sold are added to the next month's target."""
+
+    __tablename__ = "sales_targets"
+    __table_args__ = (
+        UniqueConstraint("tower_id", "month", name="uq_sales_targets_tower_id_month"),
+        CheckConstraint("extract(day FROM month) = 1", name="month"),
+        CheckConstraint("target_units >= 0", name="target_units"),
+        CheckConstraint("avg_price >= 0", name="avg_price"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_sales_targets_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            ondelete="CASCADE",
+            name="fk_sales_targets_tower_id_towers",
+        ),
+        Index("ix_sales_targets_project_month", "project_id", "month"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    tower_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    month: Mapped[date] = mapped_column(Date)
+    target_units: Mapped[int] = mapped_column(SmallInteger)
+    avg_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    updated_by: Mapped[uuid.UUID | None] = _user()

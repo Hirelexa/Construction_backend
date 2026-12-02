@@ -12,7 +12,7 @@ from datetime import date
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response, status
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
@@ -68,6 +68,7 @@ from app.modules.finance.schemas import (
     ReconResult,
     SettlementCreate,
     SettlementOut,
+    StageComplete,
     StatementReport,
     VoidAction,
 )
@@ -202,6 +203,23 @@ async def get_invoice(
     project_id: uuid.UUID, invoice_id: uuid.UUID, service: BillingDep, auth: CurrentAuth
 ) -> InvoiceDetail:
     return await service.invoice_detail(auth, project_id, invoice_id)
+
+
+@router.get(
+    "/invoices/{invoice_id}/demand-letter",
+    dependencies=[Viewer],
+    responses={200: {"content": {"application/pdf": {}}}, **CONFLICT},
+)
+async def demand_letter(
+    project_id: uuid.UUID, invoice_id: uuid.UUID, service: BillingDep, auth: CurrentAuth
+) -> Response:
+    """The demand letter for the invoice, in the company's format, as a PDF."""
+    name, pdf = await service.demand_letter(auth, project_id, invoice_id)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
 
 
 @router.post(
@@ -457,6 +475,26 @@ async def update_plan(
     client: ClientDep,
 ) -> PlanOut:
     return await service.update_plan(auth, project_id, plan_id, data, client)
+
+
+@router.post(
+    "/payment-plans/{plan_id}/stages/{seq}/complete",
+    response_model=ActionResult,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def complete_stage(
+    project_id: uuid.UUID,
+    plan_id: uuid.UUID,
+    seq: Annotated[int, Path(ge=1, le=30)],
+    data: StageComplete,
+    service: BillingDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ActionResult:
+    """A construction stage of the plan is reached (for a tower's plan, the tower's stage): every
+    live booking on the plan is billed for it, and bookings made later are billed at once."""
+    return await service.complete_stage(auth, project_id, plan_id, seq, data, client)
 
 
 @router.get("/expense-heads", response_model=list[HeadOut], dependencies=[Viewer])

@@ -173,6 +173,42 @@ class FinanceRepository:
             )
         ).first()
 
+    async def demand_context(
+        self, org: uuid.UUID, project_id: uuid.UUID, invoice_id: uuid.UUID
+    ) -> Row[Any] | None:
+        """What the demand letter prints for one invoice: the invoice, its milestone's trigger,
+        the flat, the project and its collection account, and the buyers (primary first)."""
+        return (
+            await self.session.execute(
+                text(
+                    """
+                    SELECT i.issued_on, i.due_date, i.milestone_name, i.taxable_amount,
+                           i.tax_amount, i.total_amount, i.voided_at, i.billed_to_name,
+                           m.trigger AS milestone_trigger,
+                           u.number AS unit_number, u.floor,
+                           p.name AS project_name,
+                           p.collection_account_name, p.collection_account_no,
+                           p.collection_ifsc, p.collection_bank, p.collection_branch,
+                           (SELECT string_agg(
+                                       trim(concat_ws(' ', nullif(rtrim(c.salutation, '.'), '') || '.',
+                                                      upper(c.full_name))),
+                                       ' & ' ORDER BY (bp.role <> 'primary'), c.full_name)
+                              FROM booking_parties bp
+                              JOIN customers c ON c.id = bp.customer_id
+                                              AND c.organization_id = bp.organization_id
+                             WHERE bp.booking_id = b.id) AS buyers
+                      FROM invoices i
+                      JOIN bookings b ON b.id = i.booking_id AND b.organization_id = i.organization_id
+                      JOIN units u ON u.id = b.unit_id AND u.organization_id = b.organization_id
+                      JOIN projects p ON p.id = i.project_id AND p.organization_id = i.organization_id
+                      LEFT JOIN booking_milestones m ON m.id = i.milestone_id
+                     WHERE i.id = :i AND i.project_id = :p AND i.organization_id = :o
+                    """
+                ),
+                {"i": invoice_id, "p": project_id, "o": org},
+            )
+        ).first()
+
     async def booking(
         self, org: uuid.UUID, project_id: uuid.UUID, booking_id: uuid.UUID
     ) -> Row[Any] | None:
@@ -181,7 +217,11 @@ class FinanceRepository:
                 text(
                     """
                     SELECT b.id, b.booking_number, b.status, b.agreement_value, b.buyer_name,
-                           b.booked_on, b.registered_on, b.cancelled_at,
+                           b.booked_on, b.registered_on, b.cancelled_at, b.gst_rate,
+                           (SELECT u.tower_id FROM units u WHERE u.id = b.unit_id) AS tower_id,
+                           (SELECT coalesce(sum(cl.amount), 0) FROM charge_lines cl
+                             WHERE cl.booking_id = b.id AND cl.organization_id = b.organization_id
+                               AND cl.name LIKE 'GST (%%') AS gst_in_value,
                            (SELECT concat_ws(', ', c.address_line, c.city, c.state, c.postal_code)
                               FROM booking_parties bp
                               JOIN customers c ON c.id = bp.customer_id
@@ -276,6 +316,54 @@ class FinanceRepository:
                 )
             )
         ).first()
+
+    async def tower_plan(
+        self, org: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID | None
+    ) -> PaymentPlan | None:
+        """The plan a tower follows (at most one is in use)."""
+        if tower_id is None:
+            return None
+        return (
+            await self.session.scalars(
+                select(PaymentPlan).where(
+                    PaymentPlan.organization_id == org,
+                    PaymentPlan.project_id == project_id,
+                    PaymentPlan.tower_id == tower_id,
+                    PaymentPlan.is_active.is_(True),
+                )
+            )
+        ).first()
+
+    async def tower_in_project(
+        self, org: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID
+    ) -> bool:
+        found = await self.session.scalar(
+            text("SELECT 1 FROM towers WHERE id = :t AND project_id = :p AND organization_id = :o"),
+            {"t": tower_id, "p": project_id, "o": org},
+        )
+        return found is not None
+
+    async def waiting_on_stage(
+        self, org: uuid.UUID, plan_id: uuid.UUID, name: str
+    ) -> list[BookingMilestone]:
+        """The bookings' milestones still waiting for this stage of the plan (live bookings only)."""
+        return list(
+            await self.session.scalars(
+                select(BookingMilestone)
+                .where(
+                    BookingMilestone.organization_id == org,
+                    BookingMilestone.plan_id == plan_id,
+                    BookingMilestone.name == name,
+                    BookingMilestone.trigger == "on_stage",
+                    BookingMilestone.completed_at.is_(None),
+                    text(
+                        "EXISTS (SELECT 1 FROM bookings b WHERE b.id = booking_milestones.booking_id"
+                        " AND b.status <> 'cancelled')"
+                    ),
+                )
+                .order_by(BookingMilestone.booking_id)
+            )
+        )
 
     async def default_plan(self, org: uuid.UUID, project_id: uuid.UUID) -> PaymentPlan | None:
         return (

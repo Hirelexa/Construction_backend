@@ -236,6 +236,11 @@ class UnitDetailsUpdate(Strict):
         {
             "corpus_fund",
             "maintenance_deposit",
+            "balcony_area",
+            "walls_area",
+            "common_area",
+            "land_share",
+            "allocation",
             "north",
             "south",
             "east",
@@ -249,6 +254,12 @@ class UnitDetailsUpdate(Strict):
     ready_to_move_in: bool | None = None
     corpus_fund: Money | None = None
     maintenance_deposit: Money | None = None
+    # The Agreement of Sale's area statement (sq ft) and undivided land share (sq yds).
+    balcony_area: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
+    walls_area: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
+    common_area: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
+    land_share: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
+    allocation: Literal["landowner", "developer"] | None = None  # whose share the flat is
     north: Side | None = None
     south: Side | None = None
     east: Side | None = None
@@ -318,6 +329,11 @@ class UnitFull(UnitGrid):
     ready_to_move_in: bool
     corpus_fund: Decimal | None
     maintenance_deposit: Decimal | None
+    balcony_area: Decimal | None = None
+    walls_area: Decimal | None = None
+    common_area: Decimal | None = None
+    land_share: Decimal | None = None
+    allocation: str | None = None
     north: str | None
     south: str | None
     east: str | None
@@ -486,3 +502,5 @@ class ImportReport(BaseModel):
     unchanged: int
     skipped: list[ImportIssue]
     errors: list[ImportIssue]
+    # What the import worked out or will create, for a person to check (row 0: the whole file).
+    notes: list[ImportIssue] = []

@@ -36,6 +36,7 @@ from app.modules.inventory.booking import (
 from app.modules.leads.interface import set_rating
 from app.modules.notifications.interface import notify
 from app.modules.owners.interface import ApplicantData, save_applicants, save_deposits
+from app.modules.projects.interface import booking_terms_settings
 from app.modules.sales.base import SalesBase
 from app.modules.sales.models import Booking, ChargeLine
 from app.modules.sales.pricing import Price, build_price, money
@@ -46,6 +47,7 @@ from app.modules.sales.schemas import (
     BookingDetail,
     BookingEventOut,
     BookingPage,
+    BookingTermsOut,
     ChargeLineIn,
     ChargeLineOut,
     ParkingIn,
@@ -53,9 +55,14 @@ from app.modules.sales.schemas import (
     StatsOut,
 )
 from app.modules.sales.service import booking_row
+from app.modules.sales.terms import (
+    AOS_DUE_DAYS,
+    AOS_SHARE_PERCENT,
+    DEFAULT_CANCELLATION_CHARGE,
+    default_terms,
+)
 
 EVENT_LIMIT = 100
-AOS_DUE_DAYS = 15  # the balance of the agreement amount (AOS) is due this many days after booking
 _CONSTRAINTS = {
     "uq_bookings_one_live_per_unit": "This unit already has a live booking.",
     "ck_bookings_token_within_value": "The token amount cannot be more than the agreement value.",
@@ -109,11 +116,21 @@ def _receipt_key(booking_key: str) -> str:
     return "bk-" + hashlib.sha256(booking_key.encode()).hexdigest()[:40]
 
 
+_BAY_TYPES = {"side_by_side": "side by side", "back_to_back": "back to back"}
+
+
 def _parking_line(parking: ParkingIn) -> ChargeLineIn:
     plural = "s" if parking.slots != 1 else ""
+    kind = _BAY_TYPES.get(parking.type, parking.type)
+    where = f"{parking.level}, " if parking.level else ""
     return ChargeLineIn(
-        name=f"Car parking ({parking.type}, {parking.slots} slot{plural})", amount=parking.amount
+        name=f"Car parking ({where}{kind}, {parking.slots} slot{plural})", amount=parking.amount
     )
+
+
+def _signature(ctx: AuthContext, at: datetime) -> dict[str, str]:
+    """Who ticked a signature box, and when."""
+    return {"by": str(ctx.user.id), "name": ctx.user.name, "at": at.isoformat()}
 
 
 class BookingService(SalesBase):
@@ -194,6 +211,11 @@ class BookingService(SalesBase):
             form_signed=booking.form_signed,
             internal_notes=booking.internal_notes,
             aos_due_on=booking.aos_due_on,
+            parking_level=booking.parking_level,
+            parking_size=booking.parking_size,
+            signatures=booking.signatures or {},
+            terms_snapshot=booking.terms_snapshot,
+            cancellation_charge=booking.cancellation_charge,
             events=[
                 BookingEventOut(
                     event=e.event,
@@ -203,6 +225,23 @@ class BookingService(SalesBase):
                 )
                 for e in events
             ],
+        )
+
+    async def booking_terms(self, ctx: AuthContext, project_id: uuid.UUID) -> BookingTermsOut:
+        """The terms the booking form shows: the project's own, or the default terms."""
+        org = await self._project(ctx, project_id)
+        found = await booking_terms_settings(self.session, org, project_id)
+        if found is None:  # pragma: no cover - the project was found a moment ago
+            raise NotFoundError("Project not found.")
+        charge = found.cancellation_charge
+        if charge is None:
+            charge = DEFAULT_CANCELLATION_CHARGE
+        return BookingTermsOut(
+            terms=found.terms or default_terms(ctx.organization.name, charge),
+            custom=found.terms is not None,
+            aos_days=AOS_DUE_DAYS,
+            aos_share_percent=AOS_SHARE_PERCENT,
+            cancellation_charge=charge,
         )
 
     # --- create --------------------------------------------------------------------------------
@@ -340,6 +379,10 @@ class BookingService(SalesBase):
         booked_on = data.booked_on or datetime.now(UTC).date()
         terms = data.terms
         accepted = terms is not None and terms.accepted
+        now = datetime.now(UTC)
+        # The booking keeps the terms as they were worded when the customer accepted them.
+        snapshot = (await self.booking_terms(ctx, project_id)).terms if accepted else None
+        signed_boxes = sorted(set(terms.signatures)) if terms is not None else []
         booking = Booking(
             organization_id=org,
             project_id=project_id,
@@ -361,10 +404,14 @@ class BookingService(SalesBase):
             token_amount=token,
             gst_rate=gst_rate,
             parking_type=form.parking.type if form is not None and form.parking else None,
+            parking_level=form.parking.level if form is not None and form.parking else None,
+            parking_size=form.parking.size if form is not None and form.parking else None,
             parking_slots=form.parking.slots if form is not None and form.parking else None,
-            terms_accepted_at=datetime.now(UTC) if accepted else None,
+            terms_accepted_at=now if accepted else None,
             terms_accepted_by=ctx.user.id if accepted else None,
-            form_signed=bool(terms is not None and terms.signed),
+            terms_snapshot=snapshot,
+            signatures={role: _signature(ctx, now) for role in signed_boxes},
+            form_signed=bool(terms is not None and terms.signed) or "applicant_1" in signed_boxes,
             internal_notes=terms.notes if terms is not None else None,
             aos_due_on=booked_on + timedelta(days=AOS_DUE_DAYS),
             created_by=ctx.user.id,
@@ -578,8 +625,15 @@ class BookingService(SalesBase):
             await self._register(ctx, org, project_id, booking, body.registered_on)
             audit = "Booking registered"
         elif body.action == "cancel":
-            await self._cancel(ctx, org, project_id, booking, body.reason or "")
+            await self._cancel(
+                ctx, org, project_id, booking, body.reason or "", body.cancellation_charge
+            )
             audit = "Booking cancelled"
+        elif body.action == "sign":
+            assert body.role is not None  # noqa: S101 - validated by the schema
+            assert body.signed is not None  # noqa: S101 - validated by the schema
+            self._sign(ctx, booking, body.role, signed=body.signed)
+            audit = "Booking form signed" if body.signed else "Booking form signature cleared"
         elif body.action == "reassign":
             await self._reassign(ctx, org, booking, body.sales_executive_id)
             audit = "Booking reassigned"
@@ -626,6 +680,20 @@ class BookingService(SalesBase):
             ]
         )
 
+    @staticmethod
+    def _sign(ctx: AuthContext, booking: Booking, role: str, *, signed: bool) -> None:
+        """Tick or clear one signature box of the booking form. A cancelled booking is closed."""
+        if booking.status == "cancelled":
+            raise ConflictError("A cancelled booking cannot be signed.")
+        boxes = dict(booking.signatures or {})
+        if signed:
+            boxes[role] = _signature(ctx, datetime.now(UTC))
+        else:
+            boxes.pop(role, None)
+        booking.signatures = boxes  # a new dict, so the JSON column is saved
+        if role == "applicant_1":
+            booking.form_signed = signed
+
     async def _cancel(
         self,
         ctx: AuthContext,
@@ -633,6 +701,7 @@ class BookingService(SalesBase):
         project_id: uuid.UUID,
         booking: Booking,
         reason: str,
+        charge: Decimal | None = None,
     ) -> None:
         """The one function that undoes a booking, in the caller's transaction: the booking becomes
         cancelled, the unit goes back to open (with its history row), parking is freed, the
@@ -651,6 +720,7 @@ class BookingService(SalesBase):
         booking.status = "cancelled"
         booking.cancelled_at, booking.cancelled_by = datetime.now(UTC), ctx.user.id
         booking.cancel_reason = reason
+        booking.cancellation_charge = charge
         await self.session.flush()
         await release_unit(
             self.session,
@@ -674,7 +744,10 @@ class BookingService(SalesBase):
             actor_label=ctx.user.name,
             note=f"Rating restored: booking {number('BK', booking.booking_number)} cancelled",
         )
-        await self.repo.add_event([_event(org, booking.id, "cancelled", ctx, {"reason": reason})])
+        detail: dict[str, Any] = {"reason": reason}
+        if charge is not None:
+            detail.update(_money_detail(cancellation_charge=charge))
+        await self.repo.add_event([_event(org, booking.id, "cancelled", ctx, detail)])
 
     async def _reopen_opportunity(
         self,

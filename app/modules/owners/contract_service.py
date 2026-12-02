@@ -5,7 +5,9 @@ A template is plain text with fixed ``{{placeholders}}`` and is never run as a t
 filled-in text and the values, so it never changes afterwards (database triggers enforce both).
 """
 
+import contextlib
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import update
@@ -15,10 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.core.files import FileStorage, Upload
 from app.modules.auth.dependencies import AuthContext, ClientInfo
-from app.modules.owners import contracts
+from app.modules.owners import aos, contracts
 from app.modules.owners.common import audit
+from app.modules.owners.crypto import PanError, PanVault
 from app.modules.owners.document_service import DocumentService
-from app.modules.owners.models import Contract, ContractTemplate
+from app.modules.owners.models import Contract, ContractTemplate, Customer
 from app.modules.owners.projection import document_out
 from app.modules.owners.repository import OwnersRepository
 from app.modules.owners.schemas import (
@@ -30,12 +33,16 @@ from app.modules.owners.schemas import (
 )
 
 MANAGER = "owners:manage_templates"
+REVEAL_PAN = "owners:reveal_pan"  # without it, a contract prints the PAN masked
 COPY_LABELS = ("Company copy", "Customer copy", "Copy 3", "Copy 4", "Copy 5")
 
 
 class ContractService:
-    def __init__(self, session: AsyncSession, storage: FileStorage) -> None:
+    def __init__(
+        self, session: AsyncSession, storage: FileStorage, vault: PanVault | None = None
+    ) -> None:
         self.session = session
+        self.vault = vault
         self.repo = OwnersRepository(session)
         self.documents = DocumentService(session, storage)
 
@@ -121,6 +128,27 @@ class ContractService:
 
     # --- contracts --------------------------------------------------------------------------
 
+    def _person(self, c: Customer, *, full_pan: bool) -> aos.Person:
+        pan = f"XXXXXX{c.pan_last4}" if c.pan_last4 else None
+        if full_pan and self.vault is not None and c.pan_encrypted and c.pan_key_id:
+            # A key that cannot open it leaves the masked PAN.
+            with contextlib.suppress(PanError):
+                pan = self.vault.open(c.pan_encrypted, c.pan_key_id)
+        address = ", ".join(
+            part for part in (c.address_line, c.landmark, c.city, c.state, c.postal_code) if part
+        )
+        return aos.Person(
+            salutation=c.salutation,
+            full_name=c.full_name,
+            relation_type=c.relation_type,
+            relative_name=c.relative_name,
+            date_of_birth=c.date_of_birth,
+            occupation=c.occupation,
+            pan=pan,
+            address=address,
+            email=c.email,
+        )
+
     async def generate(
         self,
         ctx: AuthContext,
@@ -180,7 +208,24 @@ class ContractService:
             "agreement_date": contracts.day(context.agreement_date),
             "project_name": context.project_name,
         }
-        values = {k: contracts.clean_value(v) for k, v in values.items()}
+        # The Agreement of Sale's facts: the buyers, the area statement, the price, the money
+        # received and the payment schedule.
+        full_pan = REVEAL_PAN in ctx.permissions and self.vault is not None
+        people = [
+            self._person(c, full_pan=full_pan)
+            for c in await self.repo.contract_people(org, booking_id)
+        ]
+        values |= aos.values(
+            context=context,
+            people=people,
+            gst_amount=await self.repo.gst_amount(org, booking_id),
+            receipt_rows=await self.repo.booking_receipts(org, booking_id),
+            schedule_rows=await self.repo.booking_schedule(org, booking_id),
+            today=datetime.now(UTC).date(),
+        )
+        values = {
+            k: contracts.clean_value(v, block=k in contracts.BLOCKS) for k, v in values.items()
+        }
         contract = Contract(
             organization_id=org,
             project_id=project_id,
@@ -199,7 +244,8 @@ class ContractService:
             "Contract generated",
             target_type="contract",
             target_id=contract.id,
-            detail=f"Booking {booking.booking_number}, generation {contract.generation}",
+            detail=f"Booking {booking.booking_number}, generation {contract.generation}"
+            + (", full PAN printed" if full_pan else ""),
         )
         await self.session.commit()
         return self._detail(contract, template)

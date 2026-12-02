@@ -261,6 +261,7 @@ class CustomerService:
             full_name=data.full_name,
             relation_type=data.relation_type,
             relative_name=data.relative_name,
+            occupation=data.occupation,
             email=data.email,
             phone_e164=data.phone,
             alternate_phone=data.alternate_phone,
@@ -329,6 +330,7 @@ class CustomerService:
             "full_name": "full_name",
             "relation_type": "relation_type",
             "relative_name": "relative_name",
+            "occupation": "occupation",
             "email": "email",
             "phone": "phone_e164",
             "alternate_phone": "alternate_phone",
@@ -569,6 +571,7 @@ class CustomerService:
             "pan_hash",
             "pan_last4",
             "aadhaar_last4",
+            "occupation",
             "kyc_note",
         ):
             setattr(customer, name, None)
