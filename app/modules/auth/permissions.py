@@ -56,6 +56,10 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     ),
     "hrms": (
         "view",
+        "manage",
+        "recruit",
+        "attendance",
+        "biometrics",
         "labour",
         "safety",
         "shifts",
