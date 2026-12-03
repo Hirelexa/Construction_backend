@@ -15,7 +15,7 @@ from app.core.storage import document_storage
 from app.modules.auth.auth_service import AuthContext
 from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
 from app.modules.auth.organization_logo import OrganizationLogoService
-from app.modules.auth.schemas import LogoVersionOut
+from app.modules.auth.schemas import LogoVersionOut, OrganizationOut, OrganizationUpdate
 
 router = APIRouter(
     prefix="/organization",
@@ -58,6 +58,31 @@ def matches(if_none_match: str | None, etag: str) -> bool:
         if candidate == "*" or candidate.removeprefix("W/") == etag:
             return True
     return False
+
+
+@router.patch(
+    "",
+    response_model=OrganizationOut,
+    responses={403: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+async def update_organization(
+    data: OrganizationUpdate,
+    context: Annotated[AuthContext, ManageLogo],
+    service: LogoServiceDep,
+    client: ClientDep,
+) -> OrganizationOut:
+    """Update the organization's display name."""
+    org = await service.rename(
+        context.organization.id,
+        data.name,
+        context.audit(ip=client.ip, request_id=client.request_id),
+    )
+    return OrganizationOut(
+        id=org.id,
+        name=org.name,
+        slug=org.slug,
+        logo_version=org.logo_version if org.logo_key else None,
+    )
 
 
 @router.get(

@@ -1,8 +1,11 @@
 """a booking's milestones may add up to its price before GST
 
-Revision ID: 0049
-Revises: 0048
-Create Date: 2026-12-03 09:00:00
+Revision ID: 0052
+Revises: 0051
+Create Date: 2026-12-03 16:00:00
+
+(Written as 0049 on top of 0048; renumbered to follow the HRMS migrations 0049-0051 when
+development was merged in, so the history keeps a single head.)
 
 Since 0046 a payment plan is a share of the price before GST, and each invoice adds the booking's
 GST. The deferred check on a booking's milestones still required them to add up to the agreement
@@ -15,8 +18,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0049"
-down_revision: str | None = "0048"
+revision: str = "0052"
+down_revision: str | None = "0051"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

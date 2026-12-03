@@ -524,3 +524,26 @@ async def test_support_uploads_follow_the_same_rules(api: AsyncClient, tmp_path:
 async def test_the_support_endpoint_is_hidden_from_the_api_docs(api: AsyncClient) -> None:
     assert "/internal/" not in (await api.get("/openapi.json")).text
     assert "/organization/logo" in (await api.get("/openapi.json")).text
+
+
+async def test_admin_can_update_organization_name(api: AsyncClient) -> None:
+    response = await call(api, "PATCH", "/organization", ADMIN, json={"name": "  Hirelexa Group  "})
+    assert response.status_code == 200
+    assert response.json()["name"] == "Hirelexa Group"
+    assert (await call(api, "GET", "/auth/me", ADMIN)).json()["organization"][
+        "name"
+    ] == "Hirelexa Group"
+
+    audit = (await call(api, "GET", "/admin/audit-log", ADMIN)).json()["items"]
+    assert any(item["action"] == "Organization name changed" for item in audit)
+
+
+@pytest.mark.parametrize("who", [VIEWER, SALES])
+async def test_non_admin_cannot_update_organization_name(api: AsyncClient, who: str) -> None:
+    response = await call(api, "PATCH", "/organization", who, json={"name": "Not Allowed"})
+    assert response.status_code == 403
+
+
+async def test_blank_organization_name_is_rejected(api: AsyncClient) -> None:
+    response = await call(api, "PATCH", "/organization", ADMIN, json={"name": "   "})
+    assert response.status_code == 422
