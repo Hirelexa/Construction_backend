@@ -1,5 +1,6 @@
 """HRMS contract labour and safety compliance API tests (superuser and restricted RLS)."""
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -600,3 +601,207 @@ async def test_ops_permissions_and_tenant_isolation(client: AsyncClient) -> None
         },
     )
     assert cross_roster.status_code == 404
+
+
+async def test_dashboard_kpis_allocations_sync_batches_and_ghost_signals(
+    client: AsyncClient,
+) -> None:
+    project = await create_project(client)
+    today_str = datetime.now(UTC).date().isoformat()
+
+    shift_res = await client.post(
+        f"{BASE}/shifts",
+        json={"name": "Allocation Shift", "start_time": "08:00", "end_time": "17:00"},
+    )
+    assert shift_res.status_code == 201
+    roster_res = await client.post(
+        f"{BASE}/rosters",
+        json={
+            "project_id": project["id"],
+            "shift_id": shift_res.json()["id"],
+            "employee_code": "EMP-701",
+            "employee_name": "Kiran Rao",
+            "role_title": "Safety Stewardship",
+            "supervisor_name": "Rakesh Kadam",
+            "allocation_pct": 75,
+            "start_date": today_str,
+            "end_date": today_str,
+        },
+    )
+    assert roster_res.status_code == 201, roster_res.text
+    roster = roster_res.json()
+    assert roster["role_title"] == "Safety Stewardship"
+    assert roster["supervisor_name"] == "Rakesh Kadam"
+    assert roster["allocation_pct"] == 75
+    await client.patch(f"{BASE}/rosters/{roster['id']}", json={"status": "active"})
+
+    policy = await client.post(
+        f"{BASE}/leave/policies",
+        json={"name": "Annual", "code": "AL", "annual_quota_days": "15.0", "is_paid": True},
+    )
+    leave_req = await client.post(
+        f"{BASE}/leave/requests",
+        json={
+            "policy_id": policy.json()["id"],
+            "employee_code": "EMP-702",
+            "employee_name": "Meera Das",
+            "start_date": today_str,
+            "end_date": today_str,
+        },
+    )
+    assert leave_req.status_code == 201
+    await client.patch(
+        f"{BASE}/leave/requests/{leave_req.json()['id']}", json={"status": "approved"}
+    )
+
+    site = await client.post(
+        f"{BASE}/work-sites",
+        json={
+            "project_id": project["id"],
+            "name": "North Gate",
+            "latitude": 17.44,
+            "longitude": 78.38,
+            "radius_m": 200,
+        },
+    )
+    assert site.status_code == 201, site.text
+    device = await client.post(
+        f"{BASE}/biometric/devices",
+        json={
+            "work_site_id": site.json()["id"],
+            "name": "Gate FacePulse",
+            "serial_number": "SN-777",
+        },
+    )
+    assert device.status_code == 201, device.text
+    device_id = device.json()["id"]
+
+    batch = await client.post(
+        f"{BASE}/biometric/batches",
+        json={
+            "device_id": device_id,
+            "batch_code": "SYNC-20261203-01",
+            "received_count": 50,
+            "processed_count": 48,
+            "failed_count": 2,
+            "error_summary": "2 unmatched templates",
+        },
+    )
+    assert batch.status_code == 201, batch.text
+    assert batch.json()["status"] == "partial"
+    assert batch.json()["reconciled"] is False
+
+    signals_before = await client.get(f"{BASE}/workforce/ghost-signals")
+    assert signals_before.status_code == 200
+    assert any(s["signal_type"] == "biometric_mismatch" for s in signals_before.json()["items"])
+
+    rec = await client.patch(f"{BASE}/biometric/batches/{batch.json()['id']}/reconcile")
+    assert rec.status_code == 200
+    assert rec.json()["reconciled"] is True
+    assert rec.json()["reconciled_at"] is not None
+
+    dash = await client.get(f"{BASE}/dashboard")
+    assert dash.status_code == 200, dash.text
+    d = dash.json()
+    assert d["on_leave_today"] == 1
+    assert d["site_workforce"] == 1
+    assert d["project_workforce"] == [{"label": "Cedar", "count": 1}]
+    assert len(d["attendance_trend_detail"]) == 7
+    assert d["attendance_trend_detail"][-1]["on_leave"] == 1
+
+
+async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
+    client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="app.mailer.console")
+    project = await create_project(client)
+    site = (
+        await client.post(
+            f"{BASE}/work-sites",
+            json={
+                "project_id": project["id"],
+                "name": "South Gate",
+                "latitude": 17.44,
+                "longitude": 78.38,
+                "radius_m": 200,
+            },
+        )
+    ).json()
+
+    roles_res = await client.get("/api/v1/admin/roles")
+    assert roles_res.status_code == 200
+    viewer_role = next(r for r in roles_res.json() if r["name"] == "Viewer")
+
+    # Missing email -> 422
+    no_email = await client.post(
+        f"{BASE}/employees",
+        json={
+            "full_name": "No Email",
+            "joined_on": "2026-12-01",
+            "invite_role_id": viewer_role["id"],
+        },
+    )
+    assert no_email.status_code == 422
+
+    # Create employee + send portal invite in one call
+    created = await client.post(
+        f"{BASE}/employees",
+        json={
+            "full_name": "Suraz",
+            "email": "suraz@acme.test",
+            "joined_on": "2026-12-01",
+            "invite_role_id": viewer_role["id"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    emp_id = created.json()["id"]
+    assert created.json()["has_login"] is False
+
+    token_match = re.findall(r"#token=([A-Za-z0-9_-]+)", caplog.text)
+    assert token_match, f"Expected invite link token in logs, got: {caplog.text}"
+    invite_token = token_match[-1]
+
+    # Accept the invite -> auto-links the employee and lets Suraz scan the gate QR immediately
+    admin_auth = dict(client.headers)
+    client.headers.pop("Authorization", None)
+    client.cookies.clear()
+    accepted = await client.post(
+        "/api/v1/auth/accept-invite",
+        json={"token": invite_token, "name": "Suraz", "password": GOOD_PASSWORD},
+    )
+    assert accepted.status_code == 200, accepted.text
+    suraz_token = accepted.json()["access_token"]
+
+    client.headers.update({"Authorization": f"Bearer {suraz_token}"})
+    punch = await client.post(
+        f"{BASE}/attendance/punch",
+        json={
+            "qr_token": site["qr_token"],
+            "latitude": "17.440000",
+            "longitude": "78.380000",
+            "accuracy_m": "10.0",
+        },
+    )
+    assert punch.status_code == 200, punch.text
+    assert punch.json()["action"] == "check_in"
+
+    client.headers.update(admin_auth)
+    refreshed = await client.get(f"{BASE}/employees/{emp_id}")
+    assert refreshed.status_code == 200
+    assert refreshed.json()["has_login"] is True
+    assert refreshed.json()["user_email"] == "suraz@acme.test"
+    assert refreshed.json()["user_role_id"] == viewer_role["id"]
+    assert refreshed.json()["user_role_name"] == "Viewer"
+
+    # Existing unlinked employee can also be invited on PATCH
+    existing = await client.post(
+        f"{BASE}/employees",
+        json={"full_name": "Vikram", "email": "vikram@acme.test", "joined_on": "2026-12-01"},
+    )
+    assert existing.status_code == 201
+    patched = await client.patch(
+        f"{BASE}/employees/{existing.json()['id']}",
+        json={"invite_role_id": viewer_role["id"]},
+    )
+    assert patched.status_code == 200, patched.text
+    assert len(re.findall(r"#token=([A-Za-z0-9_-]+)", caplog.text)) >= 2

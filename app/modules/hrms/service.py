@@ -10,8 +10,11 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.mailer import Email
 from app.modules.auth.dependencies import AuthContext, ClientInfo
+from app.modules.auth.invitations import InvitationService
+from app.modules.auth.service import AuditContext
 from app.modules.hrms.base import HrmsBase
 from app.modules.hrms.models import Candidate, Department, Employee, Position
 from app.modules.hrms.repository import EmployeeFilters, Row
@@ -224,9 +227,52 @@ class HrmsService(HrmsBase):
         await self._flush()
         return employee
 
+    async def _prepare_invite(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        *,
+        email: str | None,
+        name: str,
+        user_id: uuid.UUID | None,
+        invite_role_id: uuid.UUID | None,
+        invitations: InvitationService | None,
+    ) -> Email | None:
+        if invite_role_id is None:
+            return None
+        if "users:invite" not in ctx.permissions:
+            raise ForbiddenError("You do not have permission to invite users.")
+        if user_id is not None:
+            raise UnprocessableError("This employee already has a linked login.")
+        clean_email = (email or "").strip()
+        if not clean_email:
+            raise UnprocessableError("An email address is required to send an invitation.")
+        if invitations is None:
+            raise RuntimeError("Invitation service is required when invite_role_id is provided.")
+        _, invite_mail = await invitations.create(
+            actor=ctx,
+            organization_id=ctx.organization.id,
+            email=clean_email,
+            role_id=invite_role_id,
+            name=name,
+            context=AuditContext(
+                actor_label=ctx.user.name,
+                actor_id=ctx.user.id,
+                ip=client.ip,
+                request_id=client.request_id,
+            ),
+            commit=False,
+        )
+        return invite_mail
+
     async def create_employee(
-        self, ctx: AuthContext, client: ClientInfo, data: EmployeeCreate
-    ) -> EmployeeDetail:
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        data: EmployeeCreate,
+        *,
+        invitations: InvitationService | None = None,
+    ) -> tuple[EmployeeDetail, Email | None]:
         org = ctx.organization.id
         await self._check_links(
             org,
@@ -238,7 +284,16 @@ class HrmsService(HrmsBase):
         )
         if data.joined_on > _today() + timedelta(days=366):
             raise UnprocessableError("The joining date is too far ahead.")
-        employee = await self._new_employee(ctx, data.model_dump())
+        employee = await self._new_employee(ctx, data.model_dump(exclude={"invite_role_id"}))
+        invite_mail = await self._prepare_invite(
+            ctx,
+            client,
+            email=data.email,
+            name=employee.full_name,
+            user_id=employee.user_id,
+            invite_role_id=data.invite_role_id,
+            invitations=invitations,
+        )
         await self._audit(
             ctx,
             client,
@@ -248,16 +303,22 @@ class HrmsService(HrmsBase):
             "employee",
         )
         await self._commit()
-        return await self._employee_detail(org, employee.id)
+        return await self._employee_detail(org, employee.id), invite_mail
 
     async def update_employee(
-        self, ctx: AuthContext, client: ClientInfo, employee_id: uuid.UUID, data: EmployeeUpdate
-    ) -> EmployeeDetail:
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        employee_id: uuid.UUID,
+        data: EmployeeUpdate,
+        *,
+        invitations: InvitationService | None = None,
+    ) -> tuple[EmployeeDetail, Email | None]:
         org = ctx.organization.id
         employee = await self.repo.employee(org, employee_id)
         if employee is None:
             raise NotFoundError("Employee not found.")
-        sent = data.model_fields_set
+        sent = data.model_fields_set - {"invite_role_id"}
         changes = {name: getattr(data, name) for name in sent}
         for name in EMPLOYEE_REQUIRED & sent:
             if changes[name] is None:
@@ -276,6 +337,17 @@ class HrmsService(HrmsBase):
         for name, value in changes.items():
             setattr(employee, name, value)
         await self._flush()
+        if data.invite_role_id is not None and employee.status == "exited":
+            raise UnprocessableError("An employee who has left cannot be invited.")
+        invite_mail = await self._prepare_invite(
+            ctx,
+            client,
+            email=employee.email,
+            name=employee.full_name,
+            user_id=employee.user_id,
+            invite_role_id=data.invite_role_id,
+            invitations=invitations,
+        )
         await self._audit(
             ctx,
             client,
@@ -285,7 +357,7 @@ class HrmsService(HrmsBase):
             "employee",
         )
         await self._commit()
-        return await self._employee_detail(org, employee_id)
+        return await self._employee_detail(org, employee_id), invite_mail
 
     async def change_status(
         self,

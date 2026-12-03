@@ -86,6 +86,7 @@ class EmployeeCreate(Strict):
     emergency_contact_name: ShortText | None = None
     emergency_contact_phone: Annotated[str, Field(max_length=20)] | None = None
     notes: LongText | None = None
+    invite_role_id: uuid.UUID | None = None
 
 
 class EmployeeUpdate(Strict):
@@ -110,6 +111,7 @@ class EmployeeUpdate(Strict):
     emergency_contact_name: ShortText | None = None
     emergency_contact_phone: Annotated[str, Field(max_length=20)] | None = None
     notes: LongText | None = None
+    invite_role_id: uuid.UUID | None = None
 
 
 class EmployeeStatusChange(Strict):
@@ -147,6 +149,8 @@ class EmployeeRow(BaseModel):
 class EmployeeDetail(EmployeeRow):
     user_id: uuid.UUID | None
     user_email: str | None
+    user_role_id: uuid.UUID | None = None
+    user_role_name: str | None = None
     address: str | None
     emergency_contact_name: str | None
     emergency_contact_phone: str | None
@@ -166,6 +170,8 @@ class LinkableUser(BaseModel):
     id: uuid.UUID
     name: str
     email: str
+    role_id: uuid.UUID | None = None
+    role_name: str | None = None
 
 
 # --- recruitment ------------------------------------------------------------------------------
@@ -517,6 +523,13 @@ class DayCount(BaseModel):
     present: int
 
 
+class DayBreakdownCount(BaseModel):
+    date: date
+    present: int
+    absent: int
+    on_leave: int
+
+
 class RecentHire(BaseModel):
     id: uuid.UUID
     employee_code: str
@@ -537,6 +550,7 @@ class HrmsDashboard(BaseModel):
     by_type: list[CountBy]
     attendance: DailySummary
     attendance_trend: list[DayCount]  # the last seven days, oldest first
+    attendance_trend_detail: list[DayBreakdownCount] = []
     open_positions: int
     open_vacancies: int
     in_pipeline: int
@@ -545,4 +559,8 @@ class HrmsDashboard(BaseModel):
     devices_offline: int
     enrolled: int
     employees_without_login: int
+    on_leave_today: int = 0
+    site_workforce: int = 0
+    attendance_exceptions: int = 0
+    project_workforce: list[CountBy] = []
     recent_hires: list[RecentHire]

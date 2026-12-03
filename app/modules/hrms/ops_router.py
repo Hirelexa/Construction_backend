@@ -14,6 +14,9 @@ from app.modules.hrms.ops_schemas import (
     AppraisalRead,
     AppraisalStatus,
     AppraisalUpdate,
+    BiometricSyncBatchCreate,
+    BiometricSyncBatchRead,
+    GhostSignalsOut,
     LeavePolicyCreate,
     LeavePolicyRead,
     LeaveRequestCreate,
@@ -53,6 +56,7 @@ Viewer = require_permission("hrms:view")
 ShiftsWriter = require_permission("hrms:shifts")
 LeaveWriter = require_permission("hrms:leave")
 PayrollWriter = require_permission("hrms:payroll")
+BiometricWriter = require_permission("hrms:biometrics")
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
 
 
@@ -402,3 +406,65 @@ async def update_appraisal(
     return AppraisalRead.model_validate(
         await service.update_appraisal(auth.organization.id, appraisal_id, data)
     )
+
+
+# --- Biometric sync batches & ghost-labor signals -----------------------------------------------
+
+
+@ops_router.post(
+    "/biometric/batches",
+    response_model=BiometricSyncBatchRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[BiometricWriter],
+    responses={**NOT_FOUND, 409: {"model": ErrorResponse}},
+)
+async def create_sync_batch(
+    data: BiometricSyncBatchCreate, service: OpsServiceDep, auth: CurrentAuth
+) -> BiometricSyncBatchRead:
+    return BiometricSyncBatchRead.model_validate(
+        await service.create_sync_batch(auth.organization.id, data)
+    )
+
+
+@ops_router.get(
+    "/biometric/batches",
+    response_model=Page[BiometricSyncBatchRead],
+    dependencies=[Viewer],
+)
+async def list_sync_batches(
+    page: PageQuery,
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    device_id: uuid.UUID | None = None,
+) -> Page[BiometricSyncBatchRead]:
+    rows, total = await service.list_sync_batches(
+        auth.organization.id, device_id=device_id, limit=page.limit, offset=page.offset
+    )
+    return _page(rows, total, page.limit, page.offset, BiometricSyncBatchRead)
+
+
+@ops_router.patch(
+    "/biometric/batches/{batch_id}/reconcile",
+    response_model=BiometricSyncBatchRead,
+    dependencies=[BiometricWriter],
+    responses=NOT_FOUND,
+)
+async def reconcile_sync_batch(
+    batch_id: uuid.UUID, service: OpsServiceDep, auth: CurrentAuth
+) -> BiometricSyncBatchRead:
+    return BiometricSyncBatchRead.model_validate(
+        await service.reconcile_sync_batch(auth.organization.id, batch_id)
+    )
+
+
+@ops_router.get(
+    "/workforce/ghost-signals",
+    response_model=GhostSignalsOut,
+    dependencies=[Viewer],
+)
+async def ghost_signals(
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    project_id: uuid.UUID | None = None,
+) -> GhostSignalsOut:
+    return await service.ghost_signals(auth.organization.id, project_id=project_id)

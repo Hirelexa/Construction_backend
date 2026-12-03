@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.hrms.ops_models import (
+    BiometricSyncBatch,
     HrmsAppraisal,
     HrmsLeavePolicy,
     HrmsLeaveRequest,
@@ -24,6 +25,9 @@ from app.modules.hrms.ops_repository import HrmsOpsRepository
 from app.modules.hrms.ops_schemas import (
     AppraisalCreate,
     AppraisalUpdate,
+    BiometricSyncBatchCreate,
+    GhostSignalRead,
+    GhostSignalsOut,
     LeavePolicyCreate,
     LeaveRequestCreate,
     LeaveReview,
@@ -409,3 +413,93 @@ class HrmsOpsService:
                 setattr(row, field, value)
         await self.session.commit()
         return row
+
+    # --- Biometric sync batches & ghost-labor signals ------------------------------------------
+
+    async def create_sync_batch(
+        self, organization_id: uuid.UUID, data: BiometricSyncBatchCreate
+    ) -> BiometricSyncBatch:
+        if await self.repo.get_device(organization_id, data.device_id) is None:
+            raise NotFoundError("Biometric device not found.")
+        if await self.repo.get_sync_batch_by_code(organization_id, data.batch_code) is not None:
+            raise ConflictError("A sync batch with this code already exists.")
+        batch_status = (
+            "failed"
+            if data.processed_count == 0 and data.failed_count > 0
+            else "partial"
+            if data.failed_count > 0
+            else "success"
+        )
+        row = BiometricSyncBatch(
+            organization_id=organization_id,
+            device_id=data.device_id,
+            batch_code=data.batch_code,
+            received_count=data.received_count,
+            processed_count=data.processed_count,
+            failed_count=data.failed_count,
+            status=batch_status,
+            error_summary=data.error_summary,
+        )
+        await self.repo.add(row)
+        await self.session.commit()
+        return row
+
+    async def list_sync_batches(
+        self, organization_id: uuid.UUID, *, device_id: uuid.UUID | None, limit: int, offset: int
+    ) -> tuple[Sequence[BiometricSyncBatch], int]:
+        return await self.repo.list_sync_batches(
+            organization_id, device_id=device_id, limit=limit, offset=offset
+        )
+
+    async def reconcile_sync_batch(
+        self, organization_id: uuid.UUID, batch_id: uuid.UUID
+    ) -> BiometricSyncBatch:
+        row = await self.repo.get_sync_batch(organization_id, batch_id)
+        if row is None:
+            raise NotFoundError("Biometric sync batch not found.")
+        if not row.reconciled:
+            row.reconciled = True
+            row.reconciled_at = datetime.now(UTC)
+            await self.session.commit()
+        return row
+
+    async def ghost_signals(
+        self, organization_id: uuid.UUID, *, project_id: uuid.UUID | None
+    ) -> GhostSignalsOut:
+        today_date = datetime.now(UTC).date()
+        absences = await self.repo.ghost_roster_absences(
+            organization_id, today_date=today_date, project_id=project_id
+        )
+        signals = [
+            GhostSignalRead(
+                employee_code=r["employee_code"],
+                employee_name=r["employee_name"],
+                project_id=r["project_id"],
+                signal_type="missing_attendance",
+                severity="warning",
+                detail="Active site roster allocation today with no punch or approved leave.",
+            )
+            for r in absences
+        ]
+        batches = await self.repo.unreconciled_batches(organization_id)
+        for batch in batches:
+            signals.append(
+                GhostSignalRead(
+                    employee_code=batch.batch_code,
+                    employee_name="Biometric device batch",
+                    project_id=None,
+                    signal_type="biometric_mismatch",
+                    severity="warning",
+                    detail=(
+                        f"{batch.failed_count} failed template(s) awaiting reconciliation"
+                        + (f" ({batch.error_summary})" if batch.error_summary else "")
+                    ),
+                )
+            )
+        return GhostSignalsOut(
+            items=signals,
+            advisory_note=(
+                "Ghost-labor verification signals are advisory — they require human "
+                "investigation, never automatic action."
+            ),
+        )
