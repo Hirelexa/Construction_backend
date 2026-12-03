@@ -1,0 +1,330 @@
+"""HTTP endpoints for HRMS contract labour and safety compliance."""
+
+import uuid
+from datetime import date
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query, status
+
+from app.api.deps import SessionDep
+from app.core.errors import ErrorResponse
+from app.core.pagination import Page, PageQuery
+from app.modules.auth.dependencies import CurrentAuth, require_permission
+from app.modules.hrms.ops_router import ops_router
+from app.modules.hrms.schemas import (
+    ContractorCreate,
+    ContractorRead,
+    ContractorStatus,
+    ContractorUpdate,
+    DeploymentCreate,
+    DeploymentRead,
+    DeploymentStatus,
+    DeploymentUpdate,
+    HrmsSummary,
+    IncidentStatus,
+    MusterRollCreate,
+    MusterRollRead,
+    PermitCreate,
+    PermitRead,
+    PermitStatus,
+    PermitUpdate,
+    SafetyIncidentCreate,
+    SafetyIncidentRead,
+    SafetyIncidentUpdate,
+    ToolboxTalkCreate,
+    ToolboxTalkRead,
+)
+from app.modules.hrms.service import HrmsService
+
+router = APIRouter(
+    prefix="/hrms",
+    tags=["hrms"],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+    },
+)
+
+Viewer = require_permission("hrms:view")
+LabourWriter = require_permission("hrms:labour")
+SafetyWriter = require_permission("hrms:safety")
+NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
+
+
+def get_service(session: SessionDep) -> HrmsService:
+    return HrmsService(session)
+
+
+ServiceDep = Annotated[HrmsService, Depends(get_service)]
+
+
+def _page[Model, Out](
+    rows: Any, total: int, limit: int, offset: int, schema: type[Out]
+) -> Page[Out]:
+    return Page[Out](
+        items=[schema.model_validate(r) for r in rows],  # type: ignore[attr-defined]
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/summary", response_model=HrmsSummary, dependencies=[Viewer])
+async def get_summary(
+    service: ServiceDep,
+    auth: CurrentAuth,
+    project_id: uuid.UUID | None = None,
+) -> HrmsSummary:
+    return await service.summary(auth.organization.id, project_id=project_id)
+
+
+# --- Contract labour ----------------------------------------------------------------------------
+
+
+@router.post(
+    "/labour/contractors",
+    response_model=ContractorRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[LabourWriter],
+    responses={409: {"model": ErrorResponse}},
+)
+async def create_contractor(
+    data: ContractorCreate, service: ServiceDep, auth: CurrentAuth
+) -> ContractorRead:
+    return ContractorRead.model_validate(
+        await service.create_contractor(auth.organization.id, data)
+    )
+
+
+@router.get("/labour/contractors", response_model=Page[ContractorRead], dependencies=[Viewer])
+async def list_contractors(
+    page: PageQuery,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    contractor_status: Annotated[ContractorStatus | None, Query(alias="status")] = None,
+) -> Page[ContractorRead]:
+    rows, total = await service.list_contractors(
+        auth.organization.id, status=contractor_status, limit=page.limit, offset=page.offset
+    )
+    return _page(rows, total, page.limit, page.offset, ContractorRead)
+
+
+@router.patch(
+    "/labour/contractors/{contractor_id}",
+    response_model=ContractorRead,
+    dependencies=[LabourWriter],
+    responses={**NOT_FOUND, 409: {"model": ErrorResponse}},
+)
+async def update_contractor(
+    contractor_id: uuid.UUID, data: ContractorUpdate, service: ServiceDep, auth: CurrentAuth
+) -> ContractorRead:
+    return ContractorRead.model_validate(
+        await service.update_contractor(auth.organization.id, contractor_id, data)
+    )
+
+
+@router.post(
+    "/labour/deployments",
+    response_model=DeploymentRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[LabourWriter],
+    responses=NOT_FOUND,
+)
+async def create_deployment(
+    data: DeploymentCreate, service: ServiceDep, auth: CurrentAuth
+) -> DeploymentRead:
+    return DeploymentRead.model_validate(
+        await service.create_deployment(auth.organization.id, data)
+    )
+
+
+@router.get("/labour/deployments", response_model=Page[DeploymentRead], dependencies=[Viewer])
+async def list_deployments(
+    page: PageQuery,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    project_id: uuid.UUID | None = None,
+    deployment_status: Annotated[DeploymentStatus | None, Query(alias="status")] = None,
+) -> Page[DeploymentRead]:
+    rows, total = await service.list_deployments(
+        auth.organization.id,
+        project_id=project_id,
+        status=deployment_status,
+        limit=page.limit,
+        offset=page.offset,
+    )
+    return _page(rows, total, page.limit, page.offset, DeploymentRead)
+
+
+@router.patch(
+    "/labour/deployments/{deployment_id}",
+    response_model=DeploymentRead,
+    dependencies=[LabourWriter],
+    responses=NOT_FOUND,
+)
+async def update_deployment(
+    deployment_id: uuid.UUID, data: DeploymentUpdate, service: ServiceDep, auth: CurrentAuth
+) -> DeploymentRead:
+    return DeploymentRead.model_validate(
+        await service.update_deployment(auth.organization.id, deployment_id, data)
+    )
+
+
+@router.post(
+    "/labour/muster-rolls",
+    response_model=MusterRollRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[LabourWriter],
+    responses={**NOT_FOUND, 409: {"model": ErrorResponse}},
+)
+async def create_muster_roll(
+    data: MusterRollCreate, service: ServiceDep, auth: CurrentAuth
+) -> MusterRollRead:
+    return MusterRollRead.model_validate(
+        await service.create_muster_roll(auth.organization.id, auth.user.id, data)
+    )
+
+
+@router.get("/labour/muster-rolls", response_model=Page[MusterRollRead], dependencies=[Viewer])
+async def list_muster_rolls(
+    page: PageQuery,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    project_id: uuid.UUID | None = None,
+    work_date: date | None = None,
+) -> Page[MusterRollRead]:
+    rows, total = await service.list_muster_rolls(
+        auth.organization.id,
+        project_id=project_id,
+        work_date=work_date,
+        limit=page.limit,
+        offset=page.offset,
+    )
+    return _page(rows, total, page.limit, page.offset, MusterRollRead)
+
+
+# --- Safety & compliance ------------------------------------------------------------------------
+
+
+@router.post(
+    "/safety/permits",
+    response_model=PermitRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[SafetyWriter],
+    responses=NOT_FOUND,
+)
+async def create_permit(data: PermitCreate, service: ServiceDep, auth: CurrentAuth) -> PermitRead:
+    return PermitRead.model_validate(
+        await service.create_permit(auth.organization.id, auth.user.id, data)
+    )
+
+
+@router.get("/safety/permits", response_model=Page[PermitRead], dependencies=[Viewer])
+async def list_permits(
+    page: PageQuery,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    project_id: uuid.UUID | None = None,
+    permit_status: Annotated[PermitStatus | None, Query(alias="status")] = None,
+) -> Page[PermitRead]:
+    rows, total = await service.list_permits(
+        auth.organization.id,
+        project_id=project_id,
+        status=permit_status,
+        limit=page.limit,
+        offset=page.offset,
+    )
+    return _page(rows, total, page.limit, page.offset, PermitRead)
+
+
+@router.patch(
+    "/safety/permits/{permit_id}",
+    response_model=PermitRead,
+    dependencies=[SafetyWriter],
+    responses=NOT_FOUND,
+)
+async def update_permit(
+    permit_id: uuid.UUID, data: PermitUpdate, service: ServiceDep, auth: CurrentAuth
+) -> PermitRead:
+    return PermitRead.model_validate(
+        await service.update_permit(auth.organization.id, permit_id, data)
+    )
+
+
+@router.post(
+    "/safety/toolbox-talks",
+    response_model=ToolboxTalkRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[SafetyWriter],
+    responses=NOT_FOUND,
+)
+async def create_toolbox_talk(
+    data: ToolboxTalkCreate, service: ServiceDep, auth: CurrentAuth
+) -> ToolboxTalkRead:
+    return ToolboxTalkRead.model_validate(
+        await service.create_toolbox_talk(auth.organization.id, data)
+    )
+
+
+@router.get("/safety/toolbox-talks", response_model=Page[ToolboxTalkRead], dependencies=[Viewer])
+async def list_toolbox_talks(
+    page: PageQuery,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    project_id: uuid.UUID | None = None,
+) -> Page[ToolboxTalkRead]:
+    rows, total = await service.list_toolbox_talks(
+        auth.organization.id, project_id=project_id, limit=page.limit, offset=page.offset
+    )
+    return _page(rows, total, page.limit, page.offset, ToolboxTalkRead)
+
+
+@router.post(
+    "/safety/incidents",
+    response_model=SafetyIncidentRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[SafetyWriter],
+    responses=NOT_FOUND,
+)
+async def create_incident(
+    data: SafetyIncidentCreate, service: ServiceDep, auth: CurrentAuth
+) -> SafetyIncidentRead:
+    return SafetyIncidentRead.model_validate(
+        await service.create_incident(auth.organization.id, data)
+    )
+
+
+@router.get("/safety/incidents", response_model=Page[SafetyIncidentRead], dependencies=[Viewer])
+async def list_incidents(
+    page: PageQuery,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    project_id: uuid.UUID | None = None,
+    incident_status: Annotated[IncidentStatus | None, Query(alias="status")] = None,
+) -> Page[SafetyIncidentRead]:
+    rows, total = await service.list_incidents(
+        auth.organization.id,
+        project_id=project_id,
+        status=incident_status,
+        limit=page.limit,
+        offset=page.offset,
+    )
+    return _page(rows, total, page.limit, page.offset, SafetyIncidentRead)
+
+
+@router.patch(
+    "/safety/incidents/{incident_id}",
+    response_model=SafetyIncidentRead,
+    dependencies=[SafetyWriter],
+    responses=NOT_FOUND,
+)
+async def update_incident(
+    incident_id: uuid.UUID, data: SafetyIncidentUpdate, service: ServiceDep, auth: CurrentAuth
+) -> SafetyIncidentRead:
+    return SafetyIncidentRead.model_validate(
+        await service.update_incident(auth.organization.id, incident_id, data)
+    )
+
+
+router.include_router(ops_router)

@@ -8,6 +8,8 @@ from app.db.base import Base
 from app.modules.auth import models as auth_models
 from app.modules.automations import models as automations_models
 from app.modules.finance import models as finance_models
+from app.modules.hrms import models as hrms_models
+from app.modules.hrms import ops_models as hrms_ops_models
 from app.modules.inventory import models as inventory_models
 from app.modules.leads import models as leads_models
 from app.modules.marketing import models as marketing_models
@@ -25,6 +27,8 @@ __all__ = [
     "auth_models",
     "automations_models",
     "finance_models",
+    "hrms_models",
+    "hrms_ops_models",
     "inventory_models",
     "leads_models",
     "marketing_models",
