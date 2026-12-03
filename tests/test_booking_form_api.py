@@ -657,6 +657,24 @@ async def test_a_project_keeps_its_own_terms_and_charge(
     assert (await ok(await call(api, "GET", site.path("/bookings/terms"))))["custom"] is False
 
 
+async def test_a_new_project_takes_its_terms_charge_and_account(api: AsyncClient) -> None:
+    own = ["Term one of the new project."]
+    project = await ok(
+        await call(
+            api, "POST", "/projects", ADMIN,
+            json={
+                "name": "Terms On Create", "booking_terms": own,
+                "aos_cancellation_charge": "250000.00", "collection_ifsc": "hdfc0001234",
+                "collection_bank": "HDFC Bank",
+            },
+        ),
+        201,
+    )  # fmt: skip
+    assert project["booking_terms"] == own
+    assert project["aos_cancellation_charge"] == "250000.00"
+    assert (project["collection_ifsc"], project["collection_bank"]) == ("HDFC0001234", "HDFC Bank")
+
+
 async def test_a_missed_aos_is_flagged_and_cancelled_with_the_charge(
     api: AsyncClient, site: Site, source: str
 ) -> None:
