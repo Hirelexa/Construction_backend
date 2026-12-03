@@ -10,6 +10,8 @@ from app.modules.auth.logo_router import router as logo_router
 from app.modules.auth.router import router as auth_router
 from app.modules.automations.router import router as automations_router
 from app.modules.finance.router import router as finance_router
+from app.modules.hrms.router import device_router as hrms_device_router
+from app.modules.hrms.router import router as hrms_router
 from app.modules.inventory.router import router as inventory_router
 from app.modules.leads.audiences_router import router as audiences_router
 from app.modules.leads.campaigns_router import router as campaigns_router
@@ -56,3 +58,5 @@ api_router.include_router(search_router)
 api_router.include_router(voice_router)
 api_router.include_router(outreach_router)
 api_router.include_router(automations_router)
+api_router.include_router(hrms_router)
+api_router.include_router(hrms_device_router)

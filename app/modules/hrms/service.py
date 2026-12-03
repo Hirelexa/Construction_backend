@@ -1,0 +1,593 @@
+"""Departments, employees and recruitment: the rules, in one place.
+
+A department sits under at most one other (never under its own sub-department) and is named once
+among the active ones. An employee has a code (``EMP-0001``), may be someone's login, and leaves
+through a status change that records the day. Recruitment turns a position into candidates, and a
+hired candidate becomes an employee in the same step.
+"""
+
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.modules.auth.dependencies import AuthContext, ClientInfo
+from app.modules.hrms.base import HrmsBase
+from app.modules.hrms.models import Candidate, Department, Employee, Position
+from app.modules.hrms.repository import EmployeeFilters, Row
+from app.modules.hrms.schemas import (
+    CandidateCreate,
+    CandidateHire,
+    CandidateOut,
+    CandidatePage,
+    CandidateStageChange,
+    CandidateUpdate,
+    DepartmentCreate,
+    DepartmentOut,
+    DepartmentUpdate,
+    EmployeeCreate,
+    EmployeeDetail,
+    EmployeePage,
+    EmployeeRow,
+    EmployeeStatusChange,
+    EmployeeUpdate,
+    LinkableUser,
+    PositionCreate,
+    PositionOut,
+    PositionUpdate,
+)
+
+CODE_PREFIX = "EMP-"
+# Fields a person may clear with ``null``; the rest must always hold a value.
+EMPLOYEE_REQUIRED = {"full_name", "employment_type", "worker_kind", "joined_on"}
+
+
+def _today() -> date:
+    return datetime.now(UTC).date()
+
+
+class HrmsService(HrmsBase):
+    # --- departments -----------------------------------------------------------------------
+
+    async def list_departments(
+        self, ctx: AuthContext, *, include_inactive: bool
+    ) -> list[DepartmentOut]:
+        rows = await self.repo.departments(ctx.organization.id, include_inactive)
+        return [DepartmentOut.model_validate(dict(r)) for r in rows]
+
+    async def _department_out(self, org: uuid.UUID, department_id: uuid.UUID) -> DepartmentOut:
+        row = await self.repo.department_row(org, department_id)
+        if row is None:
+            raise NotFoundError("Department not found.")
+        return DepartmentOut.model_validate(dict(row))
+
+    async def _live_department(self, org: uuid.UUID, department_id: uuid.UUID) -> Department:
+        department = await self.repo.department(org, department_id)
+        if department is None:
+            raise UnprocessableError("The department does not exist.")
+        if not department.is_active:
+            raise UnprocessableError("The department is no longer active.")
+        return department
+
+    async def _live_employee(self, org: uuid.UUID, employee_id: uuid.UUID, what: str) -> Employee:
+        employee = await self.repo.employee(org, employee_id)
+        if employee is None:
+            raise UnprocessableError(f"The {what} does not exist.")
+        if employee.status == "exited":
+            raise UnprocessableError(f"The {what} has left the company.")
+        return employee
+
+    async def create_department(
+        self, ctx: AuthContext, client: ClientInfo, data: DepartmentCreate
+    ) -> DepartmentOut:
+        org = ctx.organization.id
+        if await self.repo.department_name_taken(org, data.name, None):
+            raise ConflictError("A department with this name already exists.")
+        if data.parent_id:
+            await self._live_department(org, data.parent_id)
+        if data.head_id:
+            await self._live_employee(org, data.head_id, "head of department")
+        department = Department(
+            organization_id=org,
+            name=data.name,
+            code=data.code,
+            description=data.description,
+            parent_id=data.parent_id,
+            head_id=data.head_id,
+        )
+        self.session.add(department)
+        await self._flush()
+        await self._audit(ctx, client, "Department added", data.name, department.id, "department")
+        await self._commit()
+        return await self._department_out(org, department.id)
+
+    async def update_department(
+        self, ctx: AuthContext, client: ClientInfo, department_id: uuid.UUID, data: DepartmentUpdate
+    ) -> DepartmentOut:
+        org = ctx.organization.id
+        department = await self.repo.department(org, department_id)
+        if department is None:
+            raise NotFoundError("Department not found.")
+        sent = data.model_fields_set
+        if "name" in sent:
+            if data.name is None:
+                raise UnprocessableError("A department needs a name.")
+            if (department.is_active or data.is_active) and await self.repo.department_name_taken(
+                org, data.name, department.id
+            ):
+                raise ConflictError("A department with this name already exists.")
+            department.name = data.name
+        if "code" in sent:
+            department.code = data.code
+        if "description" in sent:
+            department.description = data.description
+        if "parent_id" in sent:
+            if data.parent_id is not None:
+                if data.parent_id == department.id:
+                    raise UnprocessableError("A department cannot sit under itself.")
+                await self._live_department(org, data.parent_id)
+                if department.id in await self.repo.department_ancestors(org, data.parent_id):
+                    raise UnprocessableError(
+                        "A department cannot sit under one of its own sub-departments."
+                    )
+            department.parent_id = data.parent_id
+        if "head_id" in sent:
+            if data.head_id is not None:
+                await self._live_employee(org, data.head_id, "head of department")
+            department.head_id = data.head_id
+        if "is_active" in sent:
+            if data.is_active is None:
+                raise UnprocessableError("Say whether the department is active.")
+            if data.is_active is False and department.is_active:
+                reason = await self.repo.department_in_use(org, department.id)
+                if reason:
+                    raise ConflictError(f"The department cannot be closed. {reason}")
+            reopened = data.is_active and not department.is_active
+            if reopened and await self.repo.department_name_taken(
+                org, department.name, department.id
+            ):
+                raise ConflictError("An active department already has this name.")
+            department.is_active = data.is_active
+        await self._flush()
+        await self._audit(
+            ctx, client, "Department changed", department.name, department.id, "department"
+        )
+        await self._commit()
+        return await self._department_out(org, department_id)
+
+    # --- employees -------------------------------------------------------------------------
+
+    async def linkable_users(
+        self, ctx: AuthContext, employee_id: uuid.UUID | None
+    ) -> list[LinkableUser]:
+        rows = await self.repo.linkable_users(ctx.organization.id, employee_id)
+        return [LinkableUser.model_validate(dict(r)) for r in rows]
+
+    async def list_employees(
+        self, ctx: AuthContext, f: EmployeeFilters, limit: int, offset: int
+    ) -> EmployeePage:
+        rows, total, counts = await self.repo.employees(ctx.organization.id, f, limit, offset)
+        return EmployeePage(
+            items=[EmployeeRow.model_validate(dict(r)) for r in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+            counts=counts,
+        )
+
+    async def employee_detail(self, ctx: AuthContext, employee_id: uuid.UUID) -> EmployeeDetail:
+        return await self._employee_detail(ctx.organization.id, employee_id)
+
+    async def _employee_detail(self, org: uuid.UUID, employee_id: uuid.UUID) -> EmployeeDetail:
+        row = await self.repo.employee_row(org, employee_id)
+        if row is None:
+            raise NotFoundError("Employee not found.")
+        return EmployeeDetail.model_validate(dict(row))
+
+    async def _check_links(
+        self,
+        org: uuid.UUID,
+        *,
+        department_id: uuid.UUID | None,
+        manager_id: uuid.UUID | None,
+        project_id: uuid.UUID | None,
+        user_id: uuid.UUID | None,
+        employee_id: uuid.UUID | None,
+    ) -> None:
+        if department_id:
+            await self._live_department(org, department_id)
+        if manager_id:
+            if manager_id == employee_id:
+                raise UnprocessableError("A person cannot report to themselves.")
+            await self._live_employee(org, manager_id, "manager")
+            if employee_id and employee_id in await self.repo.reports_to_chain(org, manager_id):
+                raise UnprocessableError("That would make two people report to each other.")
+        if project_id and not await self.repo.project_exists(org, project_id):
+            raise UnprocessableError("The project does not exist.")
+        if user_id:
+            user = await self.repo.user(org, user_id)
+            if user is None or user["status"] != "active":
+                raise UnprocessableError("The user does not exist or is suspended.")
+            if await self.repo.employee_conflicts(org, user_id=user_id, except_id=employee_id):
+                raise ConflictError("This user is already linked to another employee.")
+
+    async def _new_employee(self, ctx: AuthContext, fields: dict[str, Any]) -> Employee:
+        org = ctx.organization.id
+        number = await self.repo.next_employee_number(org)
+        employee = Employee(
+            organization_id=org,
+            employee_code=f"{CODE_PREFIX}{number:04d}",
+            created_by=ctx.user.id,
+            **fields,
+        )
+        self.session.add(employee)
+        await self._flush()
+        return employee
+
+    async def create_employee(
+        self, ctx: AuthContext, client: ClientInfo, data: EmployeeCreate
+    ) -> EmployeeDetail:
+        org = ctx.organization.id
+        await self._check_links(
+            org,
+            department_id=data.department_id,
+            manager_id=data.manager_id,
+            project_id=data.project_id,
+            user_id=data.user_id,
+            employee_id=None,
+        )
+        if data.joined_on > _today() + timedelta(days=366):
+            raise UnprocessableError("The joining date is too far ahead.")
+        employee = await self._new_employee(ctx, data.model_dump())
+        await self._audit(
+            ctx,
+            client,
+            "Employee added",
+            f"{employee.employee_code} {employee.full_name}",
+            employee.id,
+            "employee",
+        )
+        await self._commit()
+        return await self._employee_detail(org, employee.id)
+
+    async def update_employee(
+        self, ctx: AuthContext, client: ClientInfo, employee_id: uuid.UUID, data: EmployeeUpdate
+    ) -> EmployeeDetail:
+        org = ctx.organization.id
+        employee = await self.repo.employee(org, employee_id)
+        if employee is None:
+            raise NotFoundError("Employee not found.")
+        sent = data.model_fields_set
+        changes = {name: getattr(data, name) for name in sent}
+        for name in EMPLOYEE_REQUIRED & sent:
+            if changes[name] is None:
+                raise UnprocessableError(f"{name.replace('_', ' ').capitalize()} cannot be empty.")
+        await self._check_links(
+            org,
+            department_id=changes.get("department_id"),
+            manager_id=changes.get("manager_id"),
+            project_id=changes.get("project_id"),
+            user_id=changes.get("user_id"),
+            employee_id=employee.id,
+        )
+        joined = changes.get("joined_on", employee.joined_on)
+        if employee.exited_on is not None and joined > employee.exited_on:
+            raise UnprocessableError("The joining date is after the exit date.")
+        for name, value in changes.items():
+            setattr(employee, name, value)
+        await self._flush()
+        await self._audit(
+            ctx,
+            client,
+            "Employee changed",
+            f"{employee.employee_code}: {', '.join(sorted(sent)) or 'nothing'}",
+            employee.id,
+            "employee",
+        )
+        await self._commit()
+        return await self._employee_detail(org, employee_id)
+
+    async def change_status(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        employee_id: uuid.UUID,
+        data: EmployeeStatusChange,
+    ) -> EmployeeDetail:
+        org = ctx.organization.id
+        employee = await self.repo.employee(org, employee_id)
+        if employee is None:
+            raise NotFoundError("Employee not found.")
+        if data.status == employee.status:
+            raise ConflictError(f"The employee is already {employee.status.replace('_', ' ')}.")
+        if data.status == "exited":
+            left = data.exited_on or _today()
+            if left < employee.joined_on:
+                raise UnprocessableError("The exit date is before the joining date.")
+            if await self.repo.open_record(org, employee.id):
+                raise ConflictError("The employee is still checked in. Check them out first.")
+            # Status and date change together: the database holds that a person who has left has
+            # an exit date and nobody else does, so a flush in between would be refused.
+            employee.status = data.status
+            employee.exited_on = left
+            await self.repo.clear_department_head(org, employee.id)
+        else:
+            employee.status = data.status
+            employee.exited_on = None
+        await self._flush()
+        await self._audit(
+            ctx,
+            client,
+            "Employee status changed",
+            f"{employee.employee_code} is now {data.status.replace('_', ' ')}",
+            employee.id,
+            "employee",
+        )
+        await self._commit()
+        return await self._employee_detail(org, employee_id)
+
+    # --- recruitment -----------------------------------------------------------------------
+
+    async def list_positions(
+        self,
+        ctx: AuthContext,
+        *,
+        status: str | None,
+        department_id: uuid.UUID | None,
+        q: str | None,
+    ) -> list[PositionOut]:
+        rows = await self.repo.positions(
+            ctx.organization.id, status=status, department_id=department_id, q=q
+        )
+        return [PositionOut.model_validate(dict(r)) for r in rows]
+
+    async def _position_out(self, org: uuid.UUID, position_id: uuid.UUID) -> PositionOut:
+        row = await self.repo.position_row(org, position_id)
+        if row is None:
+            raise NotFoundError("Position not found.")
+        return PositionOut.model_validate(dict(row))
+
+    async def create_position(
+        self, ctx: AuthContext, client: ClientInfo, data: PositionCreate
+    ) -> PositionOut:
+        org = ctx.organization.id
+        await self._live_department(org, data.department_id)
+        if data.project_id and not await self.repo.project_exists(org, data.project_id):
+            raise UnprocessableError("The project does not exist.")
+        position = Position(
+            organization_id=org,
+            department_id=data.department_id,
+            project_id=data.project_id,
+            title=data.title,
+            openings=data.openings,
+            employment_type=data.employment_type,
+            description=data.description,
+            created_by=ctx.user.id,
+            opened_on=_today(),
+        )
+        self.session.add(position)
+        await self._flush()
+        await self._audit(
+            ctx,
+            client,
+            "Position opened",
+            f"{data.title} ({data.openings})",
+            position.id,
+            "position",
+        )
+        await self._commit()
+        return await self._position_out(org, position.id)
+
+    async def update_position(
+        self, ctx: AuthContext, client: ClientInfo, position_id: uuid.UUID, data: PositionUpdate
+    ) -> PositionOut:
+        org = ctx.organization.id
+        position = await self.repo.position(org, position_id)
+        if position is None:
+            raise NotFoundError("Position not found.")
+        sent = data.model_fields_set
+        for name in ("title", "openings", "employment_type", "status"):
+            if name in sent and getattr(data, name) is None:
+                raise UnprocessableError(f"{name.replace('_', ' ').capitalize()} cannot be empty.")
+        hired = await self.repo.hired_count(org, position.id)
+        if (
+            "project_id" in sent
+            and data.project_id is not None
+            and not await self.repo.project_exists(org, data.project_id)
+        ):
+            raise UnprocessableError("The project does not exist.")
+        for name in ("title", "employment_type", "description", "project_id"):
+            if name in sent:
+                setattr(position, name, getattr(data, name))
+        if "openings" in sent and data.openings is not None:
+            if data.openings < hired:
+                raise UnprocessableError(f"{hired} people are already hired for this position.")
+            position.openings = data.openings
+        if "status" in sent and data.status is not None:
+            if data.status == "open" and hired >= position.openings:
+                raise UnprocessableError(
+                    "Every opening is filled. Raise the openings to reopen it."
+                )
+            position.status = data.status
+        if position.status == "closed":
+            position.closed_on = position.closed_on or _today()
+        else:
+            position.closed_on = None
+        await self._flush()
+        await self._audit(ctx, client, "Position changed", position.title, position.id, "position")
+        await self._commit()
+        return await self._position_out(org, position_id)
+
+    async def list_candidates(
+        self,
+        ctx: AuthContext,
+        *,
+        position_id: uuid.UUID | None,
+        stage: str | None,
+        q: str | None,
+        limit: int,
+        offset: int,
+    ) -> CandidatePage:
+        rows, total, by_stage = await self.repo.candidates(
+            ctx.organization.id,
+            position_id=position_id,
+            stage=stage,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+        return CandidatePage(
+            items=[CandidateOut.model_validate(dict(r)) for r in rows],
+            total=total,
+            limit=limit,
+            offset=offset,
+            by_stage=by_stage,
+        )
+
+    async def _candidate_out(self, org: uuid.UUID, candidate_id: uuid.UUID) -> CandidateOut:
+        row: Row | None = await self.repo.candidate_row(org, candidate_id)
+        if row is None:
+            raise NotFoundError("Candidate not found.")
+        return CandidateOut.model_validate(dict(row))
+
+    async def create_candidate(
+        self, ctx: AuthContext, client: ClientInfo, data: CandidateCreate
+    ) -> CandidateOut:
+        org = ctx.organization.id
+        position = await self.repo.position(org, data.position_id)
+        if position is None:
+            raise UnprocessableError("The position does not exist.")
+        if position.status == "closed":
+            raise ConflictError("This position is closed.")
+        candidate = Candidate(
+            organization_id=org,
+            position_id=position.id,
+            full_name=data.full_name,
+            email=data.email,
+            phone=data.phone,
+            source=data.source,
+            notes=data.notes,
+            created_by=ctx.user.id,
+        )
+        self.session.add(candidate)
+        await self._flush()
+        await self._audit(
+            ctx,
+            client,
+            "Candidate added",
+            f"{data.full_name} for {position.title}",
+            candidate.id,
+            "candidate",
+        )
+        await self._commit()
+        return await self._candidate_out(org, candidate.id)
+
+    async def update_candidate(
+        self, ctx: AuthContext, client: ClientInfo, candidate_id: uuid.UUID, data: CandidateUpdate
+    ) -> CandidateOut:
+        org = ctx.organization.id
+        candidate = await self.repo.candidate(org, candidate_id)
+        if candidate is None:
+            raise NotFoundError("Candidate not found.")
+        sent = data.model_fields_set
+        if "full_name" in sent and data.full_name is None:
+            raise UnprocessableError("A candidate needs a name.")
+        for name in sent:
+            setattr(candidate, name, getattr(data, name))
+        await self._flush()
+        await self._audit(
+            ctx, client, "Candidate changed", candidate.full_name, candidate.id, "candidate"
+        )
+        await self._commit()
+        return await self._candidate_out(org, candidate_id)
+
+    async def move_candidate(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        candidate_id: uuid.UUID,
+        data: CandidateStageChange,
+    ) -> CandidateOut:
+        org = ctx.organization.id
+        candidate = await self.repo.candidate(org, candidate_id)
+        if candidate is None:
+            raise NotFoundError("Candidate not found.")
+        if candidate.stage == "hired":
+            raise ConflictError("This candidate is already hired.")
+        if candidate.stage == data.stage:
+            raise ConflictError(f"The candidate is already at {data.stage}.")
+        candidate.stage = data.stage
+        candidate.rejected_reason = data.rejected_reason if data.stage == "rejected" else None
+        candidate.stage_changed_at = datetime.now(UTC)
+        await self._flush()
+        await self._audit(
+            ctx,
+            client,
+            "Candidate moved",
+            f"{candidate.full_name} to {data.stage}",
+            candidate.id,
+            "candidate",
+        )
+        await self._commit()
+        return await self._candidate_out(org, candidate_id)
+
+    async def hire_candidate(
+        self, ctx: AuthContext, client: ClientInfo, candidate_id: uuid.UUID, data: CandidateHire
+    ) -> CandidateOut:
+        """The candidate becomes an employee, and the position closes when its last opening is
+        filled. Only a candidate who has been made an offer can be hired."""
+        org = ctx.organization.id
+        candidate = await self.repo.candidate(org, candidate_id)
+        if candidate is None:
+            raise NotFoundError("Candidate not found.")
+        if candidate.stage == "hired":
+            raise ConflictError("This candidate is already hired.")
+        if candidate.stage != "offer":
+            raise UnprocessableError("Make the candidate an offer before hiring.")
+        position = await self.repo.position(org, candidate.position_id)
+        if position is None:  # cannot happen: the foreign key forbids it
+            raise NotFoundError("Position not found.")
+        hired = await self.repo.hired_count(org, position.id)
+        if position.status == "closed" or hired >= position.openings:
+            raise ConflictError("Every opening of this position is filled.")
+        await self._check_links(
+            org,
+            department_id=position.department_id,
+            manager_id=data.manager_id,
+            project_id=position.project_id,
+            user_id=None,
+            employee_id=None,
+        )
+        employee = await self._new_employee(
+            ctx,
+            {
+                "full_name": candidate.full_name,
+                "email": candidate.email,
+                "phone": candidate.phone,
+                "designation": data.designation or position.title,
+                "department_id": position.department_id,
+                "manager_id": data.manager_id,
+                "project_id": position.project_id,
+                "employment_type": position.employment_type,
+                "worker_kind": data.worker_kind,
+                "joined_on": data.joined_on,
+            },
+        )
+        candidate.stage = "hired"
+        candidate.employee_id = employee.id
+        candidate.rejected_reason = None
+        candidate.stage_changed_at = datetime.now(UTC)
+        if hired + 1 >= position.openings:
+            position.status = "closed"
+            position.closed_on = _today()
+        await self._flush()
+        await self._audit(
+            ctx,
+            client,
+            "Candidate hired",
+            f"{candidate.full_name} is {employee.employee_code}",
+            candidate.id,
+            "candidate",
+        )
+        await self._commit()
+        return await self._candidate_out(org, candidate_id)

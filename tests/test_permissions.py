@@ -47,6 +47,11 @@ FRONTEND_KEYS = {
     "owners:contracts",
     "owners:manage_templates",
     "owners:notify",
+    "hrms:view",
+    "hrms:manage",
+    "hrms:recruit",
+    "hrms:attendance",
+    "hrms:biometrics",
 }
 # New in the backend first (docs/PARTNERS_REQUIREMENTS.md section 7); no frontend screens yet.
 PARTNER_KEYS = {
@@ -65,7 +70,7 @@ def role(name: str) -> frozenset[str]:
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
     assert MODULE_PERMISSIONS == FRONTEND_KEYS | PARTNER_KEYS
-    assert len(MODULE_PERMISSIONS) == 42
+    assert len(MODULE_PERMISSIONS) == 47
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:
