@@ -10,8 +10,7 @@ from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import CurrentAuth, require_permission
-from app.modules.hrms.ops_router import ops_router
-from app.modules.hrms.schemas import (
+from app.modules.hrms.labour_safety_schemas import (
     ContractorCreate,
     ContractorRead,
     ContractorStatus,
@@ -34,7 +33,8 @@ from app.modules.hrms.schemas import (
     ToolboxTalkCreate,
     ToolboxTalkRead,
 )
-from app.modules.hrms.service import HrmsService
+from app.modules.hrms.labour_safety_service import HrmsService
+from app.modules.hrms.ops_router import ops_router
 
 router = APIRouter(
     prefix="/hrms",

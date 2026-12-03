@@ -23,7 +23,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
-from app.modules.hrms.models import _org, _project_fk, _sql_in
+from app.modules.hrms.labour_safety_models import _org, _project_fk, _sql_in
 
 SIMPLE_STATUSES = ("active", "inactive")
 ROSTER_STATUSES = ("scheduled", "active", "completed", "cancelled")

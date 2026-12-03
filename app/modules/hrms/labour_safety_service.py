@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
-from app.modules.hrms.models import (
+from app.modules.hrms.labour_safety_models import (
     ContractorDeployment,
     LabourContractor,
     MusterRoll,
@@ -17,9 +17,8 @@ from app.modules.hrms.models import (
     SafetyPermit,
     ToolboxTalk,
 )
-from app.modules.hrms.ops_repository import HrmsOpsRepository
-from app.modules.hrms.repository import HrmsRepository
-from app.modules.hrms.schemas import (
+from app.modules.hrms.labour_safety_repository import HrmsRepository
+from app.modules.hrms.labour_safety_schemas import (
     ContractorCreate,
     ContractorUpdate,
     DeploymentCreate,
@@ -32,6 +31,7 @@ from app.modules.hrms.schemas import (
     SafetyIncidentUpdate,
     ToolboxTalkCreate,
 )
+from app.modules.hrms.ops_repository import HrmsOpsRepository
 from app.modules.projects.interface import project_exists
 
 

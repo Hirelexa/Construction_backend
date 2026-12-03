@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hrms.models import (
+from app.modules.hrms.labour_safety_models import (
     ContractorDeployment,
     LabourContractor,
     MusterRoll,

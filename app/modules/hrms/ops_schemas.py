@@ -7,7 +7,13 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.modules.hrms.schemas import Money, Name, OptNote, OptRemarks, OvertimeHours
+from app.modules.hrms.labour_safety_schemas import (
+    Money,
+    Name,
+    OptNote,
+    OptRemarks,
+    OvertimeHours,
+)
 
 EmpCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 ShortCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
