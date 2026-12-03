@@ -42,13 +42,15 @@ SELECT e.id, e.employee_code, e.full_name, e.email, e.phone, e.designation,
        e.project_id, p.name AS project_name,
        e.employment_type, e.worker_kind, e.status, e.joined_on, e.exited_on,
        (e.user_id IS NOT NULL) AS has_login,
-       e.user_id, u.email AS user_email, e.address, e.emergency_contact_name,
+       e.user_id, u.email AS user_email, u.role_id AS user_role_id, r.name AS user_role_name,
+       e.address, e.emergency_contact_name,
        e.emergency_contact_phone, e.notes, e.created_at
   FROM employees e
   LEFT JOIN departments d ON d.id = e.department_id AND d.organization_id = e.organization_id
   LEFT JOIN employees m ON m.id = e.manager_id AND m.organization_id = e.organization_id
   LEFT JOIN projects p ON p.id = e.project_id AND p.organization_id = e.organization_id
-  LEFT JOIN users u ON u.id = e.user_id
+  LEFT JOIN users u ON u.id = e.user_id AND u.organization_id = e.organization_id
+  LEFT JOIN roles r ON r.id = u.role_id AND r.organization_id = u.organization_id
 """
 
 ATTENDANCE_SELECT = """
@@ -151,7 +153,9 @@ class HrmsRepository:
     async def linkable_users(self, org: uuid.UUID, keep: uuid.UUID | None) -> list[Row]:
         """Active users who are not yet someone's login (``keep`` is the one being edited)."""
         return await self._all(
-            "SELECT u.id, u.name, u.email FROM users u WHERE u.organization_id = :org "
+            "SELECT u.id, u.name, u.email, u.role_id, r.name AS role_name "
+            "FROM users u LEFT JOIN roles r ON r.id = u.role_id AND r.organization_id = u.organization_id "
+            "WHERE u.organization_id = :org "
             "AND u.status = 'active' AND NOT EXISTS (SELECT 1 FROM employees e "
             "WHERE e.user_id = u.id AND e.organization_id = u.organization_id "
             "AND e.id IS DISTINCT FROM CAST(:keep AS uuid)) ORDER BY u.name",

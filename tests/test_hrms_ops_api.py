@@ -790,6 +790,8 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
     assert refreshed.status_code == 200
     assert refreshed.json()["has_login"] is True
     assert refreshed.json()["user_email"] == "suraz@acme.test"
+    assert refreshed.json()["user_role_id"] == viewer_role["id"]
+    assert refreshed.json()["user_role_name"] == "Viewer"
 
     # Existing unlinked employee can also be invited on PATCH
     existing = await client.post(

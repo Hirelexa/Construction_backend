@@ -149,6 +149,8 @@ class EmployeeRow(BaseModel):
 class EmployeeDetail(EmployeeRow):
     user_id: uuid.UUID | None
     user_email: str | None
+    user_role_id: uuid.UUID | None = None
+    user_role_name: str | None = None
     address: str | None
     emergency_contact_name: str | None
     emergency_contact_phone: str | None
@@ -168,6 +170,8 @@ class LinkableUser(BaseModel):
     id: uuid.UUID
     name: str
     email: str
+    role_id: uuid.UUID | None = None
+    role_name: str | None = None
 
 
 # --- recruitment ------------------------------------------------------------------------------
