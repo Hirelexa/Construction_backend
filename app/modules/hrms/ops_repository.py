@@ -6,10 +6,12 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hrms.models import BiometricDevice
 from app.modules.hrms.ops_models import (
+    BiometricSyncBatch,
     HrmsAppraisal,
     HrmsLeavePolicy,
     HrmsLeaveRequest,
@@ -467,3 +469,97 @@ class HrmsOpsRepository:
                 or 0
             ),
         }
+
+    # --- Biometric sync batches ----------------------------------------------------------------
+
+    async def get_device(
+        self, organization_id: uuid.UUID, device_id: uuid.UUID
+    ) -> BiometricDevice | None:
+        return await self.session.scalar(
+            select(BiometricDevice).where(
+                BiometricDevice.organization_id == organization_id,
+                BiometricDevice.id == device_id,
+            )
+        )
+
+    async def get_sync_batch_by_code(
+        self, organization_id: uuid.UUID, batch_code: str
+    ) -> BiometricSyncBatch | None:
+        return await self.session.scalar(
+            select(BiometricSyncBatch).where(
+                BiometricSyncBatch.organization_id == organization_id,
+                BiometricSyncBatch.batch_code == batch_code,
+            )
+        )
+
+    async def get_sync_batch(
+        self, organization_id: uuid.UUID, batch_id: uuid.UUID
+    ) -> BiometricSyncBatch | None:
+        return await self.session.scalar(
+            select(BiometricSyncBatch).where(
+                BiometricSyncBatch.organization_id == organization_id,
+                BiometricSyncBatch.id == batch_id,
+            )
+        )
+
+    async def list_sync_batches(
+        self, organization_id: uuid.UUID, *, device_id: uuid.UUID | None, limit: int, offset: int
+    ) -> tuple[Sequence[BiometricSyncBatch], int]:
+        filters: list[ColumnElement[bool]] = [BiometricSyncBatch.organization_id == organization_id]
+        if device_id is not None:
+            filters.append(BiometricSyncBatch.device_id == device_id)
+        return await self._list_page(
+            BiometricSyncBatch,
+            *filters,
+            order_by=(BiometricSyncBatch.synced_at.desc(),),
+            limit=limit,
+            offset=offset,
+        )
+
+    async def ghost_roster_absences(
+        self, organization_id: uuid.UUID, *, today_date: date, project_id: uuid.UUID | None
+    ) -> list[dict[str, Any]]:
+        sql = text(
+            "SELECT r.employee_code, r.employee_name, r.project_id "
+            "FROM hrms_rosters r "
+            "JOIN employees e ON e.organization_id = r.organization_id "
+            "AND e.employee_code = r.employee_code AND e.status <> 'exited' "
+            "WHERE r.organization_id = :org AND r.status = 'active' "
+            "AND CAST(:day AS date) BETWEEN r.start_date AND r.end_date "
+            "AND (CAST(:project_id AS uuid) IS NULL OR r.project_id = CAST(:project_id AS uuid)) "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM attendance_records a WHERE a.organization_id = r.organization_id "
+            "  AND a.employee_id = e.id AND a.work_date = CAST(:day AS date)"
+            ") "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM hrms_leave_requests l WHERE l.organization_id = r.organization_id "
+            "  AND l.employee_code = r.employee_code AND l.status = 'approved' "
+            "  AND CAST(:day AS date) BETWEEN l.start_date AND l.end_date"
+            ") "
+            "ORDER BY r.employee_name LIMIT 25"
+        )
+        rows = (
+            (
+                await self.session.execute(
+                    sql, {"org": organization_id, "day": today_date, "project_id": project_id}
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
+
+    async def unreconciled_batches(
+        self, organization_id: uuid.UUID
+    ) -> Sequence[BiometricSyncBatch]:
+        rows = await self.session.scalars(
+            select(BiometricSyncBatch)
+            .where(
+                BiometricSyncBatch.organization_id == organization_id,
+                BiometricSyncBatch.failed_count > 0,
+                BiometricSyncBatch.reconciled.is_(False),
+            )
+            .order_by(BiometricSyncBatch.synced_at.desc())
+            .limit(10)
+        )
+        return rows.all()

@@ -517,6 +517,13 @@ class DayCount(BaseModel):
     present: int
 
 
+class DayBreakdownCount(BaseModel):
+    date: date
+    present: int
+    absent: int
+    on_leave: int
+
+
 class RecentHire(BaseModel):
     id: uuid.UUID
     employee_code: str
@@ -537,6 +544,7 @@ class HrmsDashboard(BaseModel):
     by_type: list[CountBy]
     attendance: DailySummary
     attendance_trend: list[DayCount]  # the last seven days, oldest first
+    attendance_trend_detail: list[DayBreakdownCount] = []
     open_positions: int
     open_vacancies: int
     in_pipeline: int
@@ -545,4 +553,8 @@ class HrmsDashboard(BaseModel):
     devices_offline: int
     enrolled: int
     employees_without_login: int
+    on_leave_today: int = 0
+    site_workforce: int = 0
+    attendance_exceptions: int = 0
+    project_workforce: list[CountBy] = []
     recent_hires: list[RecentHire]

@@ -33,6 +33,9 @@ PAYRUN_STATUSES = ("draft", "approved", "paid")
 APPRAISAL_STATUSES = ("self_review", "manager_review", "completed")
 
 
+BATCH_STATUSES = ("success", "partial", "failed")
+
+
 class HrmsShift(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Organization shift template with break minutes and overtime threshold."""
 
@@ -69,6 +72,7 @@ class HrmsRoster(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "hrms_rosters"
     __table_args__ = (
         CheckConstraint("end_date >= start_date", name="date_order"),
+        CheckConstraint("allocation_pct >= 1 AND allocation_pct <= 100", name="allocation_pct"),
         CheckConstraint(f"status IN ({_sql_in(ROSTER_STATUSES)})", name="status"),
         _project_fk("hrms_rosters"),
         ForeignKeyConstraint(
@@ -89,6 +93,11 @@ class HrmsRoster(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     employee_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    role_title: Mapped[str | None] = mapped_column(String(120))
+    supervisor_name: Mapped[str | None] = mapped_column(String(120))
+    allocation_pct: Mapped[int] = mapped_column(
+        SmallInteger, default=100, server_default=text("100")
     )
     start_date: Mapped[date] = mapped_column(Date)
     end_date: Mapped[date] = mapped_column(Date)
@@ -354,4 +363,43 @@ class HrmsAppraisal(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     remarks: Mapped[str | None] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(
         String(20), default="self_review", server_default="self_review"
+    )
+
+
+class BiometricSyncBatch(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Manual/device biometric sync batch log with error review and reconciliation state."""
+
+    __tablename__ = "hrms_biometric_sync_batches"
+    __table_args__ = (
+        CheckConstraint(
+            "received_count >= 0 AND processed_count >= 0 AND failed_count >= 0 "
+            "AND processed_count + failed_count <= received_count",
+            name="counts",
+        ),
+        CheckConstraint(f"status IN ({_sql_in(BATCH_STATUSES)})", name="status"),
+        UniqueConstraint(
+            "organization_id", "batch_code", name="uq_hrms_biometric_sync_batches_org_code"
+        ),
+        ForeignKeyConstraint(
+            ["device_id", "organization_id"],
+            ["biometric_devices.id", "biometric_devices.organization_id"],
+            ondelete="CASCADE",
+            name="fk_hrms_biometric_sync_batches_device_id_biometric_devices",
+        ),
+        Index("ix_hrms_biometric_sync_batches_organization_id", "organization_id"),
+        Index("ix_hrms_biometric_sync_batches_device_id", "device_id", "synced_at"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    device_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    batch_code: Mapped[str] = mapped_column(String(60))
+    received_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    processed_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    failed_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    status: Mapped[str] = mapped_column(String(20), default="success", server_default="success")
+    error_summary: Mapped[str | None] = mapped_column(String(400))
+    reconciled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
     )

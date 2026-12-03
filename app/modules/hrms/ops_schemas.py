@@ -75,6 +75,9 @@ class RosterCreate(BaseModel):
     employee_name: Name
     employee_id: uuid.UUID | None = None
     user_id: uuid.UUID | None = None
+    role_title: Name | None = None
+    supervisor_name: Name | None = None
+    allocation_pct: int = Field(default=100, ge=1, le=100)
     start_date: date
     end_date: date
     notes: OptNote = None
@@ -102,6 +105,9 @@ class RosterRead(BaseModel):
     employee_name: str
     employee_id: uuid.UUID | None
     user_id: uuid.UUID | None
+    role_title: str | None
+    supervisor_name: str | None
+    allocation_pct: int
     start_date: date
     end_date: date
     notes: str | None
@@ -348,3 +354,55 @@ class AppraisalRead(BaseModel):
     remarks: str | None
     status: str
     created_at: datetime
+
+
+class BiometricSyncBatchCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: uuid.UUID
+    batch_code: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)
+    ]
+    received_count: int = Field(ge=0, le=100000)
+    processed_count: int = Field(ge=0, le=100000)
+    failed_count: int = Field(default=0, ge=0, le=100000)
+    error_summary: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def _check_counts(self) -> Self:
+        if self.processed_count + self.failed_count > self.received_count:
+            raise ValueError("processed_count + failed_count cannot exceed received_count")
+        return self
+
+
+class BiometricSyncBatchRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    device_id: uuid.UUID
+    batch_code: str
+    received_count: int
+    processed_count: int
+    failed_count: int
+    status: str
+    error_summary: str | None
+    reconciled: bool
+    reconciled_at: datetime | None
+    synced_at: datetime
+
+
+class GhostSignalRead(BaseModel):
+    employee_code: str
+    employee_name: str
+    project_id: uuid.UUID | None
+    signal_type: str
+    severity: str
+    detail: str
+    advisory: bool = True
+
+
+class GhostSignalsOut(BaseModel):
+    items: list[GhostSignalRead]
+    advisory_note: str

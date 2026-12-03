@@ -600,3 +600,110 @@ async def test_ops_permissions_and_tenant_isolation(client: AsyncClient) -> None
         },
     )
     assert cross_roster.status_code == 404
+
+
+async def test_dashboard_kpis_allocations_sync_batches_and_ghost_signals(
+    client: AsyncClient,
+) -> None:
+    project = await create_project(client)
+    today_str = datetime.now(UTC).date().isoformat()
+
+    shift_res = await client.post(
+        f"{BASE}/shifts",
+        json={"name": "Allocation Shift", "start_time": "08:00", "end_time": "17:00"},
+    )
+    assert shift_res.status_code == 201
+    roster_res = await client.post(
+        f"{BASE}/rosters",
+        json={
+            "project_id": project["id"],
+            "shift_id": shift_res.json()["id"],
+            "employee_code": "EMP-701",
+            "employee_name": "Kiran Rao",
+            "role_title": "Safety Stewardship",
+            "supervisor_name": "Rakesh Kadam",
+            "allocation_pct": 75,
+            "start_date": today_str,
+            "end_date": today_str,
+        },
+    )
+    assert roster_res.status_code == 201, roster_res.text
+    roster = roster_res.json()
+    assert roster["role_title"] == "Safety Stewardship"
+    assert roster["supervisor_name"] == "Rakesh Kadam"
+    assert roster["allocation_pct"] == 75
+    await client.patch(f"{BASE}/rosters/{roster['id']}", json={"status": "active"})
+
+    policy = await client.post(
+        f"{BASE}/leave/policies",
+        json={"name": "Annual", "code": "AL", "annual_quota_days": "15.0", "is_paid": True},
+    )
+    leave_req = await client.post(
+        f"{BASE}/leave/requests",
+        json={
+            "policy_id": policy.json()["id"],
+            "employee_code": "EMP-702",
+            "employee_name": "Meera Das",
+            "start_date": today_str,
+            "end_date": today_str,
+        },
+    )
+    assert leave_req.status_code == 201
+    await client.patch(
+        f"{BASE}/leave/requests/{leave_req.json()['id']}", json={"status": "approved"}
+    )
+
+    site = await client.post(
+        f"{BASE}/work-sites",
+        json={
+            "project_id": project["id"],
+            "name": "North Gate",
+            "latitude": 17.44,
+            "longitude": 78.38,
+            "radius_m": 200,
+        },
+    )
+    assert site.status_code == 201, site.text
+    device = await client.post(
+        f"{BASE}/biometric/devices",
+        json={
+            "work_site_id": site.json()["id"],
+            "name": "Gate FacePulse",
+            "serial_number": "SN-777",
+        },
+    )
+    assert device.status_code == 201, device.text
+    device_id = device.json()["id"]
+
+    batch = await client.post(
+        f"{BASE}/biometric/batches",
+        json={
+            "device_id": device_id,
+            "batch_code": "SYNC-20261203-01",
+            "received_count": 50,
+            "processed_count": 48,
+            "failed_count": 2,
+            "error_summary": "2 unmatched templates",
+        },
+    )
+    assert batch.status_code == 201, batch.text
+    assert batch.json()["status"] == "partial"
+    assert batch.json()["reconciled"] is False
+
+    signals_before = await client.get(f"{BASE}/workforce/ghost-signals")
+    assert signals_before.status_code == 200
+    assert any(s["signal_type"] == "biometric_mismatch" for s in signals_before.json()["items"])
+
+    rec = await client.patch(f"{BASE}/biometric/batches/{batch.json()['id']}/reconcile")
+    assert rec.status_code == 200
+    assert rec.json()["reconciled"] is True
+    assert rec.json()["reconciled_at"] is not None
+
+    dash = await client.get(f"{BASE}/dashboard")
+    assert dash.status_code == 200, dash.text
+    d = dash.json()
+    assert d["on_leave_today"] == 1
+    assert d["site_workforce"] == 1
+    assert d["project_workforce"] == [{"label": "Cedar", "count": 1}]
+    assert len(d["attendance_trend_detail"]) == 7
+    assert d["attendance_trend_detail"][-1]["on_leave"] == 1

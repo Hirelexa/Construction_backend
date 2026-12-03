@@ -7,7 +7,13 @@ from datetime import date, timedelta
 from app.modules.auth.dependencies import AuthContext
 from app.modules.hrms.attendance import daily_row, summarise, today
 from app.modules.hrms.base import HrmsBase
-from app.modules.hrms.schemas import CountBy, DayCount, HrmsDashboard, RecentHire
+from app.modules.hrms.schemas import (
+    CountBy,
+    DayBreakdownCount,
+    DayCount,
+    HrmsDashboard,
+    RecentHire,
+)
 
 STAGES = ("applied", "screening", "interview", "offer")  # people still in play
 TREND_DAYS = 7
@@ -58,12 +64,63 @@ class DashboardService(HrmsBase):
         rows = [daily_row(r) for r in await repo.daily(org, day, department_id=None, q=None)]
         first = day - timedelta(days=TREND_DAYS - 1)
         present = {r["day"]: int(r["n"]) for r in await repo.present_by_day(org, first, day)}
-        trend = [
-            DayCount(
-                date=first + timedelta(days=i), present=present.get(first + timedelta(days=i), 0)
+        active_headcount = by_status.get("active", 0) + by_status.get("on_notice", 0)
+        leave_rows = dict(
+            await repo.count_by(
+                "SELECT to_char(d::date, 'YYYY-MM-DD') AS label, count(DISTINCT r.employee_code) AS n "
+                "FROM generate_series(CAST(:first AS date), CAST(:day AS date), interval '1 day') d "
+                "JOIN hrms_leave_requests r ON r.organization_id = :org "
+                "AND r.status = 'approved' AND d::date BETWEEN r.start_date AND r.end_date "
+                "GROUP BY 1",
+                {"org": org, "first": first, "day": day},
             )
-            for i in range(TREND_DAYS)
-        ]
+        )
+        trend = []
+        trend_detail = []
+        for i in range(TREND_DAYS):
+            cur = first + timedelta(days=i)
+            p_cnt = present.get(cur, 0)
+            l_cnt = leave_rows.get(cur.isoformat(), 0)
+            a_cnt = max(0, active_headcount - p_cnt - l_cnt) if cur <= day else 0
+            trend.append(DayCount(date=cur, present=p_cnt))
+            trend_detail.append(
+                DayBreakdownCount(date=cur, present=p_cnt, absent=a_cnt, on_leave=l_cnt)
+            )
+
+        on_leave_today = await repo.scalar_int(
+            "SELECT count(DISTINCT employee_code) FROM hrms_leave_requests "
+            "WHERE organization_id = :org AND status = 'approved' "
+            "AND CAST(:day AS date) BETWEEN start_date AND end_date",
+            params,
+        )
+        site_workforce = await repo.scalar_int(
+            "SELECT count(*) FROM hrms_rosters WHERE organization_id = :org "
+            "AND status IN ('scheduled', 'active') AND CAST(:day AS date) BETWEEN start_date AND end_date",
+            params,
+        )
+        active_deployments = await repo.scalar_int(
+            "SELECT count(*) FROM contractor_deployments WHERE organization_id = :org AND status = 'active'",
+            params,
+        )
+        attendance_exceptions = await repo.scalar_int(
+            "SELECT count(*) FROM attendance_records WHERE organization_id = :org "
+            "AND work_date >= CAST(:first AS date) "
+            "AND ((check_out_at IS NULL AND work_date < CAST(:day AS date)) "
+            "OR corrected_at IS NOT NULL OR coalesce(in_distance_m, 0) > 250)",
+            {"org": org, "first": first, "day": day},
+        )
+        project_workforce = await repo.count_by(
+            "SELECT p.name AS label, count(*) AS n FROM projects p "
+            "JOIN ("
+            "  SELECT project_id FROM employees WHERE organization_id = :org "
+            "  AND status <> 'exited' AND project_id IS NOT NULL "
+            "  UNION ALL "
+            "  SELECT project_id FROM hrms_rosters WHERE organization_id = :org "
+            "  AND status IN ('scheduled', 'active') AND CAST(:day AS date) BETWEEN start_date AND end_date"
+            ") w ON w.project_id = p.id "
+            "WHERE p.organization_id = :org GROUP BY p.name ORDER BY n DESC, p.name",
+            params,
+        )
 
         open_positions = await repo.scalar_int(
             "SELECT count(*) FROM positions WHERE organization_id = :org AND status = 'open'",
@@ -113,6 +170,7 @@ class DashboardService(HrmsBase):
             by_type=[CountBy(label=k, count=n) for k, n in by_type],
             attendance=summarise(rows),
             attendance_trend=trend,
+            attendance_trend_detail=trend_detail,
             open_positions=open_positions,
             open_vacancies=vacancies,
             in_pipeline=sum(p.count for p in pipeline),
@@ -121,5 +179,9 @@ class DashboardService(HrmsBase):
             devices_offline=devices_offline,
             enrolled=enrolled,
             employees_without_login=without_login,
+            on_leave_today=on_leave_today,
+            site_workforce=site_workforce + active_deployments,
+            attendance_exceptions=attendance_exceptions,
+            project_workforce=[CountBy(label=k, count=n) for k, n in project_workforce],
             recent_hires=hires,
         )
