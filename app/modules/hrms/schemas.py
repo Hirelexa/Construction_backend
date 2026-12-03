@@ -86,6 +86,7 @@ class EmployeeCreate(Strict):
     emergency_contact_name: ShortText | None = None
     emergency_contact_phone: Annotated[str, Field(max_length=20)] | None = None
     notes: LongText | None = None
+    invite_role_id: uuid.UUID | None = None
 
 
 class EmployeeUpdate(Strict):
@@ -110,6 +111,7 @@ class EmployeeUpdate(Strict):
     emergency_contact_name: ShortText | None = None
     emergency_contact_phone: Annotated[str, Field(max_length=20)] | None = None
     notes: LongText | None = None
+    invite_role_id: uuid.UUID | None = None
 
 
 class EmployeeStatusChange(Strict):

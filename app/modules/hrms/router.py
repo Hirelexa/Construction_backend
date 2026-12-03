@@ -11,12 +11,14 @@ import uuid
 from datetime import date, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request, Response, status
 
-from app.api.deps import SessionDep
+from app.api.deps import EmailSenderDep, SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
+from app.modules.auth.flows_router import InvitationsDep
+from app.modules.auth.mail import send_quietly
 from app.modules.hrms.attendance import AttendanceService, today
 from app.modules.hrms.biometrics import BiometricService
 from app.modules.hrms.dashboard import DashboardService
@@ -200,9 +202,18 @@ async def linkable_users(
     dependencies=[Manager],
 )
 async def create_employee(
-    data: EmployeeCreate, service: ServiceDep, auth: CurrentAuth, client: ClientDep
+    data: EmployeeCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    invitations: InvitationsDep,
+    background: BackgroundTasks,
+    sender: EmailSenderDep,
 ) -> EmployeeDetail:
-    return await service.create_employee(auth, client, data)
+    detail, mail = await service.create_employee(auth, client, data, invitations=invitations)
+    if mail is not None:
+        background.add_task(send_quietly, sender, mail)
+    return detail
 
 
 @router.get("/employees/{employee_id}", response_model=EmployeeDetail, dependencies=[Viewer])
@@ -219,8 +230,16 @@ async def update_employee(
     service: ServiceDep,
     auth: CurrentAuth,
     client: ClientDep,
+    invitations: InvitationsDep,
+    background: BackgroundTasks,
+    sender: EmailSenderDep,
 ) -> EmployeeDetail:
-    return await service.update_employee(auth, client, employee_id, data)
+    detail, mail = await service.update_employee(
+        auth, client, employee_id, data, invitations=invitations
+    )
+    if mail is not None:
+        background.add_task(send_quietly, sender, mail)
+    return detail
 
 
 @router.post(
