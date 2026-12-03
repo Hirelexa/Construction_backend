@@ -54,6 +54,7 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "commission_pay",
         "reveal_bank",
     ),
+    "hrms": ("view", "manage", "recruit", "attendance", "biometrics"),
 }
 # Paying partners and seeing their bank details stay with the Administrator unless granted.
 _PARTNER_FINANCE = frozenset(
