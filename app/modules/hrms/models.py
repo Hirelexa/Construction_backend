@@ -15,10 +15,13 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     SmallInteger,
     Text,
+    UniqueConstraint,
     Uuid,
     func,
     text,
@@ -36,6 +39,19 @@ ATTENDANCE_SOURCES = ("qr_gps", "biometric", "manual")
 DEVICE_STATUSES = ("active", "disabled")
 
 
+def _fk(
+    *columns: str, to: str, ondelete: str | None = None, use_alter: bool = False
+) -> ForeignKeyConstraint:
+    """A composite link ``(column, organization_id)`` to ``table(id, organization_id)``, so a row
+    can never point into another organization. Its name follows the naming convention."""
+    return ForeignKeyConstraint(
+        [*columns, "organization_id"],
+        [f"{to}.id", f"{to}.organization_id"],
+        ondelete=ondelete,
+        use_alter=use_alter,
+    )
+
+
 def _org() -> Mapped[uuid.UUID]:
     return mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
@@ -46,6 +62,7 @@ class EmployeeCounter(Base):
     """The last employee number given out in an organization (one atomic upsert per new code)."""
 
     __tablename__ = "employee_counters"
+    __table_args__ = (Index("ix_employee_counters_organization_id", "organization_id"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
@@ -55,6 +72,19 @@ class EmployeeCounter(Base):
 
 class Department(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "departments"
+    __table_args__ = (
+        UniqueConstraint("id", "organization_id", name="uq_departments_id_organization_id"),
+        Index(
+            "uq_departments_name",
+            "organization_id",
+            text("lower(name)"),
+            unique=True,
+            postgresql_where=text("is_active"),
+        ),
+        _fk("parent_id", to="departments"),
+        # Departments and employees point at each other; this one is added afterwards.
+        _fk("head_id", to="employees", use_alter=True),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -67,10 +97,22 @@ class Department(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "employees"
+    __table_args__ = (
+        UniqueConstraint("id", "organization_id", name="uq_employees_id_organization_id"),
+        UniqueConstraint("organization_id", "employee_code", name="uq_employees_code"),
+        UniqueConstraint("organization_id", "user_id", name="uq_employees_user"),
+        _fk("department_id", to="departments"),
+        _fk("manager_id", to="employees"),
+        _fk("project_id", to="projects"),
+        Index("ix_employees_department", "department_id"),
+        Index("ix_employees_status", "organization_id", "status"),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     employee_code: Mapped[str] = mapped_column(Text, nullable=False)
-    user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
     department_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     manager_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
@@ -87,11 +129,19 @@ class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     emergency_contact_name: Mapped[str | None] = mapped_column(Text)
     emergency_contact_phone: Mapped[str | None] = mapped_column(Text)
     notes: Mapped[str | None] = mapped_column(Text)
-    created_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "positions"
+    __table_args__ = (
+        UniqueConstraint("id", "organization_id", name="uq_positions_id_organization_id"),
+        _fk("department_id", to="departments"),
+        _fk("project_id", to="projects"),
+        Index("ix_positions_status", "organization_id", "status"),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     department_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -103,11 +153,19 @@ class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(Text, server_default="open")
     opened_on: Mapped[date] = mapped_column(Date, server_default=func.current_date())
     closed_on: Mapped[date | None] = mapped_column(Date)
-    created_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class Candidate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "candidates"
+    __table_args__ = (
+        UniqueConstraint("id", "organization_id", name="uq_candidates_id_organization_id"),
+        _fk("position_id", to="positions"),
+        _fk("employee_id", to="employees"),
+        Index("ix_candidates_position", "position_id", "stage"),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     position_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -122,13 +180,21 @@ class Candidate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     stage_changed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    created_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class WorkSite(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """A place people check in at: a point on the map, a radius around it and a QR token."""
 
     __tablename__ = "work_sites"
+    __table_args__ = (
+        UniqueConstraint("id", "organization_id", name="uq_work_sites_id_organization_id"),
+        UniqueConstraint("qr_token", name="uq_work_sites_qr_token"),
+        UniqueConstraint("project_id", "name", name="uq_work_sites_name"),
+        _fk("project_id", to="projects", ondelete="CASCADE"),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     project_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -145,6 +211,12 @@ class BiometricDevice(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     the hash and the last four characters are kept."""
 
     __tablename__ = "biometric_devices"
+    __table_args__ = (
+        UniqueConstraint("id", "organization_id", name="uq_biometric_devices_id_organization_id"),
+        UniqueConstraint("organization_id", "serial_number", name="uq_biometric_devices_serial"),
+        UniqueConstraint("key_hash", name="uq_biometric_devices_key_hash"),
+        _fk("work_site_id", to="work_sites"),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     work_site_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -161,6 +233,12 @@ class BiometricEnrolment(UUIDPrimaryKeyMixin, Base):
     """Which person a device's own user code stands for."""
 
     __tablename__ = "biometric_enrolments"
+    __table_args__ = (
+        UniqueConstraint("device_id", "device_user_code", name="uq_biometric_enrolments_code"),
+        UniqueConstraint("device_id", "employee_id", name="uq_biometric_enrolments_employee"),
+        _fk("device_id", to="biometric_devices", ondelete="CASCADE"),
+        _fk("employee_id", to="employees"),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     device_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -175,6 +253,19 @@ class AttendanceRecord(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """One stretch of work: a check-in and, once it happens, a check-out."""
 
     __tablename__ = "attendance_records"
+    __table_args__ = (
+        _fk("employee_id", to="employees"),
+        _fk("work_site_id", to="work_sites"),
+        _fk("device_id", to="biometric_devices"),
+        Index("ix_attendance_day", "organization_id", "work_date"),
+        Index("ix_attendance_employee_day", "employee_id", "work_date"),
+        Index(
+            "uq_attendance_one_open",
+            "employee_id",
+            unique=True,
+            postgresql_where=text("check_out_at IS NULL"),
+        ),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     employee_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -191,6 +282,8 @@ class AttendanceRecord(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     out_longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))
     out_distance_m: Mapped[int | None] = mapped_column(Integer)
     note: Mapped[str | None] = mapped_column(Text)
-    corrected_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"))
+    corrected_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
     corrected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     corrected_reason: Mapped[str | None] = mapped_column(Text)

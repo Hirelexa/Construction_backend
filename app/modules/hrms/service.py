@@ -306,11 +306,14 @@ class HrmsService(HrmsBase):
                 raise UnprocessableError("The exit date is before the joining date.")
             if await self.repo.open_record(org, employee.id):
                 raise ConflictError("The employee is still checked in. Check them out first.")
+            # Status and date change together: the database holds that a person who has left has
+            # an exit date and nobody else does, so a flush in between would be refused.
+            employee.status = data.status
             employee.exited_on = left
             await self.repo.clear_department_head(org, employee.id)
         else:
+            employee.status = data.status
             employee.exited_on = None
-        employee.status = data.status
         await self._flush()
         await self._audit(
             ctx,
