@@ -50,7 +50,7 @@ from app.modules.owners.models import (
     Document,
 )
 from app.modules.projects.models import Project
-from app.modules.sales.models import Booking, Opportunity, OpportunityStage
+from app.modules.sales.models import Booking, ChargeLine, Opportunity, OpportunityStage
 
 EMPTY_ARRAY: Any = literal_column("ARRAY[]::varchar[]")
 
@@ -586,6 +586,13 @@ class OwnersRepository:
             Booking.booked_on,
             Booking.registered_on,
             Booking.agreement_value,
+            Booking.aos_due_on,
+            # Overdue: still booked, past the AOS date, and no Agreement of Sale dated yet.
+            and_(
+                Booking.status == "booked",
+                Booking.aos_due_on < func.current_date(),
+                BookingDetails.agreement_date.is_(None),
+            ).label("aos_overdue"),
             Unit.id.label("unit_id"),
             Unit.number.label("unit_number"),
             Unit.floor.label("floor"),
@@ -1206,13 +1213,26 @@ class OwnersRepository:
                 Booking.booking_number,
                 Booking.booked_on,
                 Booking.agreement_value,
+                Booking.gst_rate,
+                Booking.parking_type,
+                Booking.parking_level,
+                Booking.parking_size,
+                Booking.parking_slots,
                 Unit.number.label("unit_number"),
                 Unit.floor,
                 Unit.saleable_area,
+                Unit.carpet_area,
+                Unit.balcony_area,
+                Unit.walls_area,
+                Unit.common_area,
+                Unit.land_share,
                 Tower.name.label("tower"),
                 UnitType.name.label("unit_type"),
                 Project.name.label("project_name"),
                 BookingDetails.agreement_date,
+                BookingDetails.agreement_no,
+                BookingDetails.corpus_fund,
+                BookingDetails.maintenance_deposit,
             )
             .select_from(Booking)
             .join(Unit, Unit.id == Booking.unit_id)
@@ -1223,6 +1243,50 @@ class OwnersRepository:
             .where(Booking.id == booking_id, Booking.organization_id == org)
         )
         return (await self.session.execute(stmt)).first()
+
+    async def contract_people(self, org: uuid.UUID, booking_id: uuid.UUID) -> list[Customer]:
+        """The booking's buyers as customers, the primary first, for the Agreement of Sale."""
+        stmt = (
+            select(Customer)
+            .join(BookingParty, BookingParty.customer_id == Customer.id)
+            .where(BookingParty.booking_id == booking_id, BookingParty.organization_id == org)
+            .order_by(case((BookingParty.role == "primary", 0), else_=1), Customer.full_name)
+        )
+        return list((await self.session.scalars(stmt)).all())
+
+    async def gst_amount(self, org: uuid.UUID, booking_id: uuid.UUID) -> Decimal:
+        """The GST in the booking's agreement value: its charge line named "GST (...)"."""
+        found = await self.session.scalar(
+            select(func.coalesce(func.sum(ChargeLine.amount), 0)).where(
+                ChargeLine.booking_id == booking_id,
+                ChargeLine.organization_id == org,
+                ChargeLine.name.like("GST (%"),
+            )
+        )
+        return Decimal(found or 0)
+
+    async def booking_receipts(self, org: uuid.UUID, booking_id: uuid.UUID) -> list[Any]:
+        """The money recorded against the booking, oldest first (the AOS lists it)."""
+        rows = await self.session.execute(
+            text(
+                "SELECT amount, mode, reference, drawee_bank, instrument_date, received_on "
+                "FROM payments WHERE booking_id = :b AND organization_id = :o "
+                "AND status = 'recorded' ORDER BY received_on, created_at"
+            ),
+            {"b": booking_id, "o": org},
+        )
+        return list(rows.all())
+
+    async def booking_schedule(self, org: uuid.UUID, booking_id: uuid.UUID) -> list[Any]:
+        """The booking's payment schedule (its milestones), in order."""
+        rows = await self.session.execute(
+            text(
+                "SELECT seq, name, percent, amount FROM booking_milestones "
+                "WHERE booking_id = :b AND organization_id = :o ORDER BY seq"
+            ),
+            {"b": booking_id, "o": org},
+        )
+        return list(rows.all())
 
 
 def now() -> datetime:

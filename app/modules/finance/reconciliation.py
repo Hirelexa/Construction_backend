@@ -313,8 +313,16 @@ class ReconciliationService(FinanceBase):
         if payments:
             for r in await self.session.execute(
                 text(
-                    "SELECT id, receipt_number || ' · ' || payer_name AS label FROM payments "
-                    "WHERE organization_id = :o AND id = ANY(CAST(:ids AS uuid[]))"
+                    "SELECT p.id, p.receipt_number || ' · ' || p.payer_name "
+                    "|| coalesce(' · for ' || x.paid_for, '') AS label FROM payments p "
+                    "LEFT JOIN LATERAL (SELECT string_agg(i.invoice_number "
+                    "|| coalesce(' (' || i.milestone_name || ')', ''), ', ' "
+                    "ORDER BY i.issued_on, i.invoice_number) AS paid_for "
+                    "FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id "
+                    "AND i.organization_id = a.organization_id "
+                    "WHERE a.payment_id = p.id AND a.organization_id = p.organization_id "
+                    "AND a.voided_at IS NULL) x ON true "
+                    "WHERE p.organization_id = :o AND p.id = ANY(CAST(:ids AS uuid[]))"
                 ),
                 {"o": org, "ids": list(payments)},
             ):

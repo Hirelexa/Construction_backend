@@ -568,12 +568,18 @@ async def import_inventory(
     client: ClientDep,
     kind: Literal["units", "parking"] = "units",
     dry_run: bool = True,
+    default_base_rate: Annotated[Decimal | None, Query(ge=0, le=10_000_000)] = None,
+    create_missing: bool = False,
 ) -> ImportReport:
-    """Send a CSV as the request body (``Content-Type: text/csv``). ``dry_run=true`` (the default)
-    checks every row and writes nothing; ``dry_run=false`` imports all of it or none of it."""
+    """Send a CSV or an Excel (.xlsx) file as the request body. ``dry_run=true`` (the default)
+    checks every row and writes nothing; ``dry_run=false`` imports all of it or none of it.
+    A price sheet (the client's own columns, per sq ft) is read too: ``default_base_rate`` is
+    the basic price per sq ft where its column is empty, and ``create_missing`` creates the
+    towers and unit types the project does not have yet."""
     if (request.headers.get("content-type") or "").split(";")[0].strip().lower() not in {
         "text/csv",
         "application/csv",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }:
         raise UnsupportedMediaTypeError
     declared = request.headers.get("content-length")
@@ -585,7 +591,14 @@ async def import_inventory(
         if len(body) > MAX_BYTES:
             raise PayloadTooLargeError
     return await service.import_csv(
-        auth, project_id, kind=kind, raw=bytes(body), dry_run=dry_run, client=client
+        auth,
+        project_id,
+        kind=kind,
+        raw=bytes(body),
+        dry_run=dry_run,
+        client=client,
+        default_base_rate=default_base_rate,
+        create_missing=create_missing,
     )
 
 

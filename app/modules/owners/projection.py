@@ -31,6 +31,7 @@ def customer_out(customer: Customer, *, units: int = 0) -> CustomerOut:
         full_name=customer.full_name,
         relation_type=customer.relation_type,
         relative_name=customer.relative_name,
+        occupation=customer.occupation,
         email=customer.email,
         phone=customer.phone_e164,
         alternate_phone=customer.alternate_phone,
@@ -88,6 +89,8 @@ def _basic(row: Row[Any]) -> dict[str, Any]:
         "status": row.status,
         "booked_on": row.booked_on,
         "registered_on": row.registered_on,
+        "aos_due_on": row.aos_due_on,
+        "aos_overdue": bool(row.aos_overdue),
         "unit": UnitRef(
             id=row.unit_id,
             number=row.unit_number,

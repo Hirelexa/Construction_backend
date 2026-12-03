@@ -16,7 +16,9 @@ from decimal import Decimal
 from typing import Any
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.textpdf import make_pdf
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_system_audit
+from app.modules.finance import demand
 from app.modules.finance.base import FinanceBase, check_key, request_hash
 from app.modules.finance.common import (
     decode_cursor,
@@ -63,6 +65,7 @@ from app.modules.finance.schemas import (
     SettlementCreate,
     SettlementOut,
     Skipped,
+    StageComplete,
     TimelineEntry,
 )
 from app.modules.notifications.interface import format_rupees, notify_users_with_permission
@@ -95,6 +98,7 @@ class BillingService(FinanceBase):
                 name=p.name,
                 is_default=p.is_default,
                 is_active=p.is_active,
+                tower_id=p.tower_id,
                 milestones=by_plan[p.id],
             )
             for p in plans
@@ -109,6 +113,7 @@ class BillingService(FinanceBase):
     ) -> PlanOut:
         await self.project(auth, project_id)
         org = auth.organization.id
+        await self._check_tower(org, project_id, data.tower_id)
         if data.is_default:
             await self.repo.clear_default(org, project_id)
         plan = await self.guarded(
@@ -118,6 +123,7 @@ class BillingService(FinanceBase):
                     project_id=project_id,
                     name=data.name,
                     is_default=data.is_default,
+                    tower_id=data.tower_id,
                 )
             )
         )
@@ -133,7 +139,21 @@ class BillingService(FinanceBase):
         await self.commit()
         return (await self._plans_out(auth, [plan]))[0]
 
-    async def _write_milestones(self, org: uuid.UUID, plan_id: uuid.UUID, data: Any) -> None:
+    async def _check_tower(
+        self, org: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID | None
+    ) -> None:
+        if tower_id is not None and not await self.repo.tower_in_project(org, project_id, tower_id):
+            raise UnprocessableError("The tower was not found in this project.")
+
+    async def _write_milestones(
+        self,
+        org: uuid.UUID,
+        plan_id: uuid.UUID,
+        data: Any,
+        completed: dict[str, date] | None = None,
+    ) -> None:
+        """Write the plan's milestones. A stage already completed (by name) stays completed."""
+        done = completed or {}
         for seq, m in enumerate(data.milestones, start=1):
             await self.guarded(
                 lambda m=m, seq=seq: self.repo.add(
@@ -145,6 +165,8 @@ class BillingService(FinanceBase):
                         percent=m.percent,
                         trigger=m.trigger,
                         due_in_days=m.due_in_days,
+                        expected_on=m.expected_on,
+                        completed_on=done.get(m.name.lower()) if m.trigger == "on_stage" else None,
                     )
                 )
             )
@@ -162,16 +184,20 @@ class BillingService(FinanceBase):
         plan = await self.repo.plan(org, project_id, plan_id)
         if plan is None:
             raise NotFoundError("Payment plan not found.")
+        if "tower_id" in data.model_fields_set:
+            await self._check_tower(org, project_id, data.tower_id)
         if data.is_default:
             await self.repo.clear_default(org, project_id)
         # A later change to the plan never changes a booking's own schedule.
-        for field in ("name", "is_default", "is_active"):
+        for field in ("name", "is_default", "is_active", "tower_id"):
             if field in data.model_fields_set:
                 setattr(plan, field, getattr(data, field))
         await self.guarded(self.session.flush)
         if data.milestones is not None:
+            old = await self.repo.plan_milestones(org, [plan.id])
+            completed = {m.name.lower(): m.completed_on for m in old if m.completed_on}
             await self.repo.delete_plan_milestones(plan.id)
-            await self._write_milestones(org, plan.id, data)
+            await self._write_milestones(org, plan.id, data, completed)
         await self.audit(
             auth,
             client,
@@ -209,6 +235,7 @@ class BillingService(FinanceBase):
                 due_date=m.due_date,
                 completed_at=m.completed_at,
                 invoice_id=live.get(m.id),
+                expected_on=m.expected_on,
             )
             for m in milestones
         ]
@@ -245,14 +272,17 @@ class BillingService(FinanceBase):
                 "This booking's schedule is locked: invoices (even void ones) point at its "
                 "milestones, and an invoice is a record."
             )
-        plan = (
-            await self.repo.plan(org, project_id, data.plan_id)
-            if data.plan_id
-            else await self.repo.default_plan(org, project_id)
-        )
+        if data.plan_id:
+            plan = await self.repo.plan(org, project_id, data.plan_id)
+        else:  # the plan of the flat's tower, or else the project's default
+            plan = await self.repo.tower_plan(
+                org, project_id, booking.tower_id
+            ) or await self.repo.default_plan(org, project_id)
         if plan is None:
             raise NotFoundError(
-                "Payment plan not found." if data.plan_id else "The project has no default plan."
+                "Payment plan not found."
+                if data.plan_id
+                else "The flat's tower has no plan and the project has no default plan."
             )
         if not plan.is_active:
             raise UnprocessableError("This payment plan is turned off.")
@@ -263,15 +293,18 @@ class BillingService(FinanceBase):
                 raise UnprocessableError(f"Milestone {m.seq} ({m.name}) needs a date.")
 
         await self.repo.delete_booking_milestones(booking_id)
-        agreed = Decimal(booking.agreement_value)
+        # The stages are shares of the price before GST: the GST in the agreement value (its
+        # "GST (...)" charge line) is added back on each invoice at the booking's rate.
+        agreed = Decimal(booking.agreement_value) - Decimal(booking.gst_in_value or 0)
         running = Decimal(0)
+        reached: list[BookingMilestone] = []  # stages the plan has already completed
         for index, m in enumerate(items):
             last = index == len(items) - 1
             amount = agreed - running if last else money(agreed * m.percent / 100)
             running += amount
             if amount <= 0:
                 raise UnprocessableError("A milestone amount works out to zero or less.")
-            await self.guarded(
+            row = await self.guarded(
                 lambda m=m, amount=amount: self.repo.add(
                     BookingMilestone(
                         organization_id=org,
@@ -284,9 +317,13 @@ class BillingService(FinanceBase):
                         trigger=m.trigger,
                         due_in_days=m.due_in_days,
                         due_date=dates.get(m.seq),
+                        plan_id=plan.id,
+                        expected_on=m.expected_on,
                     )
                 )
             )
+            if m.trigger == "on_stage" and m.completed_on is not None:
+                reached.append(row)
         await self.audit(
             auth,
             client,
@@ -295,11 +332,66 @@ class BillingService(FinanceBase):
             target_type="booking",
             target_id=booking_id,
         )
+        # A flat booked after a stage was reached is billed for that stage at once.
+        for row in reached:
+            await self._complete_and_invoice(
+                org, project_id, row, by=auth.user.id, tax_percent=None
+            )
         await self.complete_due(
             project_id=project_id, booking_id=booking_id, auth=auth, client=client
         )
         await self.commit()
         return await self._schedule_out(auth, booking_id, project.today)
+
+    async def complete_stage(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        plan_id: uuid.UUID,
+        seq: int,
+        data: StageComplete,
+        client: ClientInfo,
+    ) -> ActionResult:
+        """A construction stage is reached (for a tower's plan: the tower's stage). It is recorded
+        on the plan, so bookings made later are billed for it at once, and every live booking
+        still waiting for it is completed now, each raising its invoice (its demand)."""
+        project = await self.project(auth, project_id)
+        org = auth.organization.id
+        plan = await self.repo.plan(org, project_id, plan_id)
+        if plan is None:
+            raise NotFoundError("Payment plan not found.")
+        stage = next(
+            (m for m in await self.repo.plan_milestones(org, [plan.id]) if m.seq == seq), None
+        )
+        if stage is None:
+            raise NotFoundError("The plan has no such stage.")
+        if stage.trigger != "on_stage":
+            raise UnprocessableError(
+                "Only a construction stage is completed by hand; this one completes by itself."
+            )
+        when = data.completed_on or project.today
+        if when > project.today:
+            raise UnprocessableError("A stage cannot be completed in the future.")
+        if stage.completed_on is None:
+            stage.completed_on = when
+            await self.guarded(self.session.flush)
+        changed = 0
+        for milestone in await self.repo.waiting_on_stage(org, plan.id, stage.name):
+            invoice = await self._complete_and_invoice(
+                org, project_id, milestone, by=auth.user.id, tax_percent=data.tax_percent
+            )
+            if invoice is not None:
+                changed += 1
+        await self.audit(
+            auth,
+            client,
+            "Completed construction stage",
+            f"{plan.name}: {stage.name} ({changed} booking(s) billed)",
+            target_type="payment_plan",
+            target_id=plan.id,
+        )
+        await self.commit()
+        return ActionResult(action="complete", changed=changed, skipped=0, skipped_items=[])
 
     # --- completing milestones raises invoices ----------------------------------------------------
 
@@ -330,7 +422,7 @@ class BillingService(FinanceBase):
                 row.project_id,
                 milestone,
                 by=auth.user.id if auth else None,
-                tax_percent=self.default_tax,
+                tax_percent=None,
             )
             if invoice is not None:
                 done += 1
@@ -360,10 +452,11 @@ class BillingService(FinanceBase):
         milestone: BookingMilestone,
         *,
         by: uuid.UUID | None,
-        tax_percent: Decimal,
+        tax_percent: Decimal | None,
     ) -> Invoice | None:
         """Complete the milestone and raise its invoice in the same transaction. If it was completed
-        already, return its live invoice (the same one), and raise nothing."""
+        already, return its live invoice (the same one), and raise nothing. ``tax_percent`` None
+        uses the booking's GST rate (the booking form's), or the default rate without one."""
         completed = await self.repo.complete_milestone(milestone.id, by)
         existing = await self.repo.live_invoice_for_milestone(milestone.id)
         if existing is not None:
@@ -375,6 +468,10 @@ class BillingService(FinanceBase):
         if project is None or booking is None:
             return None
         issued = project.today
+        if tax_percent is None:
+            tax_percent = (
+                Decimal(booking.gst_rate) if booking.gst_rate is not None else self.default_tax
+            )
         return await self._new_invoice(
             org,
             project_id,
@@ -422,9 +519,7 @@ class BillingService(FinanceBase):
                     project_id,
                     m,
                     by=auth.user.id,
-                    tax_percent=data.tax_percent
-                    if data.tax_percent is not None
-                    else self.default_tax,
+                    tax_percent=data.tax_percent,
                 )
                 if invoice is None:
                     skipped.append(Skipped(id=mid, reason="Already completed."))
@@ -677,6 +772,47 @@ class BillingService(FinanceBase):
             timeline=[TimelineEntry.model_validate(dict(t._mapping)) for t in timeline],
             reminders=[ReminderOut.model_validate(r, from_attributes=True) for r in reminders],
         )
+
+    async def demand_letter(
+        self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID
+    ) -> tuple[str, bytes]:
+        """The demand letter for one invoice, as a PDF, with its file name."""
+        await self.project(auth, project_id)
+        row = await self.repo.demand_context(auth.organization.id, project_id, invoice_id)
+        if row is None:
+            raise NotFoundError("Invoice not found.")
+        if row.voided_at is not None:
+            raise ConflictError("A voided invoice has no demand letter.")
+        account = (
+            row.collection_account_name,
+            row.collection_account_no,
+            row.collection_ifsc,
+            row.collection_bank,
+            row.collection_branch,
+        )
+        if not all(account):
+            raise UnprocessableError(
+                "Set the project's collection account (name, number, IFSC, bank and branch) in "
+                "the project settings first."
+            )
+        text = demand.letter(
+            demand.Demand(
+                issued_on=row.issued_on,
+                due_date=row.due_date,
+                buyers=[row.buyers or row.billed_to_name.upper()],
+                unit=row.unit_number,
+                floor=row.floor,
+                project=row.project_name,
+                stage=row.milestone_name,
+                construction_stage=row.milestone_trigger == "on_stage",
+                base=Decimal(row.taxable_amount),
+                gst=Decimal(row.tax_amount),
+                total=Decimal(row.total_amount),
+                account=demand.Account(*account),
+            )
+        )
+        name = f"Demand letter {row.unit_number} {row.issued_on:%d-%m-%Y}.pdf"
+        return name, make_pdf(text, labelled=False)
 
     # --- payments ---------------------------------------------------------------------------------
 

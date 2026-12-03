@@ -378,6 +378,8 @@ async def test_cash_flow_matches_a_hand_calculated_fixture_and_counts_everything
         flow["outflow"]
     )  # marketing counted once
     assert sum(D(p["inflow"]) for p in flow["series"]) == D(flow["inflow"])
+    # The money in by source adds up to it as well, interest and all.
+    assert sum(D(s["amount"]) for s in flow["inflow_by_source"]) == D(flow["inflow"])
     assert sum(D(p["outflow"]) for p in flow["series"]) == D(flow["outflow"])
     assert flow["series"][-1]["cash_in_hand"] == flow["cash_in_hand"]
     assert sum(D(e["amount"]) for e in flow["expected_inflow"]) == Decimal(
@@ -565,3 +567,51 @@ async def test_reports_need_the_view_permission_and_are_scoped_to_the_organizati
     await build(api, session, app_role, who=fx.BETA, code="beta")
     assert (await call(api, "GET", fin.path("/profit-loss"), fx.BETA)).status_code == 404
     assert ADMIN
+
+
+async def test_the_money_in_is_shown_by_the_milestone_it_paid(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    await fx.make_plan(api, fin)
+    b1 = await booking(session, app_role, fin, "A-0101", buyer="Ravi Kumar")
+    b2 = await booking(session, app_role, fin, "A-0102", buyer="Sita Rao")
+    for b in (b1, b2):
+        stage = next(m for m in await fx.apply_plan(api, fin, b) if m["name"] == "Foundation")
+        await post(
+            api, fin, "/milestones/actions", {"action": "complete", "milestone_ids": [stage["id"]]}
+        )
+    foundation = {  # the plan also raises its "On booking" invoice, so pick the stage by name
+        i["booking_id"]: i
+        for i in (await get(api, fin, "/invoices"))["items"]
+        if i["milestone_name"] == "Foundation"
+    }
+    ad_hoc = await raise_invoice(api, fin, b1, "50000.00")
+    # Two buyers pay the same milestone; one pays an ad hoc invoice; one payment is not applied yet.
+    await pay(api, fin, b1, "400000.00",
+              allocations=[{"invoice_id": foundation[b1]["id"], "amount": "400000.00"}])  # fmt: skip
+    await pay(api, fin, b2, "300000.00",
+              allocations=[{"invoice_id": foundation[b2]["id"], "amount": "300000.00"}])  # fmt: skip
+    await pay(api, fin, b1, "50000.00",
+              allocations=[{"invoice_id": ad_hoc["id"], "amount": "50000.00"}])  # fmt: skip
+    await pay(api, fin, b2, "20000.00")  # an advance, not applied to any invoice
+    window = {"from": str(TODAY - timedelta(days=30)), "to": str(TODAY + timedelta(days=60))}
+
+    flow = await get(api, fin, "/cash-flow", **window)
+    sources = {s["head"]: s["amount"] for s in flow["inflow_by_source"]}
+    assert sources == {
+        "Foundation": "700000.00",  # both buyers, one stage
+        "Other invoices": "50000.00",
+        "Not yet applied to an invoice": "20000.00",
+    }
+    assert next(s["head"] for s in flow["inflow_by_source"]) == "Foundation"  # biggest first
+    assert sum(D(s["amount"]) for s in flow["inflow_by_source"]) == D(flow["inflow"])
+    assert flow["inflow"] == "770000.00"
+
+    nothing = await get(
+        api,
+        fin,
+        "/cash-flow",
+        **{"from": str(TODAY + timedelta(days=100)), "to": str(TODAY + timedelta(days=130))},
+    )
+    assert nothing["inflow"] == "0.00" and nothing["inflow_by_source"] == []

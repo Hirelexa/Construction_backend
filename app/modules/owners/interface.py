@@ -46,6 +46,7 @@ class ApplicantData:
     salutation: str | None = None
     relation_type: str | None = None
     relative_name: str | None = None
+    occupation: str | None = None
     date_of_birth: date | None = None
     pan: str | None = None
     aadhaar_last4: str | None = None
@@ -110,6 +111,7 @@ async def save_applicants(
                 salutation=person.salutation,
                 relation_type=person.relation_type,
                 relative_name=person.relative_name,
+                occupation=person.occupation,
                 date_of_birth=person.date_of_birth,
                 pan=person.pan,
                 aadhaar_last4=person.aadhaar_last4,

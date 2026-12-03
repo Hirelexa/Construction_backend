@@ -27,6 +27,7 @@ from app.modules.sales.schemas import (
     BookingDetail,
     BookingPage,
     BookingStatus,
+    BookingTermsOut,
     ConvertRequest,
     CostSheetCreate,
     CostSheetDetail,
@@ -43,9 +44,13 @@ from app.modules.sales.schemas import (
     SiteVisitPage,
     SiteVisitUpdate,
     StatsOut,
+    TargetReport,
+    TargetsOut,
+    TargetsSave,
     VisitStatus,
 )
 from app.modules.sales.service import SalesService
+from app.modules.sales.targets import TargetService
 
 router = APIRouter(
     prefix="/projects/{project_id}",
@@ -401,6 +406,14 @@ async def booking_stats(
     return await service.stats(auth, project_id, filters, group_by)
 
 
+@router.get("/bookings/terms", response_model=BookingTermsOut, dependencies=[Booker])
+async def booking_terms(
+    project_id: uuid.UUID, service: BookingServiceDep, auth: CurrentAuth
+) -> BookingTermsOut:
+    """The booking form's terms for the project (its own, or the default terms)."""
+    return await service.booking_terms(auth, project_id)
+
+
 @router.post(
     "/bookings",
     response_model=BookingDetail,
@@ -446,3 +459,46 @@ async def get_booking(
     project_id: uuid.UUID, booking_id: uuid.UUID, service: BookingServiceDep, auth: CurrentAuth
 ) -> BookingDetail:
     return await service.detail(auth, project_id, booking_id)
+
+
+# --- sales targets and receivables ---------------------------------------------------------------
+
+
+def get_targets(session: SessionDep) -> TargetService:
+    return TargetService(session)
+
+
+TargetsDep = Annotated[TargetService, Depends(get_targets)]
+StartMonth = Annotated[str, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
+Months = Annotated[int, Query(ge=1, le=24)]
+
+
+@router.get("/sales-targets", response_model=TargetsOut, dependencies=[Viewer])
+async def list_sales_targets(
+    project_id: uuid.UUID, service: TargetsDep, auth: CurrentAuth, start: StartMonth,
+    months: Months = 12,
+) -> TargetsOut:  # fmt: skip
+    """Each tower's target (units, and the average price aimed for) for the months shown."""
+    return await service.get_targets(auth, project_id, start, months)
+
+
+@router.put("/sales-targets", response_model=TargetsOut, dependencies=[Manager])
+async def save_sales_targets(
+    project_id: uuid.UUID,
+    data: TargetsSave,
+    service: TargetsDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> TargetsOut:
+    """Set targets per tower and month; zero units and no price clears one."""
+    return await service.save_targets(auth, client, project_id, data)
+
+
+@router.get("/sales-targets/report", response_model=TargetReport, dependencies=[Viewer])
+async def sales_targets_report(
+    project_id: uuid.UUID, service: TargetsDep, auth: CurrentAuth, start: StartMonth,
+    months: Months = 12, tower_id: uuid.UUID | None = None,
+) -> TargetReport:  # fmt: skip
+    """Targets against sales per tower and month (units not sold are carried to the next
+    month), and the money expected against the money received."""
+    return await service.report(auth, project_id, start, months, tower_id)

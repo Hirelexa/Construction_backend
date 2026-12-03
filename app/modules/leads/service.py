@@ -226,6 +226,14 @@ def lead_row(row: Any) -> LeadRow:
         activity_at=row.activity_at,
         score=row.score,
         score_band=row.score_band,
+        source_kind=getattr(row, "source_kind", None),
+        latest_note=getattr(row, "latest_note", None),
+        latest_note_at=getattr(row, "latest_note_at", None),
+        email_replied=bool(getattr(row, "email_replied", False)),
+        latest_whatsapp_status=getattr(row, "latest_whatsapp_status", None),
+        latest_email_status=getattr(row, "latest_email_status", None),
+        latest_call_outcome=getattr(row, "latest_call_outcome", None),
+        latest_call_disposition=getattr(row, "latest_call_disposition", None),
     )
 
 
@@ -383,6 +391,7 @@ class LeadService:
         self, org: uuid.UUID, row: Any, lead: Lead, include: set[str], scoring: Scoring
     ) -> LeadDetail:
         base = lead_row(row).model_dump()
+        base.pop("email_replied", None)
         detail = LeadDetail(
             **base,
             country_code=lead.country_code,

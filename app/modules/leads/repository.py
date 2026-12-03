@@ -128,6 +128,7 @@ VOICE_CALLS = table(
     column("lead_id", Uuid),
     column("outcome", String),
     column("disposition", String),
+    column("created_at", DateTime(timezone=True)),
 )
 # The outreach module's consent rows: a merge carries them over (opted-out wins).
 LEAD_CONSENTS = table(
@@ -148,6 +149,7 @@ OUTREACH_MESSAGES = table(
     column("lead_id", Uuid),
     column("channel", String),
     column("status", String),
+    column("queued_at", DateTime(timezone=True)),
 )
 
 PHONE_ONLY = text("phone_e164 IS NOT NULL AND merged_into_id IS NULL AND anonymized_at IS NULL")
@@ -165,6 +167,7 @@ class Viewer:
 class LeadFilters:
     ids: Sequence[uuid.UUID] = field(default_factory=tuple)
     source_id: Sequence[uuid.UUID] = field(default_factory=tuple)
+    source_kind: Sequence[str] = field(default_factory=tuple)
     sub_source_id: Sequence[uuid.UUID] = field(default_factory=tuple)
     partner_id: Sequence[uuid.UUID] = field(default_factory=tuple)  # brought by any of them
     campaign: str | None = None
@@ -195,6 +198,7 @@ class LeadFilters:
     message_channel: str | None = None
     message_statuses: Sequence[str] = field(default_factory=tuple)
     list_id: uuid.UUID | None = None  # members of this list
+    in_lists: Sequence[uuid.UUID] = field(default_factory=tuple)  # members of any of these lists
     budget_min: Decimal | None = None  # leads without a budget never match a budget filter
     budget_max: Decimal | None = None
     property_types: Sequence[str] = field(default_factory=tuple)  # looking for any of them
@@ -248,6 +252,15 @@ def _conditions(f: LeadFilters) -> list[Any]:
         clauses.append(Lead.id.in_(f.ids))
     if f.source_id:
         clauses.append(Lead.source_id.in_(f.source_id))
+    if f.source_kind:
+        source_alias = aliased(LeadSource)
+        clauses.append(
+            exists().where(
+                source_alias.id == Lead.source_id,
+                source_alias.organization_id == Lead.organization_id,
+                source_alias.kind.in_(f.source_kind),
+            )
+        )
     if f.sub_source_id:
         clauses.append(Lead.sub_source_id.in_(f.sub_source_id))
     if f.partner_id:
@@ -347,6 +360,12 @@ def _conditions(f: LeadFilters) -> list[Any]:
     if f.list_id:
         clauses.append(
             exists().where(LeadListMember.list_id == f.list_id, LeadListMember.lead_id == Lead.id)
+        )
+    if f.in_lists:
+        clauses.append(
+            exists().where(
+                LeadListMember.list_id.in_(f.in_lists), LeadListMember.lead_id == Lead.id
+            )
         )
     if f.budget_min is not None:
         clauses.append(Lead.budget >= f.budget_min)
@@ -504,6 +523,50 @@ def format_number(number: int) -> str:
     return f"LD-{number:06d}"
 
 
+def _latest_note(column_expr: Any) -> Any:
+    return (
+        select(column_expr)
+        .where(
+            LeadActivity.organization_id == Lead.organization_id,
+            LeadActivity.lead_id == Lead.id,
+            LeadActivity.type == "note",
+        )
+        .order_by(LeadActivity.created_at.desc())
+        .limit(1)
+        .correlate(Lead)
+        .scalar_subquery()
+    )
+
+
+def _latest_outreach(channel: str) -> Any:
+    return (
+        select(OUTREACH_MESSAGES.c.status)
+        .where(
+            OUTREACH_MESSAGES.c.organization_id == Lead.organization_id,
+            OUTREACH_MESSAGES.c.lead_id == Lead.id,
+            OUTREACH_MESSAGES.c.channel == channel,
+        )
+        .order_by(OUTREACH_MESSAGES.c.queued_at.desc())
+        .limit(1)
+        .correlate(Lead)
+        .scalar_subquery()
+    )
+
+
+def _latest_call(column_expr: Any) -> Any:
+    return (
+        select(column_expr)
+        .where(
+            VOICE_CALLS.c.organization_id == Lead.organization_id,
+            VOICE_CALLS.c.lead_id == Lead.id,
+        )
+        .order_by(VOICE_CALLS.c.created_at.desc())
+        .limit(1)
+        .correlate(Lead)
+        .scalar_subquery()
+    )
+
+
 def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, ...]:
     """A list row's columns; with ``scoring``, also the lead's score and its band."""
     is_favourite = exists().where(
@@ -537,6 +600,7 @@ def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, .
         Lead.rating,
         Lead.source_id,
         LeadSource.name.label("source_name"),
+        LeadSource.kind.label("source_kind"),
         Lead.sub_source_id,
         LeadSubSource.name.label("sub_source_name"),
         Lead.partner_id,
@@ -555,6 +619,13 @@ def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, .
         Lead.nri,
         dup_count.label("duplicate_count"),
         note_count.label("notes_count"),
+        _latest_note(LeadActivity.detail).label("latest_note"),
+        _latest_note(LeadActivity.created_at).label("latest_note_at"),
+        Lead.email_replied,
+        _latest_outreach("whatsapp").label("latest_whatsapp_status"),
+        _latest_outreach("email").label("latest_email_status"),
+        _latest_call(VOICE_CALLS.c.outcome).label("latest_call_outcome"),
+        _latest_call(VOICE_CALLS.c.disposition).label("latest_call_disposition"),
         is_favourite.label("is_favourite"),
         (Lead.archived_at.is_not(None)).label("archived"),
         Lead.created_at,
@@ -1654,6 +1725,9 @@ class AudienceRepository:
                     LeadSegment.rules["list_id"].astext == listed,
                     LeadSegment.rules.contains({"groups": [{"list_id": listed}]}),
                     LeadSegment.rules.contains({"exclude": {"list_id": listed}}),
+                    LeadSegment.rules.contains({"in_lists": [listed]}),
+                    LeadSegment.rules.contains({"groups": [{"in_lists": [listed]}]}),
+                    LeadSegment.rules.contains({"exclude": {"in_lists": [listed]}}),
                 ),
             )
             .order_by(LeadSegment.name)

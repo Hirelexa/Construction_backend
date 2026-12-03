@@ -1125,3 +1125,32 @@ async def test_the_booking_picker_finds_a_buyer_by_name_flat_or_phone(
     assert (await call(api, "GET", fin.path("/finance/bookings"), SALES)).status_code == 403
     await build(api, session, app_role, who=fx.BETA, code="beta")
     assert (await call(api, "GET", fin.path("/finance/bookings"), fx.BETA)).status_code == 404
+
+
+async def test_an_invoice_row_names_its_flat_and_milestone_and_can_be_found_by_the_flat(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    await make_plan(api, fin)
+    first = await booking(session, app_role, fin, "A-0101", buyer="Ravi Kumar")
+    second = await booking(session, app_role, fin, "A-0102", buyer="Sita Rao")
+    _, stage, _ = await apply_plan(api, fin, first)
+    await post(
+        api, fin, "/milestones/actions", {"action": "complete", "milestone_ids": [stage["id"]]}
+    )
+    ad_hoc = await raise_invoice(api, fin, second, "2000.00")
+
+    items = (await get(api, fin, "/invoices"))["items"]
+    # The plan also raises its "On booking" invoice for the first flat; every row names its flat.
+    mine = [i for i in items if i["booking_id"] == first]
+    assert {i["unit_number"] for i in mine} == {"A-0101"}
+    assert "Foundation" in {i["milestone_name"] for i in mine}
+    rows = {i["booking_id"]: i for i in items if i["booking_id"] == second}
+    assert rows[second]["unit_number"] == "A-0102" and rows[second]["milestone_name"] is None
+    detail = await get(api, fin, f"/invoices/{ad_hoc['id']}")
+    assert detail["unit_number"] == "A-0102"
+    # Found by the flat, in the list and in the tiles above it, which agree.
+    found = (await get(api, fin, "/invoices", q="a-0102"))["items"]
+    assert [i["id"] for i in found] == [ad_hoc["id"]]
+    assert (await get(api, fin, "/invoices/stats", q="A-0102"))["invoice_count"] == 1
+    assert (await get(api, fin, "/invoices", q="no-such-flat"))["items"] == []
