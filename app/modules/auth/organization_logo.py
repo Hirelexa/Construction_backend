@@ -121,6 +121,24 @@ class OrganizationLogoService:
         await self._discard(old_key)  # only after the new logo is committed
         return version
 
+    async def rename(
+        self, organization_id: uuid.UUID, name: str, audit: AuditContext
+    ) -> Organization:
+        """Update the organization's display name and record an audit event."""
+        await bind_tenant(self.session, organization_id)
+        organization = await self._lock(organization_id)
+        previous = organization.name
+        organization.name = name
+        if name != previous:
+            await self._audit(
+                organization.id,
+                audit,
+                "Organization name changed",
+                f"{previous} -> {name}",
+            )
+        await self.session.commit()
+        return organization
+
     async def remove(self, organization_id: uuid.UUID, audit: AuditContext) -> None:
         """Remove the logo. Removing a logo that is not there changes nothing."""
         await bind_tenant(self.session, organization_id)

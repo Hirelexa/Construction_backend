@@ -5,6 +5,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 Email = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=254)]
+OrganizationName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
 # Longer than any valid password so a too-long one is a normal "wrong password", not a 422 that
 # would reveal the limit to someone probing; hashing is bounded separately (see passwords.py).
 LoginPassword = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
@@ -34,6 +37,14 @@ class OrganizationOut(BaseModel):
     # The version of the company logo, or null when there is none. Fetch GET /organization/logo
     # and cache the image by this number.
     logo_version: int | None
+
+
+class OrganizationUpdate(BaseModel):
+    """Fields an organization administrator can update on their own organization."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: OrganizationName
 
 
 class LogoVersionOut(BaseModel):
