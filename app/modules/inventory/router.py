@@ -33,6 +33,7 @@ from app.modules.inventory.schemas import (
     BulkLabels,
     BulkLabelsResult,
     Facing,
+    FloorPlanOut,
     ImportReport,
     ParkingAreaCreate,
     ParkingAreaOut,
@@ -282,6 +283,14 @@ async def get_unit(
 ) -> UnitDetail:
     """Price breakup, parking bays, the live hold and (with ``include=history``) status changes."""
     return await service.unit_detail(auth, project_id, unit_id, history=include == "history")
+
+
+@router.get("/units/{unit_id}/floor-plan", response_model=FloorPlanOut, dependencies=[Reader])
+async def get_floor_plan(
+    project_id: uuid.UUID, unit_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> FloorPlanOut:
+    """The flat's rooms and their areas, from the floor plan parameter file."""
+    return await service.floor_plan(auth, project_id, unit_id)
 
 
 @router.get("/parking-slots", response_model=Page[ParkingSlotOut], dependencies=[Reader])

@@ -387,6 +387,25 @@ class UnitDetail(UnitFull):
     server_time: datetime
 
 
+class FloorPlanRoom(BaseModel):
+    name: str
+    kind: str
+    sqft: int
+
+
+class FloorPlanOut(BaseModel):
+    """The rooms of one flat, for the frontend to lay out and draw in 2D and 3D."""
+
+    unit_id: uuid.UUID
+    unit_number: str
+    unit_type_name: str
+    # "flat": the parameter file has an entry for this flat; "unit_type": its type's is used.
+    source: Literal["flat", "unit_type"]
+    carpet_area: Decimal
+    total_sqft: int
+    rooms: list[FloorPlanRoom]
+
+
 class StatRow(BaseModel):
     key: str
     label: str
