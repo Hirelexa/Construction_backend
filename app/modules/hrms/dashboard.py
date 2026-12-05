@@ -112,8 +112,9 @@ class DashboardService(HrmsBase):
         project_workforce = await repo.count_by(
             "SELECT p.name AS label, count(*) AS n FROM projects p "
             "JOIN ("
-            "  SELECT project_id FROM employees WHERE organization_id = :org "
-            "  AND status <> 'exited' AND project_id IS NOT NULL "
+            "  SELECT ep.project_id FROM employee_projects ep "
+            "  JOIN employees e ON e.id = ep.employee_id AND e.organization_id = ep.organization_id "
+            "  WHERE ep.organization_id = :org AND e.status <> 'exited' "
             "  UNION ALL "
             "  SELECT project_id FROM hrms_rosters WHERE organization_id = :org "
             "  AND status IN ('scheduled', 'active') AND CAST(:day AS date) BETWEEN start_date AND end_date"

@@ -3,12 +3,12 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 EmploymentType = Literal["full_time", "part_time", "contract", "intern"]
-WorkerKind = Literal["office", "site"]
+WorkerKind = Literal["office", "site", "both"]
 EmployeeStatus = Literal["active", "on_notice", "exited"]
 PositionStatus = Literal["open", "on_hold", "closed"]
 CandidateStage = Literal["applied", "screening", "interview", "offer", "hired", "rejected"]
@@ -23,8 +23,26 @@ Latitude = Annotated[Decimal, Field(ge=-90, le=90, max_digits=9, decimal_places=
 Longitude = Annotated[Decimal, Field(ge=-180, le=180, max_digits=9, decimal_places=6)]
 
 
+ProjectIds = Annotated[list[uuid.UUID], Field(max_length=50)]
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ProjectRef(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+def _with_projects(data: Any) -> Any:
+    """A database row carries the projects as two parallel lists; the API shows them as pairs."""
+    if isinstance(data, dict) and "project_ids" in data:
+        data = dict(data)
+        ids = data.pop("project_ids") or []
+        names = data.pop("project_names") or []
+        data["projects"] = [{"id": i, "name": n} for i, n in zip(ids, names, strict=True)]
+    return data
 
 
 # --- departments ------------------------------------------------------------------------------
@@ -77,7 +95,7 @@ class EmployeeCreate(Strict):
     designation: ShortText | None = None
     department_id: uuid.UUID | None = None
     manager_id: uuid.UUID | None = None
-    project_id: uuid.UUID | None = None
+    project_ids: ProjectIds = Field(default_factory=list)
     user_id: uuid.UUID | None = None
     employment_type: EmploymentType = "full_time"
     worker_kind: WorkerKind = "office"
@@ -102,7 +120,7 @@ class EmployeeUpdate(Strict):
     designation: ShortText | None = None
     department_id: uuid.UUID | None = None
     manager_id: uuid.UUID | None = None
-    project_id: uuid.UUID | None = None
+    project_ids: ProjectIds | None = None  # the full list; null or [] means no project
     user_id: uuid.UUID | None = None
     employment_type: EmploymentType | None = None
     worker_kind: WorkerKind | None = None
@@ -136,14 +154,18 @@ class EmployeeRow(BaseModel):
     department_name: str | None
     manager_id: uuid.UUID | None
     manager_name: str | None
-    project_id: uuid.UUID | None
-    project_name: str | None
+    projects: list[ProjectRef]
     employment_type: EmploymentType
     worker_kind: WorkerKind
     status: EmployeeStatus
     joined_on: date
     exited_on: date | None
     has_login: bool
+
+    @model_validator(mode="before")
+    @classmethod
+    def _projects(cls, data: Any) -> Any:
+        return _with_projects(data)
 
 
 class EmployeeDetail(EmployeeRow):
@@ -182,7 +204,7 @@ class PositionCreate(Strict):
     title: Name
     openings: Annotated[int, Field(ge=1, le=500)] = 1
     employment_type: EmploymentType = "full_time"
-    project_id: uuid.UUID | None = None
+    project_ids: ProjectIds = Field(default_factory=list)
     description: LongText | None = None
 
 
@@ -190,7 +212,7 @@ class PositionUpdate(Strict):
     title: Name | None = None
     openings: Annotated[int, Field(ge=1, le=500)] | None = None
     employment_type: EmploymentType | None = None
-    project_id: uuid.UUID | None = None
+    project_ids: ProjectIds | None = None  # the full list; null or [] means no project
     description: LongText | None = None
     status: PositionStatus | None = None
 
@@ -200,8 +222,7 @@ class PositionOut(BaseModel):
     title: str
     department_id: uuid.UUID
     department_name: str
-    project_id: uuid.UUID | None
-    project_name: str | None
+    projects: list[ProjectRef]
     openings: int
     employment_type: EmploymentType
     description: str | None
@@ -211,6 +232,11 @@ class PositionOut(BaseModel):
     hired: int
     in_pipeline: int  # candidates still in play (not hired, not rejected)
     candidates: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _projects(cls, data: Any) -> Any:
+        return _with_projects(data)
 
 
 class CandidateCreate(Strict):

@@ -31,7 +31,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 EMPLOYMENT_TYPES = ("full_time", "part_time", "contract", "intern")
-WORKER_KINDS = ("office", "site")
+WORKER_KINDS = ("office", "site", "both")
 EMPLOYEE_STATUSES = ("active", "on_notice", "exited")
 POSITION_STATUSES = ("open", "on_hold", "closed")
 CANDIDATE_STAGES = ("applied", "screening", "interview", "offer", "hired", "rejected")
@@ -103,7 +103,6 @@ class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("organization_id", "user_id", name="uq_employees_user"),
         _fk("department_id", to="departments"),
         _fk("manager_id", to="employees"),
-        _fk("project_id", to="projects"),
         Index("ix_employees_department", "department_id"),
         Index("ix_employees_status", "organization_id", "status"),
     )
@@ -115,7 +114,6 @@ class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     department_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     manager_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     full_name: Mapped[str] = mapped_column(Text, nullable=False)
     email: Mapped[str | None] = mapped_column(Text)
     phone: Mapped[str | None] = mapped_column(Text)
@@ -139,13 +137,11 @@ class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("id", "organization_id", name="uq_positions_id_organization_id"),
         _fk("department_id", to="departments"),
-        _fk("project_id", to="projects"),
         Index("ix_positions_status", "organization_id", "status"),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
     department_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
-    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     openings: Mapped[int] = mapped_column(SmallInteger, server_default="1", default=1)
     employment_type: Mapped[str] = mapped_column(Text, server_default="full_time")
@@ -155,6 +151,42 @@ class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     closed_on: Mapped[date | None] = mapped_column(Date)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class EmployeeProject(Base):
+    """A project an employee works on. An employee may have several (and none)."""
+
+    __tablename__ = "employee_projects"
+    __table_args__ = (
+        _fk("employee_id", to="employees", ondelete="CASCADE"),
+        _fk("project_id", to="projects"),
+        Index("ix_employee_projects_project_id", "project_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    employee_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PositionProject(Base):
+    """A project a position is open for. A position may be open for several (or none)."""
+
+    __tablename__ = "position_projects"
+    __table_args__ = (
+        _fk("position_id", to="positions", ondelete="CASCADE"),
+        _fk("project_id", to="projects"),
+        Index("ix_position_projects_project_id", "project_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    position_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
