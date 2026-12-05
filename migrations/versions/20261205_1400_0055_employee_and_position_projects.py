@@ -31,7 +31,7 @@ LINKS = (
 def upgrade() -> None:
     for table, parent, column, _ in LINKS:
         op.execute(f"""
-            CREATE TABLE {table} (
+            CREATE TABLE IF NOT EXISTS {table} (
               organization_id uuid NOT NULL,
               {column} uuid NOT NULL,
               project_id uuid NOT NULL,
@@ -45,26 +45,31 @@ def upgrade() -> None:
               CONSTRAINT fk_{table}_project_id_projects
                 FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id)
             )""")
-        op.execute(f"CREATE INDEX ix_{table}_organization_id ON {table} (organization_id)")
-        op.execute(f"CREATE INDEX ix_{table}_project_id ON {table} (project_id)")
+        op.execute(
+            f"CREATE INDEX IF NOT EXISTS ix_{table}_organization_id ON {table} (organization_id)"
+        )
+        op.execute(f"CREATE INDEX IF NOT EXISTS ix_{table}_project_id ON {table} (project_id)")
 
     # Copy what is there today. Row level security must not hide the old rows from this step.
     op.execute("SET LOCAL row_security = off")
     for table, parent, column, _ in LINKS:
         op.execute(
             f"INSERT INTO {table} (organization_id, {column}, project_id) "
-            f"SELECT organization_id, id, project_id FROM {parent} WHERE project_id IS NOT NULL"
+            f"SELECT organization_id, id, project_id FROM {parent} WHERE project_id IS NOT NULL "
+            "ON CONFLICT DO NOTHING"
         )
 
     for table, parent, _, old_fk in LINKS:
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
         op.execute(
+            f"DO $$ BEGIN "
             f"CREATE POLICY {table}_tenant ON {table} "
-            "USING (organization_id = app_org_id()) WITH CHECK (organization_id = app_org_id())"
+            "USING (organization_id = app_org_id()) WITH CHECK (organization_id = app_org_id()); "
+            "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
         )
-        op.execute(f"ALTER TABLE {parent} DROP CONSTRAINT {old_fk}")
-        op.execute(f"ALTER TABLE {parent} DROP COLUMN project_id")
+        op.execute(f"ALTER TABLE {parent} DROP CONSTRAINT IF EXISTS {old_fk}")
+        op.execute(f"ALTER TABLE {parent} DROP COLUMN IF EXISTS project_id")
 
 
 def downgrade() -> None:
