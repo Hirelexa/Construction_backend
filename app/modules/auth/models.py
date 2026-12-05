@@ -91,11 +91,105 @@ class RolePermission(Base):
     permission: Mapped[str] = mapped_column(String(80), primary_key=True)
 
 
+class Account(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Global identity shared across organizations.
+
+    Existing users are migrated into one Account each. Credentials move here as the source of
+    truth while ``User.password_hash`` remains as a compatibility mirror during rollout.
+    """
+
+    __tablename__ = "accounts"
+    __table_args__ = (CheckConstraint("status in ('active', 'suspended')", name="status"),)
+
+    email: Mapped[str] = mapped_column(CITEXT, unique=True)
+    name: Mapped[str] = mapped_column(String(150))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    password_changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    status: Mapped[str] = mapped_column(String(20), server_default="active")
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OrganizationMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "organization_memberships"
+    __table_args__ = (
+        UniqueConstraint("account_id", "organization_id", name="uq_org_membership_account_org"),
+        CheckConstraint("status in ('active', 'suspended')", name="status"),
+    )
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("accounts.id", ondelete="CASCADE"), index=True
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("roles.id", ondelete="RESTRICT"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), server_default="active")
+
+
+class ModuleRole(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "module_roles"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "module_id", "name", name="uq_module_role_org_module_name"
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    module_id: Mapped[str] = mapped_column(String(40), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(300), server_default="")
+
+
+class ModuleRolePermission(Base):
+    __tablename__ = "module_role_permissions"
+
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("module_roles.id", ondelete="CASCADE"), primary_key=True
+    )
+    permission: Mapped[str] = mapped_column(String(80), primary_key=True)
+
+
+class ModuleMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "module_memberships"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id",
+            "organization_id",
+            "module_id",
+            name="uq_module_membership_account_org_module",
+        ),
+        CheckConstraint("status in ('active', 'suspended')", name="status"),
+    )
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("accounts.id", ondelete="CASCADE"), index=True
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    module_id: Mapped[str] = mapped_column(String(40), index=True)
+    role_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("module_roles.id", ondelete="SET NULL"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), server_default="active")
+
+
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """A user exists only after an invitation is accepted, so ``password_hash`` is always set."""
 
     __tablename__ = "users"
-    __table_args__ = (CheckConstraint("status in ('active', 'suspended')", name="status"),)
+    __table_args__ = (
+        CheckConstraint("status in ('active', 'suspended')", name="status"),
+        UniqueConstraint(
+            "account_id", "organization_id", name="uq_users_account_id_organization_id"
+        ),
+    )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
@@ -103,7 +197,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     role_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("roles.id", ondelete="RESTRICT"), index=True
     )
-    email: Mapped[str] = mapped_column(CITEXT, unique=True)  # one email, one organization, for now
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("accounts.id", ondelete="CASCADE"), index=True
+    )
+    email: Mapped[str] = mapped_column(CITEXT, index=True)
     name: Mapped[str] = mapped_column(String(150))
     password_hash: Mapped[str] = mapped_column(String(255))  # argon2id
     password_changed_at: Mapped[datetime] = mapped_column(
@@ -157,6 +254,9 @@ class RefreshToken(UUIDPrimaryKeyMixin, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    account_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("accounts.id", ondelete="CASCADE"), index=True
+    )
     # Kept here so the anonymous refresh endpoint can bind the organization before reading the user.
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE")
@@ -198,8 +298,19 @@ class Invitation(UUIDPrimaryKeyMixin, Base):
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
-    role_id: Mapped[uuid.UUID] = mapped_column(
+    role_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("roles.id", ondelete="RESTRICT"), index=True
+    )
+    target_type: Mapped[str] = mapped_column(String(20), server_default="organization")
+    target_module_id: Mapped[str | None] = mapped_column(String(40), index=True)
+    target_project_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    module_role_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("module_roles.id", ondelete="RESTRICT"), index=True
+    )
+    project_role_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("project_roles.id", ondelete="RESTRICT"), index=True
     )
     email: Mapped[str] = mapped_column(CITEXT)
     name: Mapped[str | None] = mapped_column(String(150))  # prefilled for the first admin
@@ -257,6 +368,9 @@ class PasswordResetToken(UUIDPrimaryKeyMixin, Base):
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    account_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("accounts.id", ondelete="CASCADE"), index=True
     )
     # Lets the anonymous reset endpoint bind the organization before it touches the user (RLS).
     organization_id: Mapped[uuid.UUID] = mapped_column(

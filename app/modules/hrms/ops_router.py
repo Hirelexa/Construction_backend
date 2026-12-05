@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import CurrentAuth, require_permission
+from app.modules.auth.dependencies import CurrentAuth, require_module_permission
 from app.modules.hrms.ops_schemas import (
     AppraisalCreate,
     AppraisalRead,
@@ -52,11 +52,11 @@ ops_router = APIRouter(
     }
 )
 
-Viewer = require_permission("hrms:view")
-ShiftsWriter = require_permission("hrms:shifts")
-LeaveWriter = require_permission("hrms:leave")
-PayrollWriter = require_permission("hrms:payroll")
-BiometricWriter = require_permission("hrms:biometrics")
+Viewer = require_module_permission("hrms", "hrms:view")
+ShiftsWriter = require_module_permission("hrms", "hrms:shifts")
+LeaveWriter = require_module_permission("hrms", "hrms:leave")
+PayrollWriter = require_module_permission("hrms", "hrms:payroll")
+BiometricWriter = require_module_permission("hrms", "hrms:biometrics")
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
 
 

@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import EmailSenderDep, PasswordServiceDep, SessionDep
-from app.core.errors import ErrorResponse
+from app.core.errors import ErrorResponse, NotFoundError
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.admin_service import AdminService, audit_row
 from app.modules.auth.auth_service import AuthContext
@@ -100,6 +100,8 @@ async def update_user(
     user = await admin.update_member(
         context, user_id, role_id=data.role_id, status=data.status, client=client
     )
+    if user.role is None:
+        raise NotFoundError("Role not found.")
     return MemberOut(
         kind="user",
         id=user.id,
@@ -124,12 +126,17 @@ async def delete_user(
 
 
 def invitation_out(invitation: Any) -> InvitationOut:
+    role_name = (
+        invitation.role.name
+        if invitation.role is not None
+        else (invitation.target_module_id or invitation.target_type)
+    )
     return InvitationOut(
         id=invitation.id,
         email=invitation.email,
         name=invitation.name,
         role_id=invitation.role_id,
-        role_name=invitation.role.name,
+        role_name=role_name,
         expires_at=invitation.expires_at,
     )
 
@@ -151,6 +158,11 @@ async def create_invitation(
         role_id=data.role_id,
         name=data.name,
         context=context.audit(ip=client.ip, request_id=client.request_id),
+        target_type=data.target_type,
+        target_module_id=data.target_module_id,
+        target_project_id=data.target_project_id,
+        module_role_id=data.module_role_id,
+        project_role_id=data.project_role_id,
     )
     background.add_task(send_quietly, sender, email)
     return invitation_out(invitation)

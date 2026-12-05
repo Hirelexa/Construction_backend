@@ -37,16 +37,21 @@ class MemberUpdate(Strict):
 
 class InvitationCreate(Strict):
     email: EmailAddress
-    role_id: uuid.UUID
+    role_id: uuid.UUID | None = None
     name: PersonName | None = None
+    target_type: Literal["organization", "module", "project"] = "organization"
+    target_module_id: Literal["crm", "hrms"] | None = None
+    target_project_id: uuid.UUID | None = None
+    module_role_id: uuid.UUID | None = None
+    project_role_id: uuid.UUID | None = None
 
 
 class InvitationOut(BaseModel):
     id: uuid.UUID
     email: str
     name: str | None
-    role_id: uuid.UUID
-    role_name: str
+    role_id: uuid.UUID | None
+    role_name: str | None
     expires_at: datetime
 
 
