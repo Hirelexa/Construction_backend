@@ -1,7 +1,7 @@
 """hrms allocations and biometric sync batches
 
-Revision ID: 0052
-Revises: 0051
+Revision ID: 0053
+Revises: 0052
 Create Date: 2026-12-03 17:00:00
 """
 
@@ -9,8 +9,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0052"
-down_revision: str | None = "0051"
+revision: str = "0053"
+down_revision: str | None = "0052"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -18,9 +18,7 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     op.execute("ALTER TABLE hrms_rosters ADD COLUMN role_title varchar(120)")
     op.execute("ALTER TABLE hrms_rosters ADD COLUMN supervisor_name varchar(120)")
-    op.execute(
-        "ALTER TABLE hrms_rosters ADD COLUMN allocation_pct smallint NOT NULL DEFAULT 100"
-    )
+    op.execute("ALTER TABLE hrms_rosters ADD COLUMN allocation_pct smallint NOT NULL DEFAULT 100")
     op.execute(
         "ALTER TABLE hrms_rosters ADD CONSTRAINT ck_hrms_rosters_allocation_pct "
         "CHECK (allocation_pct >= 1 AND allocation_pct <= 100)"
