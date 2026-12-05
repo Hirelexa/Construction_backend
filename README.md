@@ -115,39 +115,6 @@ migration cannot be reversed. Each test runs in a rolled-back transaction.
 
 Install the git hooks once with `uv run pre-commit install`: ruff and mypy run on every commit. The full pytest suite (about 15 minutes) runs in CI with coverage (90% minimum); run it yourself with `uv run pytest` or `uv run pre-commit run --hook-stage manual pytest`. Postgres must be running (see above).
 
-## Code graph
-
-`graphify-out/graph.json` is a map of the code (files, functions, classes and who calls whom). An AI
-assistant can ask it "what calls `lead_stage`?" instead of searching many files, which saves time
-and tokens. It is built on your machine from the code alone: no AI model, no network, no API key.
-
-**One-time setup per machine** (the version is pinned; it is also in `scripts/graph_tool.py`):
-
-```
-uv tool install "graphifyy==0.9.121"      # then open a new terminal (or: uv tool update-shell)
-uv run python scripts/graph_tool.py setup # registers the merge rule for the graph in this clone
-uv run pre-commit install                 # the commit hook that keeps the graph current
-```
-
-**Day to day you do nothing extra.** When you commit, the hook updates the graph (about 10 to 15
-seconds) and adds it to the same commit, so the code and its graph arrive on GitHub together and a
-`git pull` gives you both. If a commit does not change the code's shape, the graph file is left
-exactly as it was. Without Graphify installed a commit still works; the hook only says the graph was
-not updated, and the "Code graph" check on the pull request reports it.
-
-**Ask it things** (use exact names; they are much better than free text):
-
-```
-graphify explain "lead_stage"             # where it is, who imports it, who calls it
-graphify path "LeadService" "lead_stage"  # how two things are connected
-graphify query "lead stage"               # broader, noisier
-```
-
-If `git pull` reports a conflict in `graphify-out/graph.json`, run the `setup` line above (it was
-missing), then `git checkout --theirs graphify-out/graph.json && graphify update .` and commit.
-Skip the hook once with `GRAPHIFY_SKIP_HOOK=1 git commit ...`. The graph holds names and paths from
-the code, so do not publish it outside the team. Remove everything with `graphify uninstall`.
-
 ## Layout
 
 ```
