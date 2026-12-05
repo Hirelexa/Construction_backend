@@ -39,7 +39,14 @@ EMPLOYEE_SELECT = """
 SELECT e.id, e.employee_code, e.full_name, e.email, e.phone, e.designation,
        e.department_id, d.name AS department_name,
        e.manager_id, m.full_name AS manager_name,
-       e.project_id, p.name AS project_name,
+       ARRAY(SELECT ep.project_id FROM employee_projects ep
+               JOIN projects p ON p.id = ep.project_id AND p.organization_id = ep.organization_id
+              WHERE ep.employee_id = e.id AND ep.organization_id = e.organization_id
+              ORDER BY lower(p.name), p.id) AS project_ids,
+       ARRAY(SELECT p.name FROM employee_projects ep
+               JOIN projects p ON p.id = ep.project_id AND p.organization_id = ep.organization_id
+              WHERE ep.employee_id = e.id AND ep.organization_id = e.organization_id
+              ORDER BY lower(p.name), p.id) AS project_names,
        e.employment_type, e.worker_kind, e.status, e.joined_on, e.exited_on,
        (e.user_id IS NOT NULL) AS has_login,
        e.user_id, u.email AS user_email, u.role_id AS user_role_id, r.name AS user_role_name,
@@ -48,7 +55,6 @@ SELECT e.id, e.employee_code, e.full_name, e.email, e.phone, e.designation,
   FROM employees e
   LEFT JOIN departments d ON d.id = e.department_id AND d.organization_id = e.organization_id
   LEFT JOIN employees m ON m.id = e.manager_id AND m.organization_id = e.organization_id
-  LEFT JOIN projects p ON p.id = e.project_id AND p.organization_id = e.organization_id
   LEFT JOIN users u ON u.id = e.user_id AND u.organization_id = e.organization_id
   LEFT JOIN roles r ON r.id = u.role_id AND r.organization_id = u.organization_id
 """
@@ -67,8 +73,16 @@ SELECT a.id, a.employee_id, e.employee_code, e.full_name AS employee_name, a.wor
 """
 
 POSITION_SELECT = """
-SELECT x.id, x.title, x.department_id, d.name AS department_name, x.project_id,
-       p.name AS project_name, x.openings, x.employment_type, x.description, x.status,
+SELECT x.id, x.title, x.department_id, d.name AS department_name,
+       ARRAY(SELECT pp.project_id FROM position_projects pp
+               JOIN projects p ON p.id = pp.project_id AND p.organization_id = pp.organization_id
+              WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
+              ORDER BY lower(p.name), p.id) AS project_ids,
+       ARRAY(SELECT p.name FROM position_projects pp
+               JOIN projects p ON p.id = pp.project_id AND p.organization_id = pp.organization_id
+              WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
+              ORDER BY lower(p.name), p.id) AS project_names,
+       x.openings, x.employment_type, x.description, x.status,
        x.opened_on, x.closed_on,
        (SELECT count(*) FROM candidates c WHERE c.position_id = x.id
           AND c.organization_id = x.organization_id AND c.stage = 'hired') AS hired,
@@ -79,7 +93,6 @@ SELECT x.id, x.title, x.department_id, d.name AS department_name, x.project_id,
           AND c.organization_id = x.organization_id) AS candidates
   FROM positions x
   JOIN departments d ON d.id = x.department_id AND d.organization_id = x.organization_id
-  LEFT JOIN projects p ON p.id = x.project_id AND p.organization_id = x.organization_id
 """
 
 CANDIDATE_SELECT = """
@@ -143,6 +156,64 @@ class HrmsRepository:
                 {"id": project_id, "org": org},
             )
         )
+
+    async def projects_exist(self, org: uuid.UUID, project_ids: list[uuid.UUID]) -> bool:
+        """True when every id is a project of the organization (an empty list is fine)."""
+        if not project_ids:
+            return True
+        found = await self._scalar(
+            "SELECT count(*) FROM projects WHERE organization_id = :org "
+            "AND id = ANY(CAST(:ids AS uuid[]))",
+            {"org": org, "ids": project_ids},
+        )
+        return int(found or 0) == len(set(project_ids))
+
+    # --- the projects an employee or a position belongs to ---------------------------------
+
+    async def set_employee_projects(
+        self, org: uuid.UUID, employee_id: uuid.UUID, project_ids: list[uuid.UUID]
+    ) -> None:
+        await self._replace_projects(
+            "employee_projects", "employee_id", org, employee_id, project_ids
+        )
+
+    async def set_position_projects(
+        self, org: uuid.UUID, position_id: uuid.UUID, project_ids: list[uuid.UUID]
+    ) -> None:
+        await self._replace_projects(
+            "position_projects", "position_id", org, position_id, project_ids
+        )
+
+    async def position_project_ids(self, org: uuid.UUID, position_id: uuid.UUID) -> list[uuid.UUID]:
+        rows = await self._all(
+            "SELECT project_id FROM position_projects "
+            "WHERE organization_id = :org AND position_id = :id",
+            {"org": org, "id": position_id},
+        )
+        return [r["project_id"] for r in rows]
+
+    async def _replace_projects(
+        self,
+        table: str,
+        column: str,
+        org: uuid.UUID,
+        owner_id: uuid.UUID,
+        project_ids: list[uuid.UUID],
+    ) -> None:
+        # ``table`` and ``column`` are constants from this class, never from a request.
+        params = {"org": org, "owner": owner_id, "ids": list(dict.fromkeys(project_ids))}
+        await self.session.execute(
+            text(f"DELETE FROM {table} WHERE organization_id = :org AND {column} = :owner"),
+            params,
+        )
+        if params["ids"]:
+            await self.session.execute(
+                text(
+                    f"INSERT INTO {table} (organization_id, {column}, project_id) "
+                    "SELECT CAST(:org AS uuid), CAST(:owner AS uuid), unnest(CAST(:ids AS uuid[]))"
+                ),
+                params,
+            )
 
     async def user(self, org: uuid.UUID, user_id: uuid.UUID) -> Row | None:
         return await self._one(
@@ -275,7 +346,10 @@ class HrmsRepository:
             parts.append("e.worker_kind = :worker_kind")
             params["worker_kind"] = f.worker_kind
         if f.project_id:
-            parts.append("e.project_id = :project_id")
+            parts.append(
+                "EXISTS (SELECT 1 FROM employee_projects ep WHERE ep.employee_id = e.id "
+                "AND ep.organization_id = e.organization_id AND ep.project_id = :project_id)"
+            )
             params["project_id"] = f.project_id
         if f.manager_id:
             parts.append("e.manager_id = :manager_id")

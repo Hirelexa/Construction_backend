@@ -69,6 +69,13 @@ async def a_site(api: AsyncClient, who: str = ADMIN, radius: int = 100) -> Any:
     )
 
 
+async def a_project(api: AsyncClient, name: str, who: str = ADMIN) -> Any:
+    code = name.lower().replace(" ", "-")
+    return await ok(
+        await call(api, "POST", "/projects", who, json={"code": code, "name": name}), 201
+    )
+
+
 async def user_id(api: AsyncClient, email: str) -> str:
     return str((await ok(await call(api, "GET", "/auth/me", email)))["id"])
 
@@ -196,6 +203,161 @@ async def test_a_department_with_people_cannot_be_closed(api: AsyncClient) -> No
 
 
 # --- employees ------------------------------------------------------------------------------
+
+
+async def test_an_employee_can_work_in_the_office_on_site_or_both(api: AsyncClient) -> None:
+    meera = await employee(api, "Meera Nair", worker_kind="both")
+    assert meera["worker_kind"] == "both"
+    await employee(api, "Ravi Kumar", worker_kind="site")
+
+    both = await ok(await call(api, "GET", "/hrms/employees?worker_kind=both", ADMIN))
+    assert [e["full_name"] for e in both["items"]] == ["Meera Nair"]
+    site = await ok(await call(api, "GET", "/hrms/employees?worker_kind=site", ADMIN))
+    assert [e["full_name"] for e in site["items"]] == ["Ravi Kumar"]
+
+    changed = await ok(
+        await call(
+            api, "PATCH", f"/hrms/employees/{meera['id']}", ADMIN, json={"worker_kind": "office"}
+        )
+    )
+    assert changed["worker_kind"] == "office"
+    unknown = await call(api, "GET", "/hrms/employees?worker_kind=remote", ADMIN)
+    assert unknown.status_code == 422
+
+
+async def test_an_employee_can_work_on_several_projects(api: AsyncClient) -> None:
+    cedar = await a_project(api, "Cedar")
+    maple = await a_project(api, "Maple")
+    meera = await employee(api, "Meera Nair", project_ids=[maple["id"], cedar["id"], cedar["id"]])
+    assert [p["name"] for p in meera["projects"]] == ["Cedar", "Maple"]  # by name, no repeats
+    ravi = await employee(api, "Ravi Kumar", project_ids=[maple["id"]])
+    await employee(api, "Asha Rao")
+    assert (await employee(api, "Nobody"))["projects"] == []
+
+    on_cedar = await ok(await call(api, "GET", f"/hrms/employees?project_id={cedar['id']}", ADMIN))
+    assert [e["full_name"] for e in on_cedar["items"]] == ["Meera Nair"]
+    on_maple = await ok(await call(api, "GET", f"/hrms/employees?project_id={maple['id']}", ADMIN))
+    assert sorted(e["full_name"] for e in on_maple["items"]) == ["Meera Nair", "Ravi Kumar"]
+    listed = await ok(await call(api, "GET", "/hrms/employees?q=meera", ADMIN))
+    assert [p["name"] for p in listed["items"][0]["projects"]] == ["Cedar", "Maple"]
+
+    fewer = await ok(
+        await call(
+            api,
+            "PATCH",
+            f"/hrms/employees/{meera['id']}",
+            ADMIN,
+            json={"project_ids": [cedar["id"]]},
+        )
+    )
+    assert [p["name"] for p in fewer["projects"]] == ["Cedar"]
+    untouched = await ok(
+        await call(
+            api, "PATCH", f"/hrms/employees/{meera['id']}", ADMIN, json={"designation": "QA"}
+        )
+    )
+    assert [p["name"] for p in untouched["projects"]] == ["Cedar"]  # not sent, not changed
+    cleared = await ok(
+        await call(api, "PATCH", f"/hrms/employees/{ravi['id']}", ADMIN, json={"project_ids": []})
+    )
+    assert cleared["projects"] == []
+
+    missing = await call(
+        api,
+        "POST",
+        "/hrms/employees",
+        ADMIN,
+        json={
+            "full_name": "X",
+            "joined_on": str(yesterday()),
+            "project_ids": ["00000000-0000-0000-0000-000000000001"],
+        },
+    )
+    assert missing.status_code == 422
+    # Another organization cannot put its people on our project.
+    foreign = await call(
+        api,
+        "POST",
+        "/hrms/employees",
+        BETA,
+        json={"full_name": "Intruder", "joined_on": "2026-01-01", "project_ids": [cedar["id"]]},
+    )
+    assert foreign.status_code == 422
+
+
+async def test_a_position_can_be_open_for_several_projects_and_a_hire_joins_them_all(
+    api: AsyncClient,
+) -> None:
+    cedar = await a_project(api, "Cedar")
+    maple = await a_project(api, "Maple")
+    dept = await department(api)
+    position = await ok(
+        await call(
+            api,
+            "POST",
+            "/hrms/positions",
+            ADMIN,
+            json={
+                "department_id": dept["id"],
+                "title": "Site Engineer",
+                "project_ids": [maple["id"], cedar["id"]],
+            },
+        ),
+        201,
+    )
+    assert [p["name"] for p in position["projects"]] == ["Cedar", "Maple"]
+    narrowed = await ok(
+        await call(
+            api,
+            "PATCH",
+            f"/hrms/positions/{position['id']}",
+            ADMIN,
+            json={"project_ids": [maple["id"]]},
+        )
+    )
+    assert [p["name"] for p in narrowed["projects"]] == ["Maple"]
+    widened = await ok(
+        await call(
+            api,
+            "PATCH",
+            f"/hrms/positions/{position['id']}",
+            ADMIN,
+            json={"project_ids": [cedar["id"], maple["id"]]},
+        )
+    )
+    assert [p["name"] for p in widened["projects"]] == ["Cedar", "Maple"]
+
+    candidate = await ok(
+        await call(
+            api,
+            "POST",
+            "/hrms/candidates",
+            ADMIN,
+            json={"position_id": position["id"], "full_name": "Ravi Kumar"},
+        ),
+        201,
+    )
+    for stage in ("screening", "interview", "offer"):
+        await ok(
+            await call(
+                api,
+                "POST",
+                f"/hrms/candidates/{candidate['id']}/stage",
+                ADMIN,
+                json={"stage": stage},
+            )
+        )
+    hired = await ok(
+        await call(
+            api,
+            "POST",
+            f"/hrms/candidates/{candidate['id']}/hire",
+            ADMIN,
+            json={"joined_on": "2026-12-10"},
+        )
+    )
+    person = await ok(await call(api, "GET", f"/hrms/employees/{hired['employee_id']}", ADMIN))
+    assert [p["name"] for p in person["projects"]] == ["Cedar", "Maple"]
 
 
 async def test_employees_get_codes_and_leave_with_a_date(api: AsyncClient) -> None:

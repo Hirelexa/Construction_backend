@@ -193,7 +193,7 @@ class HrmsService(HrmsBase):
         *,
         department_id: uuid.UUID | None,
         manager_id: uuid.UUID | None,
-        project_id: uuid.UUID | None,
+        project_ids: list[uuid.UUID] | None,
         user_id: uuid.UUID | None,
         employee_id: uuid.UUID | None,
     ) -> None:
@@ -205,8 +205,8 @@ class HrmsService(HrmsBase):
             await self._live_employee(org, manager_id, "manager")
             if employee_id and employee_id in await self.repo.reports_to_chain(org, manager_id):
                 raise UnprocessableError("That would make two people report to each other.")
-        if project_id and not await self.repo.project_exists(org, project_id):
-            raise UnprocessableError("The project does not exist.")
+        if project_ids and not await self.repo.projects_exist(org, project_ids):
+            raise UnprocessableError("A project does not exist.")
         if user_id:
             user = await self.repo.user(org, user_id)
             if user is None or user["status"] != "active":
@@ -278,13 +278,16 @@ class HrmsService(HrmsBase):
             org,
             department_id=data.department_id,
             manager_id=data.manager_id,
-            project_id=data.project_id,
+            project_ids=data.project_ids,
             user_id=data.user_id,
             employee_id=None,
         )
         if data.joined_on > _today() + timedelta(days=366):
             raise UnprocessableError("The joining date is too far ahead.")
-        employee = await self._new_employee(ctx, data.model_dump(exclude={"invite_role_id"}))
+        employee = await self._new_employee(
+            ctx, data.model_dump(exclude={"invite_role_id", "project_ids"})
+        )
+        await self.repo.set_employee_projects(org, employee.id, data.project_ids)
         invite_mail = await self._prepare_invite(
             ctx,
             client,
@@ -327,7 +330,7 @@ class HrmsService(HrmsBase):
             org,
             department_id=changes.get("department_id"),
             manager_id=changes.get("manager_id"),
-            project_id=changes.get("project_id"),
+            project_ids=changes.get("project_ids"),
             user_id=changes.get("user_id"),
             employee_id=employee.id,
         )
@@ -335,7 +338,10 @@ class HrmsService(HrmsBase):
         if employee.exited_on is not None and joined > employee.exited_on:
             raise UnprocessableError("The joining date is after the exit date.")
         for name, value in changes.items():
-            setattr(employee, name, value)
+            if name != "project_ids":
+                setattr(employee, name, value)
+        if "project_ids" in sent:
+            await self.repo.set_employee_projects(org, employee.id, changes["project_ids"] or [])
         await self._flush()
         if data.invite_role_id is not None and employee.status == "exited":
             raise UnprocessableError("An employee who has left cannot be invited.")
@@ -424,12 +430,11 @@ class HrmsService(HrmsBase):
     ) -> PositionOut:
         org = ctx.organization.id
         await self._live_department(org, data.department_id)
-        if data.project_id and not await self.repo.project_exists(org, data.project_id):
-            raise UnprocessableError("The project does not exist.")
+        if not await self.repo.projects_exist(org, data.project_ids):
+            raise UnprocessableError("A project does not exist.")
         position = Position(
             organization_id=org,
             department_id=data.department_id,
-            project_id=data.project_id,
             title=data.title,
             openings=data.openings,
             employment_type=data.employment_type,
@@ -439,6 +444,7 @@ class HrmsService(HrmsBase):
         )
         self.session.add(position)
         await self._flush()
+        await self.repo.set_position_projects(org, position.id, data.project_ids)
         await self._audit(
             ctx,
             client,
@@ -462,15 +468,15 @@ class HrmsService(HrmsBase):
             if name in sent and getattr(data, name) is None:
                 raise UnprocessableError(f"{name.replace('_', ' ').capitalize()} cannot be empty.")
         hired = await self.repo.hired_count(org, position.id)
-        if (
-            "project_id" in sent
-            and data.project_id is not None
-            and not await self.repo.project_exists(org, data.project_id)
+        if "project_ids" in sent and not await self.repo.projects_exist(
+            org, data.project_ids or []
         ):
-            raise UnprocessableError("The project does not exist.")
-        for name in ("title", "employment_type", "description", "project_id"):
+            raise UnprocessableError("A project does not exist.")
+        for name in ("title", "employment_type", "description"):
             if name in sent:
                 setattr(position, name, getattr(data, name))
+        if "project_ids" in sent:
+            await self.repo.set_position_projects(org, position.id, data.project_ids or [])
         if "openings" in sent and data.openings is not None:
             if data.openings < hired:
                 raise UnprocessableError(f"{hired} people are already hired for this position.")
@@ -622,11 +628,12 @@ class HrmsService(HrmsBase):
         hired = await self.repo.hired_count(org, position.id)
         if position.status == "closed" or hired >= position.openings:
             raise ConflictError("Every opening of this position is filled.")
+        project_ids = await self.repo.position_project_ids(org, position.id)
         await self._check_links(
             org,
             department_id=position.department_id,
             manager_id=data.manager_id,
-            project_id=position.project_id,
+            project_ids=project_ids,
             user_id=None,
             employee_id=None,
         )
@@ -639,12 +646,12 @@ class HrmsService(HrmsBase):
                 "designation": data.designation or position.title,
                 "department_id": position.department_id,
                 "manager_id": data.manager_id,
-                "project_id": position.project_id,
                 "employment_type": position.employment_type,
                 "worker_kind": data.worker_kind,
                 "joined_on": data.joined_on,
             },
         )
+        await self.repo.set_employee_projects(org, employee.id, project_ids)
         candidate.stage = "hired"
         candidate.employee_id = employee.id
         candidate.rejected_reason = None
