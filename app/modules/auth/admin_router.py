@@ -26,8 +26,13 @@ from app.modules.auth.schemas_admin import (
     RoleCreate,
     RoleOut,
     RoleUpdate,
+    ScopedMemberOut,
+    ScopedMembershipUpdate,
+    ScopedRoleAssign,
+    ScopedRoleOut,
 )
 from app.modules.auth.service import IdentityService
+from app.modules.projects.repository import ProjectRepository
 
 router = APIRouter(
     prefix="/admin",
@@ -262,6 +267,187 @@ async def delete_role(
     client: ClientDep,
 ) -> None:
     await admin.delete_role(context, role_id, client)
+
+
+# --- module and project access -----------------------------------------------------------------
+
+
+@router.get("/module-roles", response_model=list[ScopedRoleOut])
+async def list_module_roles(
+    context: Annotated[AuthContext, ReadRoles],
+    session: SessionDep,
+    module_id: Literal["crm", "hrms"],
+) -> list[ScopedRoleOut]:
+    repo = AuthRepository(session)
+    roles = await repo.list_module_roles(context.organization.id, module_id)
+    result: list[ScopedRoleOut] = []
+    for role in roles:
+        result.append(
+            ScopedRoleOut(
+                id=role.id,
+                name=role.name,
+                description=role.description,
+                permissions=sorted(await repo.module_role_permissions(role.id)),
+            )
+        )
+    return result
+
+
+@router.get("/modules/{module_id}/members", response_model=Page[ScopedMemberOut])
+async def list_module_members(
+    module_id: Literal["crm", "hrms"],
+    context: Annotated[AuthContext, ReadUsers],
+    session: SessionDep,
+    page: PageQuery,
+) -> Page[ScopedMemberOut]:
+    rows, total = await AuthRepository(session).list_module_members(
+        context.organization.id, module_id, limit=page.limit, offset=page.offset
+    )
+    return Page(
+        items=[
+            ScopedMemberOut(
+                user_id=row[0],
+                name=row[1],
+                email=row[2],
+                role_id=row[3],
+                role_name=row[4] or "Unassigned",
+                status=row[5],
+            )
+            for row in rows
+        ],
+        total=total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@router.put("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def assign_module_role(
+    module_id: Literal["crm", "hrms"],
+    user_id: uuid.UUID,
+    data: ScopedRoleAssign,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    await admin.set_module_member_role(context, module_id, user_id, data.role_id, client)
+
+
+@router.patch("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def update_module_membership(
+    module_id: Literal["crm", "hrms"],
+    user_id: uuid.UUID,
+    data: ScopedMembershipUpdate,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    if data.role_id is not None:
+        await admin.set_module_member_role(context, module_id, user_id, data.role_id, client)
+    if data.status is not None:
+        await admin.set_module_member_status(context, module_id, user_id, data.status, client)
+
+
+@router.delete("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_module_member(
+    module_id: Literal["crm", "hrms"],
+    user_id: uuid.UUID,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    await admin.remove_module_member(context, module_id, user_id, client)
+
+
+@router.get("/projects/{project_id}/roles", response_model=list[ScopedRoleOut])
+async def list_project_roles(
+    project_id: uuid.UUID,
+    context: Annotated[AuthContext, ReadRoles],
+    session: SessionDep,
+) -> list[ScopedRoleOut]:
+    if await ProjectRepository(session).get(context.organization.id, project_id) is None:
+        raise NotFoundError("Project not found.")
+    repo = AuthRepository(session)
+    roles = await repo.list_project_roles(context.organization.id, project_id)
+    result: list[ScopedRoleOut] = []
+    for role in roles:
+        result.append(
+            ScopedRoleOut(
+                id=role.id,
+                name=role.name,
+                description=role.description,
+                permissions=sorted(await repo.project_role_permissions(role.id)),
+            )
+        )
+    return result
+
+
+@router.get("/projects/{project_id}/members", response_model=Page[ScopedMemberOut])
+async def list_project_members(
+    project_id: uuid.UUID,
+    context: Annotated[AuthContext, ReadUsers],
+    session: SessionDep,
+    page: PageQuery,
+) -> Page[ScopedMemberOut]:
+    if await ProjectRepository(session).get(context.organization.id, project_id) is None:
+        raise NotFoundError("Project not found.")
+    rows, total = await AuthRepository(session).list_project_members(
+        context.organization.id, project_id, limit=page.limit, offset=page.offset
+    )
+    return Page(
+        items=[
+            ScopedMemberOut(
+                user_id=row[0],
+                name=row[1],
+                email=row[2],
+                role_id=row[3],
+                role_name=row[4] or "Unassigned",
+                status=row[5],
+            )
+            for row in rows
+        ],
+        total=total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@router.put("/projects/{project_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def assign_project_role(
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: ScopedRoleAssign,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    await admin.set_project_member_role(context, project_id, user_id, data.role_id, client)
+
+
+@router.patch("/projects/{project_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def update_project_membership(
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: ScopedMembershipUpdate,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    if data.role_id is not None:
+        await admin.set_project_member_role(context, project_id, user_id, data.role_id, client)
+    if data.status is not None:
+        await admin.set_project_member_status(context, project_id, user_id, data.status, client)
+
+
+@router.delete("/projects/{project_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_project_member(
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    await admin.remove_project_member(context, project_id, user_id, client)
 
 
 # --- audit log ----------------------------------------------------------------------------------

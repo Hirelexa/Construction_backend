@@ -31,6 +31,7 @@ from app.modules.hrms.ops_schemas import (
     LeavePolicyCreate,
     LeaveRequestCreate,
     LeaveReview,
+    MyLeaveRequestCreate,
     PayRunCreate,
     PayRunStatusUpdate,
     RosterCreate,
@@ -157,20 +158,76 @@ class HrmsOpsService:
     async def create_leave_request(
         self, organization_id: uuid.UUID, data: LeaveRequestCreate
     ) -> HrmsLeaveRequest:
-        policy = await self.repo.get_leave_policy(organization_id, data.policy_id)
+        return await self._save_leave_request(
+            organization_id,
+            policy_id=data.policy_id,
+            employee_code=data.employee_code,
+            employee_name=data.employee_name,
+            employee_id=data.employee_id,
+            user_id=data.user_id,
+            start_date=data.start_date,
+            end_date=data.end_date,
+            days_count=data.days_count,
+            reason=data.reason,
+        )
+
+    async def create_my_leave_request(
+        self, organization_id: uuid.UUID, user_id: uuid.UUID, data: MyLeaveRequestCreate
+    ) -> HrmsLeaveRequest:
+        employee = await self.repo.employee_for_user(organization_id, user_id)
+        if employee is None or employee.status == "exited":
+            raise UnprocessableError(
+                "Your account is not linked to an active employee record. Ask HR to link it."
+            )
+        return await self._save_leave_request(
+            organization_id,
+            policy_id=data.policy_id,
+            employee_code=employee.employee_code,
+            employee_name=employee.full_name,
+            employee_id=employee.id,
+            user_id=user_id,
+            start_date=data.start_date,
+            end_date=data.end_date,
+            days_count=data.days_count,
+            reason=data.reason,
+        )
+
+    async def _save_leave_request(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        policy_id: uuid.UUID,
+        employee_code: str,
+        employee_name: str,
+        employee_id: uuid.UUID | None,
+        user_id: uuid.UUID | None,
+        start_date: date,
+        end_date: date,
+        days_count: Decimal | None,
+        reason: str | None,
+    ) -> HrmsLeaveRequest:
+        policy = await self.repo.get_leave_policy(organization_id, policy_id)
         if policy is None:
             raise NotFoundError("Leave policy not found.")
         if policy.status != "active":
             raise UnprocessableError("Leave policy is inactive.")
         if await self.repo.has_overlapping_leave(
-            organization_id, data.employee_code, data.start_date, data.end_date
+            organization_id, employee_code, start_date, end_date
         ):
             raise ConflictError("Employee already has a pending or approved leave on these dates.")
-        days = (data.days_count or Decimal((data.end_date - data.start_date).days + 1)).quantize(
-            Decimal("0.1")
+        days = (days_count or Decimal((end_date - start_date).days + 1)).quantize(Decimal("0.1"))
+        row = HrmsLeaveRequest(
+            organization_id=organization_id,
+            policy_id=policy_id,
+            employee_code=employee_code,
+            employee_name=employee_name,
+            employee_id=employee_id,
+            user_id=user_id,
+            start_date=start_date,
+            end_date=end_date,
+            days_count=days,
+            reason=reason,
         )
-        payload = data.model_dump(exclude={"days_count"})
-        row = HrmsLeaveRequest(organization_id=organization_id, days_count=days, **payload)
         await self.repo.add(row)
         await self.session.commit()
         return row
@@ -180,6 +237,27 @@ class HrmsOpsService:
     ) -> tuple[Sequence[HrmsLeaveRequest], int]:
         return await self.repo.list_leave_requests(
             organization_id, status=status, limit=limit, offset=offset
+        )
+
+    async def list_my_leave_requests(
+        self,
+        organization_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        status: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[HrmsLeaveRequest], int]:
+        employee = await self.repo.employee_for_user(organization_id, user_id)
+        if employee is None:
+            return [], 0
+        return await self.repo.list_employee_leave_requests(
+            organization_id,
+            employee.id,
+            employee.employee_code,
+            status=status,
+            limit=limit,
+            offset=offset,
         )
 
     async def review_leave_request(

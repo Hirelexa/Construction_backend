@@ -4,6 +4,7 @@ Each test runs as the superuser and as a plain role, where row level security re
 """
 
 import uuid
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
@@ -87,12 +88,33 @@ async def member_id(api: AsyncClient, email: str, who: str = "admin@acme.test") 
     return str(next(m["id"] for m in items if m["email"] == email))
 
 
+async def create_project(api: AsyncClient, who: str = "admin@acme.test") -> dict[str, object]:
+    api.cookies.clear()
+    token = await token_for(api, who)
+    response = await api.post(
+        "/api/v1/projects",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"name": "Scoped access project"},
+    )
+    assert response.status_code == 201, response.text
+    return cast(dict[str, object], response.json())
+
+
 # --- who may call ----------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("GET", "/users"), ("GET", "/roles"), ("GET", "/audit-log"), ("GET", "/audit-log/export")],
+    [
+        ("GET", "/users"),
+        ("GET", "/roles"),
+        ("GET", "/module-roles?module_id=crm"),
+        ("GET", "/modules/crm/members?limit=100"),
+        ("GET", f"/projects/{uuid.UUID(int=1)}/roles"),
+        ("GET", f"/projects/{uuid.UUID(int=1)}/members"),
+        ("GET", "/audit-log"),
+        ("GET", "/audit-log/export"),
+    ],
 )
 async def test_the_admin_api_is_closed_to_the_signed_out_and_to_people_without_permission(
     api: AsyncClient, method: str, path: str
@@ -175,6 +197,167 @@ async def test_another_organizations_user_is_not_found(api: AsyncClient) -> None
         assert (
             await call(api, method, f"/users/{beta_admin}", "admin@acme.test", **kw)
         ).status_code == 404
+
+
+async def test_module_and_project_access_roles_and_members_are_listed(api: AsyncClient) -> None:
+    crm_roles = (await call(api, "GET", "/module-roles?module_id=crm", "admin@acme.test")).json()
+    assert {role["name"] for role in crm_roles} >= {"Administrator", "Viewer"}
+    viewer_role = next(role for role in crm_roles if role["name"] == "Viewer")
+    assert "sales:view" in viewer_role["permissions"]
+
+    module_members = (
+        await call(api, "GET", "/modules/crm/members?limit=100", "admin@acme.test")
+    ).json()
+    viewer = next(row for row in module_members["items"] if row["email"] == "viewer@acme.test")
+    assert (viewer["role_name"], viewer["status"]) == ("Viewer", "active")
+
+    project = await create_project(api)
+    project_id = project["id"]
+    project_roles = (
+        await call(api, "GET", f"/projects/{project_id}/roles", "admin@acme.test")
+    ).json()
+    assert {role["name"] for role in project_roles} >= {"Administrator", "Viewer"}
+    project_members = (
+        await call(api, "GET", f"/projects/{project_id}/members?limit=100", "admin@acme.test")
+    ).json()
+    viewer = next(row for row in project_members["items"] if row["email"] == "viewer@acme.test")
+    assert (viewer["role_name"], viewer["status"]) == ("Viewer", "active")
+
+
+async def test_scoped_roles_can_be_assigned_suspended_and_removed(api: AsyncClient) -> None:
+    viewer_id = await member_id(api, "viewer@acme.test")
+    crm_roles = (await call(api, "GET", "/module-roles?module_id=crm", "admin@acme.test")).json()
+    crm_admin = next(role for role in crm_roles if role["name"] == "Administrator")
+    module_path = f"/modules/crm/members/{viewer_id}"
+
+    assigned = await call(
+        api, "PUT", module_path, "admin@acme.test", json={"role_id": crm_admin["id"]}
+    )
+    assert assigned.status_code == 204
+    members = (await call(api, "GET", "/modules/crm/members?limit=100", "admin@acme.test")).json()[
+        "items"
+    ]
+    viewer = next(row for row in members if row["user_id"] == viewer_id)
+    assert viewer["role_name"] == "Administrator"
+
+    paused = await call(api, "PATCH", module_path, "admin@acme.test", json={"status": "suspended"})
+    assert paused.status_code == 204
+    members = (await call(api, "GET", "/modules/crm/members?limit=100", "admin@acme.test")).json()[
+        "items"
+    ]
+    assert next(row for row in members if row["user_id"] == viewer_id)["status"] == "suspended"
+
+    project = await create_project(api)
+    project_id = project["id"]
+    project_roles = (
+        await call(api, "GET", f"/projects/{project_id}/roles", "admin@acme.test")
+    ).json()
+    project_admin = next(role for role in project_roles if role["name"] == "Administrator")
+    project_path = f"/projects/{project_id}/members/{viewer_id}"
+    assigned = await call(
+        api, "PUT", project_path, "admin@acme.test", json={"role_id": project_admin["id"]}
+    )
+    assert assigned.status_code == 204
+    members = (
+        await call(api, "GET", f"/projects/{project_id}/members?limit=100", "admin@acme.test")
+    ).json()["items"]
+    assert next(row for row in members if row["user_id"] == viewer_id)["role_name"] == (
+        "Administrator"
+    )
+
+    paused = await call(api, "PATCH", project_path, "admin@acme.test", json={"status": "suspended"})
+    assert paused.status_code == 204
+    removed = await call(api, "DELETE", project_path, "admin@acme.test")
+    assert removed.status_code == 204
+    members = (
+        await call(api, "GET", f"/projects/{project_id}/members?limit=100", "admin@acme.test")
+    ).json()["items"]
+    assert all(row["user_id"] != viewer_id for row in members)
+
+    restored = await call(api, "PATCH", module_path, "admin@acme.test", json={"status": "active"})
+    assert restored.status_code == 204
+    removed = await call(api, "DELETE", module_path, "admin@acme.test")
+    assert removed.status_code == 204
+
+
+async def test_scoped_membership_patch_requires_exactly_one_change(api: AsyncClient) -> None:
+    viewer_id = await member_id(api, "viewer@acme.test")
+    crm_roles = (await call(api, "GET", "/module-roles?module_id=crm", "admin@acme.test")).json()
+    viewer_role = next(role for role in crm_roles if role["name"] == "Viewer")
+    path = f"/modules/crm/members/{viewer_id}"
+
+    empty = await call(api, "PATCH", path, "admin@acme.test", json={})
+    both = await call(
+        api,
+        "PATCH",
+        path,
+        "admin@acme.test",
+        json={"role_id": viewer_role["id"], "status": "suspended"},
+    )
+    assert empty.status_code == 422
+    assert both.status_code == 422
+
+
+async def test_scoped_access_routes_do_not_cross_organizations(api: AsyncClient) -> None:
+    beta_user_id = await member_id(api, "admin@beta.test", who="admin@beta.test")
+    crm_roles = (await call(api, "GET", "/module-roles?module_id=crm", "admin@acme.test")).json()
+    crm_admin = next(role for role in crm_roles if role["name"] == "Administrator")
+    cross_user = await call(
+        api,
+        "PUT",
+        f"/modules/crm/members/{beta_user_id}",
+        "admin@acme.test",
+        json={"role_id": crm_admin["id"]},
+    )
+    assert cross_user.status_code == 404
+
+    beta_project = await create_project(api, "admin@beta.test")
+    for path in (
+        f"/projects/{beta_project['id']}/roles",
+        f"/projects/{beta_project['id']}/members?limit=100",
+    ):
+        assert (await call(api, "GET", path, "admin@acme.test")).status_code == 404
+
+
+async def test_scoped_role_assignment_cannot_escalate_permissions(api: AsyncClient) -> None:
+    manager = await call(
+        api,
+        "POST",
+        "/roles",
+        "admin@acme.test",
+        json={"name": "Access manager", "permissions": ["users:manage"]},
+    )
+    pm_id = await member_id(api, "pm@acme.test")
+    assert (
+        await call(
+            api,
+            "PATCH",
+            f"/users/{pm_id}",
+            "admin@acme.test",
+            json={"role_id": manager.json()["id"]},
+        )
+    ).status_code == 200
+    assert (
+        await call(
+            api,
+            "PATCH",
+            f"/modules/crm/members/{pm_id}",
+            "admin@acme.test",
+            json={"status": "suspended"},
+        )
+    ).status_code == 204
+
+    viewer_id = await member_id(api, "viewer@acme.test")
+    crm_roles = (await call(api, "GET", "/module-roles?module_id=crm", "admin@acme.test")).json()
+    crm_admin = next(role for role in crm_roles if role["name"] == "Administrator")
+    attempt = await call(
+        api,
+        "PUT",
+        f"/modules/crm/members/{viewer_id}",
+        "pm@acme.test",
+        json={"role_id": crm_admin["id"]},
+    )
+    assert attempt.status_code == 403
 
 
 async def test_deleting_a_user_works_and_is_audited(api: AsyncClient) -> None:

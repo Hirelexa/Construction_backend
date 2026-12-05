@@ -60,6 +60,8 @@ class UserOut(BaseModel):
     role: RoleOut
     organization: OrganizationOut
     permissions: list[str]
+    modules: list[Literal["crm", "hrms"]]
+    module_permissions: dict[Literal["crm", "hrms"], list[str]]
     last_login_at: datetime | None
 
 

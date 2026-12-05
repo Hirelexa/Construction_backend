@@ -67,13 +67,14 @@ async def accept_invite(
     data: AcceptInvite,
     response: Response,
     service: InvitationsDep,
+    auth: AuthServiceDep,
     client: ClientDep,
     settings: SettingsDep,
 ) -> SessionOut:
     """Create the account, set the password and sign in, in one step."""
     issued = await service.accept(data.token, data.name, data.password, client)
     _set_refresh_cookie(response, settings, issued)
-    return session_out(issued)
+    return await session_out(issued, auth)
 
 
 # --- password reset (anonymous) -----------------------------------------------------------------

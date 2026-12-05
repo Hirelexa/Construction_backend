@@ -7,13 +7,14 @@ from fastapi import APIRouter, Cookie, Request, Response, status
 from app.core.config import Settings
 from app.core.errors import AppError, ErrorResponse, UnauthorizedError
 from app.db.tenancy import bind_account, bind_tenant
-from app.modules.auth.auth_service import AuthContext, IssuedSession
+from app.modules.auth.auth_service import AuthContext, AuthService, IssuedSession
 from app.modules.auth.dependencies import (
     AuthServiceDep,
     ClientDep,
     CurrentAuth,
     SettingsDep,
 )
+from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas import (
     LoginRequest,
     OrganizationOut,
@@ -82,10 +83,16 @@ def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
     )
 
 
-def user_out(context: AuthContext) -> UserOut:
+async def user_out(context: AuthContext, repository: AuthRepository) -> UserOut:
     user, organization = context.user, context.organization
     if user.role is None:
         raise UnauthorizedError
+    scoped_permissions = (
+        await repository.module_permissions_by_module(context.account.id, organization.id)
+        if context.account is not None
+        else {}
+    )
+    module_ids = ("crm", "hrms")
     return UserOut(
         id=user.id,
         name=user.name,
@@ -99,15 +106,19 @@ def user_out(context: AuthContext) -> UserOut:
             logo_version=organization.logo_version if organization.logo_key else None,
         ),
         permissions=sorted(context.permissions),
+        modules=[module_id for module_id in module_ids if scoped_permissions.get(module_id)],
+        module_permissions={
+            module_id: sorted(scoped_permissions.get(module_id, ())) for module_id in module_ids
+        },
         last_login_at=user.last_login_at,
     )
 
 
-def session_out(issued: IssuedSession) -> SessionOut:
+async def session_out(issued: IssuedSession, service: AuthService) -> SessionOut:
     return SessionOut(
         access_token=issued.access_token,
         expires_in=issued.expires_in,
-        user=user_out(issued.context),
+        user=await user_out(issued.context, service.repo),
     )
 
 
@@ -128,7 +139,7 @@ async def login(
         organization_id=data.organization_id,
     )
     _set_refresh_cookie(response, settings, issued)
-    return session_out(issued)
+    return await session_out(issued, service)
 
 
 @router.post(
@@ -146,7 +157,7 @@ async def refresh(
     enforce_csrf(request, settings)
     issued = await service.refresh(refresh_token, client)
     _set_refresh_cookie(response, settings, issued)  # persistence is carried on the session
-    return session_out(issued)
+    return await session_out(issued, service)
 
 
 @router.post(
@@ -169,9 +180,9 @@ async def logout(
 
 
 @router.get("/me", response_model=UserOut, responses=UNAUTHORIZED)
-async def me(context: CurrentAuth) -> UserOut:
+async def me(context: CurrentAuth, service: AuthServiceDep) -> UserOut:
     """The signed-in user, with the permissions their role holds right now."""
-    return user_out(context)
+    return await user_out(context, service.repo)
 
 
 @router.get("/organizations", response_model=list[OrganizationOut], responses=UNAUTHORIZED)
@@ -220,4 +231,4 @@ async def switch_organization(
     issued = await service.issue_session(user, organization, client)
     await service.session.commit()
     _set_refresh_cookie(response, settings, issued)
-    return session_out(issued)
+    return await session_out(issued, service)
