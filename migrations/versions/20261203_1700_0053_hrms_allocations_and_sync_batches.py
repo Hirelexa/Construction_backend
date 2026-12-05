@@ -16,16 +16,21 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.execute("ALTER TABLE hrms_rosters ADD COLUMN role_title varchar(120)")
-    op.execute("ALTER TABLE hrms_rosters ADD COLUMN supervisor_name varchar(120)")
-    op.execute("ALTER TABLE hrms_rosters ADD COLUMN allocation_pct smallint NOT NULL DEFAULT 100")
+    op.execute("ALTER TABLE hrms_rosters ADD COLUMN IF NOT EXISTS role_title varchar(120)")
+    op.execute("ALTER TABLE hrms_rosters ADD COLUMN IF NOT EXISTS supervisor_name varchar(120)")
     op.execute(
+        "ALTER TABLE hrms_rosters ADD COLUMN IF NOT EXISTS allocation_pct "
+        "smallint NOT NULL DEFAULT 100"
+    )
+    op.execute(
+        "DO $$ BEGIN "
         "ALTER TABLE hrms_rosters ADD CONSTRAINT ck_hrms_rosters_allocation_pct "
-        "CHECK (allocation_pct >= 1 AND allocation_pct <= 100)"
+        "CHECK (allocation_pct >= 1 AND allocation_pct <= 100); "
+        "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
     )
 
     op.execute("""
-        CREATE TABLE hrms_biometric_sync_batches (
+        CREATE TABLE IF NOT EXISTS hrms_biometric_sync_batches (
           id uuid NOT NULL DEFAULT gen_random_uuid(),
           organization_id uuid NOT NULL,
           device_id uuid NOT NULL,
@@ -56,18 +61,20 @@ def upgrade() -> None:
             REFERENCES biometric_devices (id, organization_id) ON DELETE CASCADE
         )""")
     op.execute(
-        "CREATE INDEX ix_hrms_biometric_sync_batches_organization_id "
+        "CREATE INDEX IF NOT EXISTS ix_hrms_biometric_sync_batches_organization_id "
         "ON hrms_biometric_sync_batches (organization_id)"
     )
     op.execute(
-        "CREATE INDEX ix_hrms_biometric_sync_batches_device_id "
+        "CREATE INDEX IF NOT EXISTS ix_hrms_biometric_sync_batches_device_id "
         "ON hrms_biometric_sync_batches (device_id, synced_at)"
     )
     op.execute("ALTER TABLE hrms_biometric_sync_batches ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE hrms_biometric_sync_batches FORCE ROW LEVEL SECURITY")
     op.execute(
+        "DO $$ BEGIN "
         "CREATE POLICY hrms_biometric_sync_batches_tenant ON hrms_biometric_sync_batches "
-        "USING (organization_id = app_org_id()) WITH CHECK (organization_id = app_org_id())"
+        "USING (organization_id = app_org_id()) WITH CHECK (organization_id = app_org_id()); "
+        "EXCEPTION WHEN duplicate_object THEN NULL; END $$"
     )
 
 
