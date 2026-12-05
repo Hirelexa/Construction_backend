@@ -15,7 +15,12 @@ from fastapi.responses import JSONResponse
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
 from app.core.pagination import MAX_LIMIT
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    SettingsDep,
+    require_module_permission,
+)
 from app.modules.sales.bookings import BookingService
 from app.modules.sales.drafts import DraftService
 from app.modules.sales.repository import BookingFilters, OpportunityFilters
@@ -63,14 +68,14 @@ router = APIRouter(
     },
 )
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
-Viewer = require_permission("sales:view")
-Editor = require_permission("sales:edit")
-Converter = require_permission("sales:convert")
+Viewer = require_module_permission("crm", "sales:view")
+Editor = require_module_permission("crm", "sales:edit")
+Converter = require_module_permission("crm", "sales:convert")
 # Making a booking needs the sale and the inventory permission.
-Booker = require_permission("inventory:book", "sales:edit")
-Manager = require_permission("sales:manage_bookings")
+Booker = require_module_permission("crm", "inventory:book", "sales:edit")
+Manager = require_module_permission("crm", "sales:manage_bookings")
 # The permission of an opportunity action depends on the action, so the service checks it.
-AnySales = require_permission("sales:view")
+AnySales = require_module_permission("crm", "sales:view")
 
 Limit = Annotated[int, Query(ge=1, le=MAX_LIMIT)]
 Cursor = Annotated[str | None, Query(max_length=200)]

@@ -23,7 +23,7 @@ from app.modules.auth.dependencies import (
     CurrentAuth,
     SettingsDep,
     require_any_permission,
-    require_permission,
+    require_module_permission,
 )
 from app.modules.inventory.generator import StructureGenerator
 from app.modules.inventory.importer import MAX_BYTES
@@ -125,8 +125,8 @@ router = APIRouter(
     },
 )
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
-Reader = require_permission("inventory:view")
-Manager = require_permission("inventory:manage")
+Reader = require_module_permission("crm", "inventory:view")
+Manager = require_module_permission("crm", "inventory:manage")
 Mover = require_any_permission("inventory:open", "inventory:hold", "inventory:manage")
 
 

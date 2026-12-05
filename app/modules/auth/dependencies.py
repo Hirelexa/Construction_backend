@@ -135,6 +135,58 @@ def require_any_permission(*options: str) -> Any:
     return Depends(check)
 
 
+def require_module_permission(module_id: str, *needed: str) -> Any:
+    """Require active module membership and every listed module permission."""
+    if not needed:
+        raise ValueError("require_module_permission needs at least one permission")
+
+    async def check(context: CurrentAuth, session: SessionDep) -> AuthContext:
+        if context.account is None:
+            raise ForbiddenError
+        membership = await AuthRepository(session).get_module_membership(
+            context.account.id, context.organization.id, module_id
+        )
+        if membership is None or membership.status != "active":
+            raise ForbiddenError
+        held = await AuthRepository(session).module_permissions(
+            context.account.id, context.organization.id, module_id
+        )
+        if not set(needed) <= held:
+            raise ForbiddenError
+        return context
+
+    return Depends(check)
+
+
+def require_project_permission(project_id_param: str, *needed: str) -> Any:
+    """Require active project membership and project role permissions."""
+    if not needed:
+        raise ValueError("require_project_permission needs at least one permission")
+
+    async def check(
+        context: CurrentAuth,
+        session: SessionDep,
+        request: Request,
+    ) -> AuthContext:
+        if context.account is None:
+            raise ForbiddenError
+        project_id = request.path_params.get(project_id_param)
+        if project_id is None:
+            raise ForbiddenError
+        try:
+            parsed = uuid.UUID(str(project_id))
+        except (TypeError, ValueError) as exc:
+            raise ForbiddenError from exc
+        held = await AuthRepository(session).project_permissions(
+            context.account.id, context.organization.id, parsed
+        )
+        if not set(needed) <= held:
+            raise ForbiddenError
+        return context
+
+    return Depends(check)
+
+
 __all__ = [
     "AuthContext",
     "AuthServiceDep",
@@ -145,7 +197,9 @@ __all__ = [
     "record_audit",
     "record_system_audit",
     "require_any_permission",
+    "require_module_permission",
     "require_permission",
+    "require_project_permission",
 ]
 
 

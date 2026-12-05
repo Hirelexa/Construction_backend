@@ -20,7 +20,7 @@ from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
     SettingsDep,
-    require_permission,
+    require_module_permission,
 )
 from app.modules.finance.billing import BillingService
 from app.modules.finance.ledger import LedgerService
@@ -86,13 +86,13 @@ router = APIRouter(
     },
 )
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
-Viewer = require_permission("finance:view")
-Invoicer = require_permission("finance:invoice")
-Payer = require_permission("finance:payments")
-Spender = require_permission("finance:expenses")
-Manager = require_permission("finance:manage")
-Reconciler = require_permission("finance:reconcile")
-Closer = require_permission("finance:close_period")
+Viewer = require_module_permission("crm", "finance:view")
+Invoicer = require_module_permission("crm", "finance:invoice")
+Payer = require_module_permission("crm", "finance:payments")
+Spender = require_module_permission("crm", "finance:expenses")
+Manager = require_module_permission("crm", "finance:manage")
+Reconciler = require_module_permission("crm", "finance:reconcile")
+Closer = require_module_permission("crm", "finance:close_period")
 
 
 def get_billing(session: SessionDep, settings: SettingsDep) -> BillingService:

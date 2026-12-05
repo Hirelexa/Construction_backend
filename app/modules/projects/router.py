@@ -41,14 +41,26 @@ ServiceDep = Annotated[ProjectService, Depends(get_service)]
 async def create_project(
     data: ProjectCreate, service: ServiceDep, auth: CurrentAuth
 ) -> ProjectRead:
-    return ProjectRead.model_validate(await service.create(data, auth.organization.id))
+    return ProjectRead.model_validate(
+        await service.create(
+            data,
+            auth.organization.id,
+            account_id=auth.account.id if auth.account is not None else None,
+            permissions=auth.permissions,
+        )
+    )
 
 
 @router.get("", response_model=Page[ProjectRead])
 async def list_projects(
     page: PageQuery, service: ServiceDep, auth: CurrentAuth
 ) -> Page[ProjectRead]:
-    projects, total = await service.list(auth.organization.id, limit=page.limit, offset=page.offset)
+    projects, total = await service.list(
+        auth.organization.id,
+        limit=page.limit,
+        offset=page.offset,
+        account_id=auth.account.id if auth.account is not None else None,
+    )
     return Page[ProjectRead](
         items=[ProjectRead.model_validate(p) for p in projects],
         total=total,
@@ -59,14 +71,28 @@ async def list_projects(
 
 @router.get("/{project_id}", response_model=ProjectRead, responses=NOT_FOUND)
 async def get_project(project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth) -> ProjectRead:
-    return ProjectRead.model_validate(await service.get(auth.organization.id, project_id))
+    return ProjectRead.model_validate(
+        await service.get(
+            auth.organization.id,
+            project_id,
+            account_id=auth.account.id if auth.account is not None else None,
+        )
+    )
 
 
 @router.get("/{project_id}/setup", response_model=SetupStatus, responses=NOT_FOUND)
 async def get_setup_status(
-    project_id: uuid.UUID, session: SessionDep, auth: CurrentAuth
+    project_id: uuid.UUID,
+    session: SessionDep,
+    service: ServiceDep,
+    auth: CurrentAuth,
 ) -> SetupStatus:
     """What is already set up (details, towers, flats, parking, bank account, payment plan)."""
+    await service.get(
+        auth.organization.id,
+        project_id,
+        account_id=auth.account.id if auth.account is not None else None,
+    )
     return await ProjectSetupService(session).status(auth.organization.id, project_id)
 
 
@@ -76,6 +102,11 @@ async def get_setup_status(
 async def update_project(
     project_id: uuid.UUID, data: ProjectUpdate, service: ServiceDep, auth: CurrentAuth
 ) -> ProjectRead:
+    await service.get(
+        auth.organization.id,
+        project_id,
+        account_id=auth.account.id if auth.account is not None else None,
+    )
     return ProjectRead.model_validate(await service.update(auth.organization.id, project_id, data))
 
 
@@ -86,5 +117,10 @@ async def update_project(
     responses={**NOT_FOUND, 409: {"model": ErrorResponse}},
 )
 async def delete_project(project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth) -> Response:
+    await service.get(
+        auth.organization.id,
+        project_id,
+        account_id=auth.account.id if auth.account is not None else None,
+    )
     await service.delete(auth.organization.id, project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

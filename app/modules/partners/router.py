@@ -20,7 +20,7 @@ from app.modules.auth.dependencies import (
     CurrentAuth,
     SettingsDep,
     require_any_permission,
-    require_permission,
+    require_module_permission,
 )
 from app.modules.partners.repository import PartnerFilters
 from app.modules.partners.schemas import (
@@ -53,8 +53,8 @@ router = APIRouter(
     },
 )
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
-Reader = require_permission("partners:view")
-Manager = require_permission("partners:manage")
+Reader = require_module_permission("crm", "partners:view")
+Manager = require_module_permission("crm", "partners:manage")
 Actor = require_any_permission("partners:approve", "partners:reveal_bank")
 BulkActor = require_any_permission("partners:manage", "partners:approve")
 

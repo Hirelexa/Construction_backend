@@ -59,11 +59,15 @@ class AdminService:
     def _guard_target(actor: AuthContext, target: User) -> None:
         if target.id == actor.user.id:
             raise ForbiddenError("You cannot change your own role or status.")
-        if target.role.is_system and not actor.user.role.is_system:
+        target_role = target.role
+        actor_role = actor.user.role
+        if target_role is None or actor_role is None:
+            raise NotFoundError("Role not found.")
+        if target_role.is_system and not actor_role.is_system:
             raise ForbiddenError("Only an Administrator can change an Administrator.")
 
     async def _ensure_not_last_admin(self, organization_id: uuid.UUID, target: User) -> None:
-        if target.role.is_system and target.status == "active":
+        if target.role is not None and target.role.is_system and target.status == "active":
             active = await self.repo.lock_active_administrators(organization_id)
             if active == [target.id]:
                 raise LastAdministratorError
@@ -86,12 +90,17 @@ class AdminService:
             role = await self.repo.get_role(org, role_id)
             if role is None:
                 raise NotFoundError("Role not found.")
-            if role.is_system and not actor.user.role.is_system:
+            actor_role = actor.user.role
+            if actor_role is None:
+                raise NotFoundError("Role not found.")
+            if role.is_system and not actor_role.is_system:
                 raise ForbiddenError("Only an Administrator can make someone an Administrator.")
             if not resolve_permissions(role) <= actor.permissions:
                 raise ForbiddenError("You cannot assign a role with permissions you do not hold.")
             if not role.is_system:
                 await self._ensure_not_last_admin(org, target)
+            if target.role is None:
+                raise NotFoundError("Role not found.")
             old = target.role.name
             target.role = role
             await self.identity.record_audit(
@@ -108,6 +117,10 @@ class AdminService:
             if status == "suspended":
                 await self._ensure_not_last_admin(org, target)
                 await self.repo.revoke_user_sessions(target.id, _now())  # out at once
+                if target.account_id is not None:
+                    await self.repo.set_all_membership_status(target.account_id, org, "suspended")
+            elif status == "active" and target.account_id is not None:
+                await self.repo.set_organization_membership_status(target.account_id, org, "active")
             target.status = status
             await self.identity.record_audit(
                 context,
@@ -138,6 +151,8 @@ class AdminService:
             target_id=target.id,
             detail=target.email,
         )
+        if target.account_id is not None:
+            await self.repo.set_all_membership_status(target.account_id, org, "suspended")
         await self.session.delete(target)
         await self.session.commit()
 
@@ -152,7 +167,10 @@ class AdminService:
                     for p in sorted(bad)
                 ],
             )
-        if not actor.user.role.is_system and not permissions <= actor.permissions:
+        actor_role = actor.user.role
+        if actor_role is None:
+            raise ForbiddenError
+        if not actor_role.is_system and not permissions <= actor.permissions:
             raise ForbiddenError("You cannot grant permissions you do not hold.")
 
     async def create_role(
@@ -204,7 +222,10 @@ class AdminService:
             raise NotFoundError("Role not found.")
         if role.is_system:
             raise SystemRoleLockedError
-        if role.id == actor.user.role_id and not actor.user.role.is_system:
+        actor_role = actor.user.role
+        if actor_role is None:
+            raise ForbiddenError
+        if role.id == actor.user.role_id and not actor_role.is_system:
             raise ForbiddenError("You cannot change the permissions of your own role.")
         changes: list[str] = []
         if name is not None and name != role.name:

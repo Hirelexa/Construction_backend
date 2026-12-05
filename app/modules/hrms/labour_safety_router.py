@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import CurrentAuth, require_permission
+from app.modules.auth.dependencies import CurrentAuth, require_module_permission
 from app.modules.hrms.labour_safety_schemas import (
     ContractorCreate,
     ContractorRead,
@@ -46,9 +46,9 @@ router = APIRouter(
     },
 )
 
-Viewer = require_permission("hrms:view")
-LabourWriter = require_permission("hrms:labour")
-SafetyWriter = require_permission("hrms:safety")
+Viewer = require_module_permission("hrms", "hrms:view")
+LabourWriter = require_module_permission("hrms", "hrms:labour")
+SafetyWriter = require_module_permission("hrms", "hrms:safety")
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
 
 
