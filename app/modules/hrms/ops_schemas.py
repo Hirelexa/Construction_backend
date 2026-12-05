@@ -159,6 +159,25 @@ class LeaveRequestCreate(BaseModel):
         return self
 
 
+class MyLeaveRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy_id: uuid.UUID
+    start_date: date
+    end_date: date
+    days_count: Decimal | None = Field(default=None, gt=0, le=365, max_digits=5, decimal_places=1)
+    reason: OptNote = None
+
+    @model_validator(mode="after")
+    def _check_dates(self) -> Self:
+        if self.end_date < self.start_date:
+            raise ValueError("end_date must be on or after start_date")
+        span = Decimal((self.end_date - self.start_date).days + 1)
+        if self.days_count is not None and self.days_count > span:
+            raise ValueError("days_count cannot exceed calendar day span")
+        return self
+
+
 class LeaveReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

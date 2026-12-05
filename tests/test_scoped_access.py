@@ -70,6 +70,29 @@ async def test_module_revocation_removes_module_access(
     assert await repo.module_permissions(user.account_id, organization.id, "hrms")
 
 
+async def test_available_modules_follow_active_module_roles(identity: IdentityService) -> None:
+    organization = await identity.create_organization("Module Landing", SYSTEM)
+    user = await identity.create_user(
+        organization.id,
+        role_name="Viewer",
+        email="module-landing@scoped.test",
+        name="Module Landing User",
+        password=GOOD_PASSWORD,
+        context=SYSTEM,
+    )
+    await bind_account(identity.session, user.account_id)
+    await bind_tenant(identity.session, organization.id)
+
+    repo = AuthRepository(identity.session)
+    access = await repo.module_permissions_by_module(user.account_id, organization.id)
+    assert set(access) == {"crm", "hrms"}
+    assert "hrms:view" in access["hrms"]
+
+    await repo.set_module_membership_status(user.account_id, organization.id, "hrms", "suspended")
+    access = await repo.module_permissions_by_module(user.account_id, organization.id)
+    assert set(access) == {"crm"}
+
+
 async def test_project_revocation_removes_project_access(
     identity: IdentityService,
 ) -> None:
