@@ -32,6 +32,7 @@ from app.modules.auth.mail import invitation_email
 from app.modules.auth.models import Invitation, Role
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext
+from app.modules.hrms.interface import link_invited_user
 from app.modules.notifications.interface import notify
 
 INVITE_LIFETIME = timedelta(days=7)
@@ -243,6 +244,7 @@ class InvitationService:
         except ConflictError as exc:  # the email became a user another way; nothing was used up
             raise InvalidInvitationError from exc
         user.last_login_at = now
+        await link_invited_user(self.session, organization_id, email, user.id)
         await self.identity.record_audit(
             AuditContext(
                 actor_label=user.name, actor_id=user.id, ip=client.ip, request_id=client.request_id

@@ -85,6 +85,14 @@ class ProjectCreate(BaseModel):
     launch_date: date | None = None
     possession_date: date | None = None
     status: ProjectStatus = ProjectStatus.PLANNING
+    # Left out, the booking form uses the default terms and the default AOS cancellation charge.
+    booking_terms: BookingTerms | None = None
+    aos_cancellation_charge: Charge | None = None
+    collection_account_name: AccountName = None
+    collection_account_no: AccountNo = None
+    collection_ifsc: Ifsc = None
+    collection_bank: BankText = None
+    collection_branch: BankText = None
 
 
 class ProjectUpdate(BaseModel):

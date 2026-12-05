@@ -21,6 +21,7 @@ _LOGIN_EMAIL = "app.login_email"
 _INVITE_HASH = "app.invite_hash"
 _INTAKE_HASH = "app.intake_hash"
 _FORM_TOKEN = "app.form_token"  # noqa: S105
+_DEVICE_HASH = "app.device_hash"
 _SET = text("SELECT set_config(:name, :value, true)")  # true: local to the transaction
 
 
@@ -32,6 +33,7 @@ def _reapply(session: Session, _transaction: SessionTransaction, connection: Con
         (_INVITE_HASH, "invite_hash"),
         (_INTAKE_HASH, "intake_hash"),
         (_FORM_TOKEN, "form_token"),
+        (_DEVICE_HASH, "device_hash"),
     ):
         value = session.info.get(key)
         if value:
@@ -65,8 +67,21 @@ async def bind_form_token(session: AsyncSession, token: str) -> None:
     await session.execute(_SET, {"name": _FORM_TOKEN, "value": token})
 
 
+async def bind_device_hash(session: AsyncSession, key_hash: str) -> None:
+    """Lets a biometric device read exactly the one device row whose key hash it sent."""
+    session.sync_session.info["device_hash"] = key_hash
+    await session.execute(_SET, {"name": _DEVICE_HASH, "value": key_hash})
+
+
 async def clear_bindings(session: AsyncSession) -> None:
-    for key in ("tenant_org", "login_email", "invite_hash", "intake_hash", "form_token"):
+    for key in (
+        "tenant_org",
+        "login_email",
+        "invite_hash",
+        "intake_hash",
+        "form_token",
+        "device_hash",
+    ):
         session.sync_session.info.pop(key, None)
-    for name in (_ORG, _LOGIN_EMAIL, _INVITE_HASH, _INTAKE_HASH, _FORM_TOKEN):
+    for name in (_ORG, _LOGIN_EMAIL, _INVITE_HASH, _INTAKE_HASH, _FORM_TOKEN, _DEVICE_HASH):
         await session.execute(_SET, {"name": name, "value": ""})

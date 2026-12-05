@@ -229,6 +229,8 @@ async def test_a_plan_is_a_share_of_the_price_before_gst_and_each_demand_adds_th
     )
     b = await gst_booking(session, app_role, fin)
     booked, flooring = await apply_plan(api, fin, b)
+    # The schedule's total is checked at commit (a deferred trigger); run that check now.
+    await fx.sql(session, app_role, "SET CONSTRAINTS ALL IMMEDIATE")
     assert Decimal(booked["amount"]) == Decimal("100000.00")  # 10% of 10,00,000, not of 10,50,000
     assert Decimal(flooring["amount"]) == Decimal("900000.00")
     invoice = await get(api, fin, f"/invoices/{booked['invoice_id']}")
