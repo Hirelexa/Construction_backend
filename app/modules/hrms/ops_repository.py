@@ -6,10 +6,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, select, text
+from sqlalchemy import ColumnElement, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hrms.models import BiometricDevice
+from app.modules.hrms.models import BiometricDevice, Employee
 from app.modules.hrms.ops_models import (
     BiometricSyncBatch,
     HrmsAppraisal,
@@ -48,6 +48,16 @@ class HrmsOpsRepository:
         self.session.add(row)
         await self.session.flush()
         return row
+
+    async def employee_for_user(
+        self, organization_id: uuid.UUID, user_id: uuid.UUID
+    ) -> Employee | None:
+        return await self.session.scalar(
+            select(Employee).where(
+                Employee.organization_id == organization_id,
+                Employee.user_id == user_id,
+            )
+        )
 
     async def get_shift(self, organization_id: uuid.UUID, shift_id: uuid.UUID) -> HrmsShift | None:
         return await self.session.scalar(
@@ -207,6 +217,36 @@ class HrmsOpsRepository:
         self, organization_id: uuid.UUID, *, status: str | None, limit: int, offset: int
     ) -> tuple[Sequence[HrmsLeaveRequest], int]:
         filters: list[ColumnElement[bool]] = [HrmsLeaveRequest.organization_id == organization_id]
+        if status is not None:
+            filters.append(HrmsLeaveRequest.status == status)
+        return await self._list_page(
+            HrmsLeaveRequest,
+            *filters,
+            order_by=(HrmsLeaveRequest.start_date.desc(), HrmsLeaveRequest.id),
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_employee_leave_requests(
+        self,
+        organization_id: uuid.UUID,
+        employee_id: uuid.UUID,
+        employee_code: str,
+        *,
+        status: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[HrmsLeaveRequest], int]:
+        filters: list[ColumnElement[bool]] = [
+            HrmsLeaveRequest.organization_id == organization_id,
+            or_(
+                HrmsLeaveRequest.employee_id == employee_id,
+                (
+                    HrmsLeaveRequest.employee_id.is_(None)
+                    & (HrmsLeaveRequest.employee_code == employee_code)
+                ),
+            ),
+        ]
         if status is not None:
             filters.append(HrmsLeaveRequest.status == status)
         return await self._list_page(

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from sqlalchemy import Uuid, column, func, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.projects.models import Project
+from app.modules.projects.models import Project, ProjectMembership
 
 # The tables whose rows mean "this project holds data". They belong to other modules, so they are
 # read through thin constructs, never through those modules' models or repositories. Parking bays
@@ -88,6 +88,43 @@ class ProjectRepository:
         result = await self.session.scalars(
             select(Project)
             .where(mine)
+            .order_by(Project.created_at, Project.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return result.all(), total
+
+    async def list_for_account(
+        self,
+        organization_id: uuid.UUID,
+        account_id: uuid.UUID,
+        *,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[Project], int]:
+        mine = (
+            Project.organization_id == organization_id,
+            ProjectMembership.account_id == account_id,
+            ProjectMembership.organization_id == organization_id,
+            ProjectMembership.status == "active",
+            ProjectMembership.project_id == Project.id,
+        )
+        total = (
+            await self.session.scalar(
+                select(func.count())
+                .select_from(Project)
+                .join(
+                    ProjectMembership,
+                    ProjectMembership.project_id == Project.id,
+                )
+                .where(*mine)
+            )
+            or 0
+        )
+        result = await self.session.scalars(
+            select(Project)
+            .join(ProjectMembership, ProjectMembership.project_id == Project.id)
+            .where(*mine)
             .order_by(Project.created_at, Project.id)
             .limit(limit)
             .offset(offset)

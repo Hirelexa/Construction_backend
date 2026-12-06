@@ -12,16 +12,18 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
+
 from app.core.errors import NotFoundError
 from app.core.mailer import Email
 from app.core.rate_limit import Rule, consume, rate_key
 from app.core.security.passwords import check_password_policy
 from app.core.security.tokens import hash_token, new_opaque_token
-from app.db.tenancy import bind_login_email, bind_tenant
+from app.db.tenancy import bind_account, bind_login_email, bind_tenant
 from app.modules.auth.auth_service import AuthContext, AuthService, ClientInfo
 from app.modules.auth.errors import InvalidResetTokenError, WrongPasswordError
 from app.modules.auth.mail import password_reset_email
-from app.modules.auth.models import PasswordResetToken
+from app.modules.auth.models import PasswordResetToken, User
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext
 
@@ -55,6 +57,24 @@ class AccountService:
         self.passwords = auth.passwords
         self.base_url = app_base_url.rstrip("/")
 
+    async def _set_password_for_account(self, user: User, new_password: str, now: datetime) -> None:
+        await bind_account(self.session, user.account_id)
+        account = await self.repo.get_account(user.account_id)
+        if account is None:
+            raise NotFoundError("Account not found.")
+        password_hash = await self.passwords.hash_async(new_password)
+        account.password_hash = password_hash
+        account.password_changed_at = now
+
+        user.password_hash = password_hash
+        user.password_changed_at = now
+
+        rows = await self.session.scalars(select(User).where(User.account_id == user.account_id))
+        for other in rows.all():
+            if other.id != user.id:
+                other.password_hash = password_hash
+                other.password_changed_at = now
+
     # --- forgot / reset ------------------------------------------------------------------------
 
     async def forgot_password(self, email: str, client: ClientInfo) -> Email | None:
@@ -69,6 +89,7 @@ class AccountService:
         if user is None:
             return None
         await bind_tenant(self.session, user.organization_id)
+        await bind_account(self.session, user.account_id)
         organization = await self.repo.get_organization(user.organization_id)
         if user.status != "active" or organization is None or organization.status != "active":
             return None
@@ -80,6 +101,7 @@ class AccountService:
             PasswordResetToken(
                 id=uuid.uuid4(),
                 user_id=user.id,
+                account_id=user.account_id,
                 organization_id=user.organization_id,
                 token_hash=digest,
                 expires_at=now + RESET_LIFETIME,
@@ -117,8 +139,7 @@ class AccountService:
         check_password_policy(new_password, email=user.email, name=user.name)
         if not await self.repo.consume_reset_token(token.id, now):
             raise InvalidResetTokenError  # a second click, or it expired a moment ago
-        user.password_hash = await self.passwords.hash_async(new_password)
-        user.password_changed_at = now
+        await self._set_password_for_account(user, new_password, now)
         await self.repo.revoke_user_sessions(user.id, now)
         await self.identity.record_audit(
             AuditContext(
@@ -140,14 +161,17 @@ class AccountService:
     ) -> None:
         user = context.user
         await consume(self.session, rate_key("pwchange:user", str(user.id)), CHANGE_RULES)
-        if not await self.passwords.verify_async(current, user.password_hash):
+        await bind_account(self.session, user.account_id)
+        account = await self.repo.get_account(user.account_id)
+        if account is None:
+            raise WrongPasswordError
+        if not await self.passwords.verify_async(current, account.password_hash):
             raise WrongPasswordError
         check_password_policy(new, email=user.email, name=user.name)
         if new == current:
             raise WrongPasswordError("Choose a password different from the current one.")
         now = _now()
-        user.password_hash = await self.passwords.hash_async(new)
-        user.password_changed_at = now
+        await self._set_password_for_account(user, new, now)
         await self.repo.revoke_user_sessions(user.id, now, except_family=context.session_id)
         await self.identity.record_audit(
             context.audit(ip=client.ip, request_id=client.request_id),

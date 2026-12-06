@@ -16,7 +16,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request,
 from app.api.deps import EmailSenderDep, SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    require_module_permission,
+)
 from app.modules.auth.flows_router import InvitationsDep
 from app.modules.auth.mail import send_quietly
 from app.modules.hrms.attendance import AttendanceService, today
@@ -87,11 +91,11 @@ device_router = APIRouter(
     responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
 )
 
-Viewer = require_permission("hrms:view")
-Manager = require_permission("hrms:manage")
-Recruiter = require_permission("hrms:recruit")
-Attendant = require_permission("hrms:attendance")
-Biometric = require_permission("hrms:biometrics")
+Viewer = require_module_permission("hrms", "hrms:view")
+Manager = require_module_permission("hrms", "hrms:manage")
+Recruiter = require_module_permission("hrms", "hrms:recruit")
+Attendant = require_module_permission("hrms", "hrms:attendance")
+Biometric = require_module_permission("hrms", "hrms:biometrics")
 
 
 def get_service(session: SessionDep) -> HrmsService:

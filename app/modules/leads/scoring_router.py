@@ -11,7 +11,11 @@ from fastapi import APIRouter, Depends
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    require_module_permission,
+)
 from app.modules.leads.schemas import ScoreDistribution, ScoringModelIn, ScoringOut, ScoringPut
 from app.modules.leads.scoring import ScoringService
 
@@ -23,8 +27,8 @@ ERRORS: dict[int | str, dict[str, Any]] = {
 }
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 
-Viewer = require_permission("marketing:view")
-Manager = require_permission("marketing:campaign")
+Viewer = require_module_permission("crm", "marketing:view")
+Manager = require_module_permission("crm", "marketing:campaign")
 
 
 def get_service(session: SessionDep) -> ScoringService:

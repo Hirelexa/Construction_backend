@@ -293,6 +293,8 @@ async def test_the_invited_person_sees_who_invited_them_then_joins(
     assert data["user"]["name"] == "Olivia Owner"  # prefilled by support
     assert data["user"]["role"]["name"] == "Administrator"
     assert len(data["user"]["permissions"]) > 24
+    assert data["user"]["modules"] == ["crm", "hrms"]
+    assert "hrms:view" in data["user"]["module_permissions"]["hrms"]
     assert "HttpOnly" in next(
         v for v in joined.headers.get_list("set-cookie") if "refresh_token" in v
     )

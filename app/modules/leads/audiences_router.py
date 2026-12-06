@@ -13,7 +13,11 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageParams
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    require_module_permission,
+)
 from app.modules.leads.audiences import AudienceService
 from app.modules.leads.schemas import (
     LeadAudiences,
@@ -39,8 +43,8 @@ ERRORS: dict[int | str, dict[str, Any]] = {
 }
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 
-Viewer = require_permission("marketing:view")
-Manager = require_permission("marketing:campaign")
+Viewer = require_module_permission("crm", "marketing:view")
+Manager = require_module_permission("crm", "marketing:campaign")
 
 
 def get_service(session: SessionDep) -> AudienceService:
@@ -188,7 +192,7 @@ async def segment_options(
 @router.get(
     "/leads/{lead_id}/audiences",
     response_model=LeadAudiences,
-    dependencies=[require_permission("sales:view")],
+    dependencies=[require_module_permission("crm", "sales:view")],
 )
 async def lead_audiences(
     project_id: uuid.UUID, lead_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth

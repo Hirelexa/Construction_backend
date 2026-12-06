@@ -164,7 +164,18 @@ async def test_login_returns_a_session_the_user_and_their_permissions(api: Async
     }
     assert body["user"]["organization"]["name"] == "Acme Builders"
     assert body["user"]["permissions"] == sorted(ALL_PERMISSIONS)
+    assert body["user"]["modules"] == ["crm", "hrms"]
+    assert "dashboard:view" in body["user"]["module_permissions"]["crm"]
+    assert "hrms:view" in body["user"]["module_permissions"]["hrms"]
     assert "password" not in response.text.lower()
+
+
+async def test_login_reports_the_modules_granted_to_a_viewer(api: AsyncClient) -> None:
+    response = await login(api, email="viewer@acme.test")
+    assert response.status_code == 200
+    user = response.json()["user"]
+    assert user["modules"] == ["crm", "hrms"]
+    assert user["module_permissions"]["hrms"] == ["hrms:view"]
 
 
 async def test_the_refresh_token_only_travels_in_an_httponly_cookie(api: AsyncClient) -> None:

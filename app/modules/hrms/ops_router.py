@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import CurrentAuth, require_permission
+from app.modules.auth.dependencies import CurrentAuth, require_module_permission
 from app.modules.hrms.ops_schemas import (
     AppraisalCreate,
     AppraisalRead,
@@ -23,6 +23,7 @@ from app.modules.hrms.ops_schemas import (
     LeaveRequestRead,
     LeaveReview,
     LeaveStatus,
+    MyLeaveRequestCreate,
     PayRunCreate,
     PayRunRead,
     PayRunStatusUpdate,
@@ -52,11 +53,11 @@ ops_router = APIRouter(
     }
 )
 
-Viewer = require_permission("hrms:view")
-ShiftsWriter = require_permission("hrms:shifts")
-LeaveWriter = require_permission("hrms:leave")
-PayrollWriter = require_permission("hrms:payroll")
-BiometricWriter = require_permission("hrms:biometrics")
+Viewer = require_module_permission("hrms", "hrms:view")
+ShiftsWriter = require_module_permission("hrms", "hrms:shifts")
+LeaveWriter = require_module_permission("hrms", "hrms:leave")
+PayrollWriter = require_module_permission("hrms", "hrms:payroll")
+BiometricWriter = require_module_permission("hrms", "hrms:biometrics")
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
 
 
@@ -166,6 +167,21 @@ async def update_roster(
 
 
 @ops_router.post(
+    "/leave/my-requests",
+    response_model=LeaveRequestRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Viewer],
+    responses={**NOT_FOUND, 409: {"model": ErrorResponse}},
+)
+async def create_my_leave_request(
+    data: MyLeaveRequestCreate, service: OpsServiceDep, auth: CurrentAuth
+) -> LeaveRequestRead:
+    return LeaveRequestRead.model_validate(
+        await service.create_my_leave_request(auth.organization.id, auth.user.id, data)
+    )
+
+
+@ops_router.post(
     "/leave/policies",
     response_model=LeavePolicyRead,
     status_code=status.HTTP_201_CREATED,
@@ -212,9 +228,18 @@ async def list_leave_requests(
     auth: CurrentAuth,
     leave_status: Annotated[LeaveStatus | None, Query(alias="status")] = None,
 ) -> Page[LeaveRequestRead]:
-    rows, total = await service.list_leave_requests(
-        auth.organization.id, status=leave_status, limit=page.limit, offset=page.offset
-    )
+    if "hrms:leave" in auth.permissions:
+        rows, total = await service.list_leave_requests(
+            auth.organization.id, status=leave_status, limit=page.limit, offset=page.offset
+        )
+    else:
+        rows, total = await service.list_my_leave_requests(
+            auth.organization.id,
+            auth.user.id,
+            status=leave_status,
+            limit=page.limit,
+            offset=page.offset,
+        )
     return _page(rows, total, page.limit, page.offset, LeaveRequestRead)
 
 
