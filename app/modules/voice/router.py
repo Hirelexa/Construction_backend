@@ -11,7 +11,7 @@ from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
     SettingsDep,
-    require_permission,
+    require_module_permission,
 )
 from app.modules.voice.schemas import (
     SarvamWebhook,
@@ -24,8 +24,8 @@ from app.modules.voice.service import VoiceCallService
 
 router = APIRouter(tags=["voice"])
 
-Viewer = require_permission("sales:view")
-Editor = require_permission("sales:edit")
+Viewer = require_module_permission("crm", "sales:view")
+Editor = require_module_permission("crm", "sales:edit")
 ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},
     403: {"model": ErrorResponse},

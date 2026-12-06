@@ -16,7 +16,12 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.execute("ALTER TABLE employees DROP CONSTRAINT ck_employees_worker_kind")
+    op.execute(
+        "DO $$ BEGIN "
+        "ALTER TABLE employees DROP CONSTRAINT ck_employees_worker_kind; "
+        "EXCEPTION WHEN undefined_object THEN NULL; END $$"
+    )
+    op.execute("ALTER TABLE employees DROP CONSTRAINT IF EXISTS ck_employees_worker_kind")
     op.execute(
         "ALTER TABLE employees ADD CONSTRAINT ck_employees_worker_kind "
         "CHECK (worker_kind IN ('office', 'site', 'both'))"

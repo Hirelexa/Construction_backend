@@ -30,23 +30,28 @@ class MemberUpdate(Strict):
 
     @model_validator(mode="after")
     def _something_to_change(self) -> Self:
-        if self.role_id is None and self.status is None:
-            raise ValueError("Give a role_id or a status.")
+        if (self.role_id is None) == (self.status is None):
+            raise ValueError("Give exactly one role_id or status.")
         return self
 
 
 class InvitationCreate(Strict):
     email: EmailAddress
-    role_id: uuid.UUID
+    role_id: uuid.UUID | None = None
     name: PersonName | None = None
+    target_type: Literal["organization", "module", "project"] = "organization"
+    target_module_id: Literal["crm", "hrms"] | None = None
+    target_project_id: uuid.UUID | None = None
+    module_role_id: uuid.UUID | None = None
+    project_role_id: uuid.UUID | None = None
 
 
 class InvitationOut(BaseModel):
     id: uuid.UUID
     email: str
     name: str | None
-    role_id: uuid.UUID
-    role_name: str
+    role_id: uuid.UUID | None
+    role_name: str | None
     expires_at: datetime
 
 
@@ -69,6 +74,37 @@ class RoleUpdate(Strict):
     name: RoleName | None = None
     description: Description | None = None
     permissions: list[str] | None = None
+
+
+class ScopedRoleOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    description: str
+    permissions: list[str]
+
+
+class ScopedMemberOut(BaseModel):
+    user_id: uuid.UUID
+    name: str
+    email: str
+    role_id: uuid.UUID | None
+    role_name: str
+    status: Literal["active", "suspended"]
+
+
+class ScopedRoleAssign(Strict):
+    role_id: uuid.UUID
+
+
+class ScopedMembershipUpdate(Strict):
+    role_id: uuid.UUID | None = None
+    status: Literal["active", "suspended"] | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if (self.role_id is None) == (self.status is None):
+            raise ValueError("Give exactly one role_id or status.")
+        return self
 
 
 class AuditOut(BaseModel):

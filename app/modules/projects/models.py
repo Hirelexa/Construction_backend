@@ -4,7 +4,16 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    Enum,
+    ForeignKey,
+    Numeric,
+    String,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -70,3 +79,58 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=ProjectStatus.PLANNING,
         server_default=ProjectStatus.PLANNING.value,
     )
+
+
+class ProjectRole(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "project_roles"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "project_id", "name", name="uq_project_role_project_name"
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(300), server_default="")
+
+
+class ProjectRolePermission(Base):
+    __tablename__ = "project_role_permissions"
+
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("project_roles.id", ondelete="CASCADE"), primary_key=True
+    )
+    permission: Mapped[str] = mapped_column(String(80), primary_key=True)
+
+
+class ProjectMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "project_memberships"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id",
+            "organization_id",
+            "project_id",
+            name="uq_project_membership_account_org_project",
+        ),
+        UniqueConstraint("id", "organization_id", name="uq_project_memberships_id_org"),
+        CheckConstraint("status in ('active', 'suspended')", name="status"),
+    )
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("accounts.id", ondelete="CASCADE"), index=True
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("project_roles.id", ondelete="RESTRICT"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), server_default="active")

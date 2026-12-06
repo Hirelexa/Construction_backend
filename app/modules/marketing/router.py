@@ -22,7 +22,7 @@ from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
     SettingsDep,
-    require_permission,
+    require_module_permission,
 )
 from app.modules.marketing.errors import PayloadTooLargeError, UnsupportedMediaTypeError
 from app.modules.marketing.models import CONTENT_TYPES, MAX_FILE_BYTES
@@ -54,9 +54,9 @@ router = APIRouter(
     },
 )
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
-Viewer = require_permission("marketing:view")
-Spender = require_permission("marketing:spend")
-AssetManager = require_permission("marketing:campaign")
+Viewer = require_module_permission("crm", "marketing:view")
+Spender = require_module_permission("crm", "marketing:spend")
+AssetManager = require_module_permission("crm", "marketing:campaign")
 SPEND_LIMIT = 100
 CHUNK = 64 * 1024
 

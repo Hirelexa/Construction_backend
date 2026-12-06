@@ -25,7 +25,7 @@ from app.modules.analytics.schemas import (
     TrendOut,
 )
 from app.modules.analytics.service import AnalyticsService
-from app.modules.auth.dependencies import CurrentAuth, require_permission
+from app.modules.auth.dependencies import CurrentAuth, require_module_permission
 
 ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},
@@ -33,7 +33,7 @@ ERRORS: dict[int | str, dict[str, Any]] = {
     404: {"model": ErrorResponse},
     422: {"model": ErrorResponse},
 }
-Viewer = require_permission("marketing:view")
+Viewer = require_module_permission("crm", "marketing:view")
 
 router = APIRouter(
     prefix="/projects/{project_id}/analytics",

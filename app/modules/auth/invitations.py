@@ -13,6 +13,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
+
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.core.mailer import Email
 from app.core.rate_limit import Rule, consume, rate_key
@@ -29,11 +31,12 @@ from app.modules.auth.auth_service import (
 from app.modules.auth.errors import InvalidInvitationError
 from app.modules.auth.interface import is_active_user
 from app.modules.auth.mail import invitation_email
-from app.modules.auth.models import Invitation, Role
+from app.modules.auth.models import Invitation, ModuleMembership, Role
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext
 from app.modules.hrms.interface import link_invited_user
 from app.modules.notifications.interface import notify
+from app.modules.projects.models import ProjectMembership
 
 INVITE_LIFETIME = timedelta(days=7)
 ACCEPT_RULES = [Rule(limit=10, window_seconds=60), Rule(limit=60, window_seconds=3600)]
@@ -67,7 +70,10 @@ class InvitationService:
 
     @staticmethod
     def _check_may_invite(actor: AuthContext, role: Role) -> None:
-        if role.is_system and not actor.user.role.is_system:
+        actor_role = actor.user.role
+        if actor_role is None:
+            raise ForbiddenError
+        if role.is_system and not actor_role.is_system:
             raise ForbiddenError("Only an Administrator can invite an Administrator.")
         if not resolve_permissions(role) <= actor.permissions:
             raise ForbiddenError(
@@ -80,10 +86,15 @@ class InvitationService:
         actor: AuthContext | None,
         organization_id: uuid.UUID,
         email: str,
-        role_id: uuid.UUID,
+        role_id: uuid.UUID | None,
         name: str | None,
         context: AuditContext,
         commit: bool = True,
+        target_type: str = "organization",
+        target_module_id: str | None = None,
+        target_project_id: uuid.UUID | None = None,
+        module_role_id: uuid.UUID | None = None,
+        project_role_id: uuid.UUID | None = None,
     ) -> tuple[Invitation, Email]:
         """Invite ``email`` into a role, revoking an earlier open invitation (this is "resend" too).
 
@@ -94,16 +105,23 @@ class InvitationService:
         if actor is not None:
             await consume(self.session, rate_key("invite:create", str(actor.user.id)), CREATE_RULES)
         await bind_tenant(self.session, organization_id)
-        role = await self.repo.get_role(organization_id, role_id)
+        if target_type not in {"organization", "module", "project"}:
+            raise UnprocessableError("Unknown invitation target type.")
+        if role_id is None:
+            role = await self.repo.get_role_by_name(organization_id, "Viewer")
+        else:
+            role = await self.repo.get_role(organization_id, role_id)
         if role is None:
             raise NotFoundError("Role not found.")
+        if target_type == "organization" and role_id is None:
+            raise UnprocessableError("An organization invitation requires role_id.")
         if actor is not None:
             self._check_may_invite(actor, role)
 
         # An email belongs to one user in one organization. Looking across organizations needs the
         # login-email binding (the database policy lets exactly that one row through).
         await bind_login_email(self.session, email)
-        if await self.repo.find_user_for_login(email) is not None:
+        if target_type == "organization" and await self.repo.find_user_for_login(email) is not None:
             raise ConflictError("A user with this email already exists.")
 
         now = _now()
@@ -119,6 +137,11 @@ class InvitationService:
             invited_by=actor.user.id if actor else None,
             expires_at=now + INVITE_LIFETIME,
             created_at=now,
+            target_type=target_type,
+            target_module_id=target_module_id,
+            target_project_id=target_project_id,
+            module_role_id=module_role_id,
+            project_role_id=project_role_id,
         )
         invitation.role = role
         await self.repo.add_invitation(invitation)
@@ -156,6 +179,11 @@ class InvitationService:
             role_id=existing.role_id,
             name=existing.name,
             context=context,
+            target_type=existing.target_type,
+            target_module_id=existing.target_module_id,
+            target_project_id=existing.target_project_id,
+            module_role_id=existing.module_role_id,
+            project_role_id=existing.project_role_id,
         )
 
     async def revoke(
@@ -188,7 +216,11 @@ class InvitationService:
             raise InvalidInvitationError
         await bind_tenant(self.session, invitation.organization_id)
         organization = await self.repo.get_organization(invitation.organization_id)
-        role = await self.repo.get_role(invitation.organization_id, invitation.role_id)
+        role = (
+            await self.repo.get_role(invitation.organization_id, invitation.role_id)
+            if invitation.role_id is not None
+            else await self.repo.get_role_by_name(invitation.organization_id, "Viewer")
+        )
         if organization is None or role is None or organization.status != "active":
             raise InvalidInvitationError
         return InviteInfo(
@@ -209,11 +241,24 @@ class InvitationService:
         invitation = await self.repo.find_open_invitation_by_hash(digest, now)
         if invitation is None:
             raise InvalidInvitationError
-        organization_id, role_id, email, invited_by = (
+        (
+            organization_id,
+            role_id,
+            email,
+            invited_by,
+            target_module_id,
+            module_role_id,
+            target_project_id,
+            project_role_id,
+        ) = (
             invitation.organization_id,
             invitation.role_id,
             invitation.email,
             invitation.invited_by,
+            invitation.target_module_id,
+            invitation.module_role_id,
+            invitation.target_project_id,
+            invitation.project_role_id,
         )
         await bind_tenant(self.session, organization_id)
         organization = await self.repo.get_organization(organization_id)
@@ -245,6 +290,48 @@ class InvitationService:
             raise InvalidInvitationError from exc
         user.last_login_at = now
         await link_invited_user(self.session, organization_id, email, user.id)
+        if target_module_id is not None and module_role_id is not None:
+            membership = await self.session.scalar(
+                select(ModuleMembership).where(
+                    ModuleMembership.account_id == user.account_id,
+                    ModuleMembership.organization_id == organization_id,
+                    ModuleMembership.module_id == target_module_id,
+                )
+            )
+            if membership is None:
+                self.session.add(
+                    ModuleMembership(
+                        account_id=user.account_id,
+                        organization_id=organization_id,
+                        module_id=target_module_id,
+                        role_id=module_role_id,
+                        status="active",
+                    )
+                )
+            else:
+                membership.role_id = module_role_id
+                membership.status = "active"
+        if target_project_id is not None and project_role_id is not None:
+            membership = await self.session.scalar(
+                select(ProjectMembership).where(
+                    ProjectMembership.account_id == user.account_id,
+                    ProjectMembership.organization_id == organization_id,
+                    ProjectMembership.project_id == target_project_id,
+                )
+            )
+            if membership is None:
+                self.session.add(
+                    ProjectMembership(
+                        account_id=user.account_id,
+                        organization_id=organization_id,
+                        project_id=target_project_id,
+                        role_id=project_role_id,
+                        status="active",
+                    )
+                )
+            else:
+                membership.role_id = project_role_id
+                membership.status = "active"
         await self.identity.record_audit(
             AuditContext(
                 actor_label=user.name, actor_id=user.id, ip=client.ip, request_id=client.request_id
