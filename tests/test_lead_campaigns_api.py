@@ -19,6 +19,7 @@ from tests.test_inventory_api import (  # noqa: F401  (fixtures)
     VIEWER,
     api,
     call,
+    give_crm_role,
     ok,
     world,
 )
@@ -323,9 +324,11 @@ async def test_permissions(api: AsyncClient, site: Setup) -> None:
     assert (await call(api, "POST", path, VIEWER, json=body)).status_code == 403
     c = await campaign(api, site, who=PM, audience={"include_lists": [w["expo"]]})
     assert c["owner_id"] is None
-    # Management (read-only) sees the campaign's size and, holding sales:view_all, its people.
+    # A marketing executive sees the campaign's size, but only the leads they may open.
+    await give_crm_role(api, VIEWER, "marketing_executive")
     assert (await detail(api, site, c))["audience_size"] == 2
-    assert len(await people(api, site, c, VIEWER)) == 2
+    await give_crm_role(api, VIEWER, "presales")  # sales access, but only their own leads
+    assert await people(api, site, c, VIEWER) == []
 
 
 async def test_another_organization_sees_nothing(api: AsyncClient, site: Setup) -> None:

@@ -17,6 +17,7 @@ from tests.test_inventory_api import (  # noqa: F401  (fixtures)
     VIEWER,
     api,
     call,
+    give_crm_role,
     ok,
     world,
 )
@@ -328,9 +329,11 @@ async def test_counts_follow_lead_visibility(api: AsyncClient, site: Setup) -> N
     a, b, _ = await three_leads(api, site)
     expo = await make_list(api, site)
     await add_members(api, site, expo["id"], [a, b])
-    # Management (read-only) may see every lead, so every member counts for them.
-    assert (await get_list(api, site, expo["id"], VIEWER))["member_count"] == 2
-    assert len(await members(api, site, f"list_id={expo['id']}", VIEWER)) == 2
+    # A marketing executive owns none of these leads and may not see all leads.
+    await give_crm_role(api, VIEWER, "marketing_executive")
+    assert (await get_list(api, site, expo["id"], VIEWER))["member_count"] == 0
+    await give_crm_role(api, VIEWER, "presales")  # sales access, but only their own leads
+    assert await members(api, site, f"list_id={expo['id']}", VIEWER) == []
     assert (await get_list(api, site, expo["id"]))["member_count"] == 2
 
 

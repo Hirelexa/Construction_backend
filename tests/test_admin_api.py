@@ -227,7 +227,7 @@ async def test_module_roles_must_exist_and_be_enabled(
         api, "PATCH", path, "admin@acme.test", json={"module_roles": {"hrms": "recruiter"}}
     )
     assert disabled.status_code == 422
-    assert "not enabled" in disabled.text
+    assert "Not enabled" in disabled.text
 
 
 async def test_suspending_signs_the_person_out_at_once(api: AsyncClient) -> None:
@@ -400,6 +400,7 @@ async def test_an_org_admin_can_be_invited_without_module_roles(api: AsyncClient
 
 async def test_an_accepted_invitation_gives_its_module_roles(api: AsyncClient) -> None:
     outbox: Outbox = app_of(api).state.email_sender
+    project = await create_project(api)  # exists before the person is invited
     await call(
         api, "POST", "/invitations", "admin@acme.test",
         json={"email": "joiner@acme.test", "module_roles": {"hrms": "employee"}},
@@ -414,6 +415,10 @@ async def test_an_accepted_invitation_gives_its_module_roles(api: AsyncClient) -
     assert user["module_roles"] == {"hrms": "employee"}
     assert user["modules"] == ["hrms"]
     assert user["is_org_admin"] is False
+    listed = await api.get(
+        "/api/v1/projects", headers={"Authorization": f"Bearer {joined.json()['access_token']}"}
+    )
+    assert [p["id"] for p in listed.json()["items"]] == [project["id"]]
 
 
 # --- audit log -----------------------------------------------------------------------------------

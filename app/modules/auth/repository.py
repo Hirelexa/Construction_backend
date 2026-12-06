@@ -43,6 +43,7 @@ from app.modules.auth.models import (
     User,
 )
 from app.modules.projects.models import (
+    Project,
     ProjectMembership,
     ProjectRole,
     ProjectRolePermission,
@@ -202,6 +203,49 @@ class AuthRepository:
             membership.role_key = role_key
             membership.status = "active"
             await self.session.flush()
+
+    async def join_all_projects(
+        self, account_id: uuid.UUID, organization_id: uuid.UUID, role_name: str
+    ) -> None:
+        """Make the account a member of every project of the organization it is not in yet.
+
+        What someone may do comes from their module roles; project membership only decides which
+        projects they see, and access is company-wide. The project role carries the organization
+        role's name and is created when an older project lacks it.
+        """
+        joined = select(ProjectMembership.project_id).where(
+            ProjectMembership.account_id == account_id,
+            ProjectMembership.organization_id == organization_id,
+        )
+        projects = await self.session.scalars(
+            select(Project.id).where(
+                Project.organization_id == organization_id, Project.id.not_in(joined)
+            )
+        )
+        for project_id in projects.all():
+            role = await self.session.scalar(
+                select(ProjectRole).where(
+                    ProjectRole.organization_id == organization_id,
+                    ProjectRole.project_id == project_id,
+                    ProjectRole.name == role_name,
+                )
+            )
+            if role is None:
+                role = ProjectRole(
+                    organization_id=organization_id, project_id=project_id, name=role_name
+                )
+                self.session.add(role)
+                await self.session.flush()
+            self.session.add(
+                ProjectMembership(
+                    account_id=account_id,
+                    organization_id=organization_id,
+                    project_id=project_id,
+                    role_id=role.id,
+                    status="active",
+                )
+            )
+        await self.session.flush()
 
     async def delete_module_membership(self, membership: ModuleMembership) -> None:
         await self.session.delete(membership)

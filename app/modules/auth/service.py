@@ -183,6 +183,7 @@ class IdentityService:
             )
         for module_id, role_key in (module_roles or {}).items():
             await self.repo.set_module_role(account.id, organization_id, module_id, role_key)
+        await self.repo.join_all_projects(account.id, organization_id, role.name)
         existing = await self.repo.get_user_by_account(organization_id, account.id)
         if existing is not None:
             existing.name = name.strip()
