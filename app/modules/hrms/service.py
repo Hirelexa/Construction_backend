@@ -7,6 +7,7 @@ hired candidate becomes an employee in the same step.
 """
 
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -235,10 +236,10 @@ class HrmsService(HrmsBase):
         email: str | None,
         name: str,
         user_id: uuid.UUID | None,
-        invite_role_id: uuid.UUID | None,
+        invite_module_roles: Mapping[str, str] | None,
         invitations: InvitationService | None,
     ) -> Email | None:
-        if invite_role_id is None:
+        if not invite_module_roles:
             return None
         if "users:invite" not in ctx.permissions:
             raise ForbiddenError("You do not have permission to invite users.")
@@ -248,12 +249,15 @@ class HrmsService(HrmsBase):
         if not clean_email:
             raise UnprocessableError("An email address is required to send an invitation.")
         if invitations is None:
-            raise RuntimeError("Invitation service is required when invite_role_id is provided.")
+            raise RuntimeError(
+                "Invitation service is required when invite_module_roles is provided."
+            )
         _, invite_mail = await invitations.create(
             actor=ctx,
             organization_id=ctx.organization.id,
             email=clean_email,
-            role_id=invite_role_id,
+            is_org_admin=False,
+            module_roles=dict(invite_module_roles),
             name=name,
             context=AuditContext(
                 actor_label=ctx.user.name,
@@ -285,7 +289,7 @@ class HrmsService(HrmsBase):
         if data.joined_on > _today() + timedelta(days=366):
             raise UnprocessableError("The joining date is too far ahead.")
         employee = await self._new_employee(
-            ctx, data.model_dump(exclude={"invite_role_id", "project_ids"})
+            ctx, data.model_dump(exclude={"invite_module_roles", "project_ids"})
         )
         await self.repo.set_employee_projects(org, employee.id, data.project_ids)
         invite_mail = await self._prepare_invite(
@@ -294,7 +298,7 @@ class HrmsService(HrmsBase):
             email=data.email,
             name=employee.full_name,
             user_id=employee.user_id,
-            invite_role_id=data.invite_role_id,
+            invite_module_roles={str(k): v for k, v in (data.invite_module_roles or {}).items()},
             invitations=invitations,
         )
         await self._audit(
@@ -321,7 +325,7 @@ class HrmsService(HrmsBase):
         employee = await self.repo.employee(org, employee_id)
         if employee is None:
             raise NotFoundError("Employee not found.")
-        sent = data.model_fields_set - {"invite_role_id"}
+        sent = data.model_fields_set - {"invite_module_roles"}
         changes = {name: getattr(data, name) for name in sent}
         for name in EMPLOYEE_REQUIRED & sent:
             if changes[name] is None:
@@ -343,7 +347,7 @@ class HrmsService(HrmsBase):
         if "project_ids" in sent:
             await self.repo.set_employee_projects(org, employee.id, changes["project_ids"] or [])
         await self._flush()
-        if data.invite_role_id is not None and employee.status == "exited":
+        if data.invite_module_roles and employee.status == "exited":
             raise UnprocessableError("An employee who has left cannot be invited.")
         invite_mail = await self._prepare_invite(
             ctx,
@@ -351,7 +355,7 @@ class HrmsService(HrmsBase):
             email=employee.email,
             name=employee.full_name,
             user_id=employee.user_id,
-            invite_role_id=data.invite_role_id,
+            invite_module_roles={str(k): v for k, v in (data.invite_module_roles or {}).items()},
             invitations=invitations,
         )
         await self._audit(

@@ -59,6 +59,7 @@ from app.db.session import create_engine, create_session_factory
 from app.db.tenancy import bind_tenant
 from app.modules.auth.access_requests import AccessRequestService, request_summary
 from app.modules.auth.auth_service import AuthService
+from app.modules.auth.catalogue import MODULE_IDS
 from app.modules.auth.interface import active_user_ids_with_permission
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.mail import send_quietly
@@ -225,6 +226,7 @@ async def register_with_session(
     admin_name: str,
     admin_email: str,
     operator: str,
+    modules: Sequence[str] = MODULE_IDS,
 ) -> tuple[str, Email | None]:
     """Create the organization and its pending Administrator invitation (one transaction).
 
@@ -235,6 +237,7 @@ async def register_with_session(
         name=name,
         admin_name=admin_name,
         admin_email=admin_email,
+        modules=modules,
         idempotency_key=f"cli-{uuid.uuid4().hex}",
         key_id=f"cli:{operator}",
         ip=None,
@@ -247,7 +250,13 @@ async def register_with_session(
 
 
 async def register_organization(
-    settings: Settings, *, name: str, admin_name: str, admin_email: str, operator: str
+    settings: Settings,
+    *,
+    name: str,
+    admin_name: str,
+    admin_email: str,
+    operator: str,
+    modules: Sequence[str] = MODULE_IDS,
 ) -> str:
     """Support registration without the HTTP endpoint. The invitation goes out by email."""
     engine = create_engine(settings)
@@ -260,6 +269,7 @@ async def register_organization(
                 admin_name=admin_name,
                 admin_email=admin_email,
                 operator=operator,
+                modules=modules,
             )
         await send_quietly(build_email_sender(settings), email)
         return message
@@ -524,6 +534,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     register.add_argument("--admin-name", required=True)
     register.add_argument("--admin-email", required=True)
     register.add_argument("--operator", default="support", help="who is running this (audit log)")
+    register.add_argument(
+        "--modules",
+        default=",".join(MODULE_IDS),
+        help=f"comma-separated paid modules ({', '.join(MODULE_IDS)})",
+    )
     listing = commands.add_parser("access-requests", help="list the requests from the form")
     listing.add_argument("--status", choices=["pending", "approved", "rejected"], default="pending")
     approve = commands.add_parser(
@@ -570,6 +585,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     admin_name=args.admin_name,
                     admin_email=args.admin_email,
                     operator=args.operator,
+                    modules=[m.strip() for m in args.modules.split(",") if m.strip()],
                 )
             )
             + "\n"

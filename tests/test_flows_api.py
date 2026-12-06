@@ -544,3 +544,57 @@ async def test_a_person_sees_and_ends_their_own_sessions(api: AsyncClient, outbo
     assert (
         await api.delete(f"/api/v1/auth/sessions/{other_id}", headers=headers)
     ).status_code == 404
+
+
+# --- paid modules --------------------------------------------------------------------------------
+
+
+async def test_support_registers_an_organization_with_only_the_modules_it_pays_for(
+    api: AsyncClient, outbox: Outbox
+) -> None:
+    made = await api.post(
+        REGISTER,
+        json={"name": "Crm Only", "admin_name": "Olivia Owner", "admin_email": ADMIN_EMAIL,
+              "modules": ["crm"]},
+        headers={**SUPPORT, "Idempotency-Key": "idem-modules-1"},
+    )  # fmt: skip
+    assert made.status_code == 201, made.text
+    org = made.json()["organization_id"]
+    joined = await accept(api, outbox.token(), name="Olivia Owner")
+    user = joined.json()["user"]
+    assert user["is_org_admin"] is True
+    assert user["subscribed_modules"] == ["crm"]
+    assert user["module_roles"] == {"crm": "crm_admin"}
+    token = joined.json()["access_token"]
+    auth = {"Authorization": f"Bearer {token}"}
+
+    hrms = await api.get("/api/v1/hrms/employees", headers=auth)
+    assert (hrms.status_code, hrms.json()["error"]["code"]) == (403, "module_not_subscribed")
+
+    listed = await api.get(f"{REGISTER}/{org}/modules", headers=SUPPORT)
+    assert listed.json() == [{"module_id": "crm", "status": "active"}]
+    both = await api.put(f"{REGISTER}/{org}/modules", json={"modules": ["crm", "hrms"]},
+                         headers=SUPPORT)  # fmt: skip
+    assert {m["module_id"]: m["status"] for m in both.json()} == {"crm": "active", "hrms": "active"}
+    # Paid for now, but the admin still has to give themselves (or others) an HRMS role.
+    me = (await api.get("/api/v1/auth/me", headers=auth)).json()
+    assert (me["subscribed_modules"], me["modules"]) == (["crm", "hrms"], ["crm"])
+
+    dropped = await api.put(f"{REGISTER}/{org}/modules", json={"modules": ["hrms"]},
+                            headers=SUPPORT)  # fmt: skip
+    assert {m["module_id"]: m["status"] for m in dropped.json()} == {
+        "crm": "suspended",
+        "hrms": "active",
+    }
+    me = (await api.get("/api/v1/auth/me", headers=auth)).json()
+    assert me["modules"] == []
+    assert me["module_roles"] == {"crm": "crm_admin"}  # kept for when CRM is paid for again
+    leads = await api.get("/api/v1/leads/stats", headers=auth)
+    assert leads.json()["error"]["code"] == "module_not_subscribed"
+
+    assert (
+        await api.put(f"{REGISTER}/{org}/modules", json={"modules": []}, headers=SUPPORT)
+    ).status_code == 422
+    assert (
+        await api.put(f"{REGISTER}/{org}/modules", json={"modules": ["crm"]})
+    ).status_code == 401

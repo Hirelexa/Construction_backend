@@ -87,12 +87,6 @@ async def user_out(context: AuthContext, repository: AuthRepository) -> UserOut:
     user, organization = context.user, context.organization
     if user.role is None:
         raise UnauthorizedError
-    scoped_permissions = (
-        await repository.module_permissions_by_module(context.account.id, organization.id)
-        if context.account is not None
-        else {}
-    )
-    module_ids = ("crm", "hrms")
     return UserOut(
         id=user.id,
         name=user.name,
@@ -106,10 +100,10 @@ async def user_out(context: AuthContext, repository: AuthRepository) -> UserOut:
             logo_version=organization.logo_version if organization.logo_key else None,
         ),
         permissions=sorted(context.permissions),
-        modules=[module_id for module_id in module_ids if scoped_permissions.get(module_id)],
-        module_permissions={
-            module_id: sorted(scoped_permissions.get(module_id, ())) for module_id in module_ids
-        },
+        is_org_admin=context.is_org_admin,
+        subscribed_modules=sorted(context.subscribed_modules),
+        modules=sorted(context.modules),
+        module_roles=dict(context.module_roles),
         last_login_at=user.last_login_at,
     )
 

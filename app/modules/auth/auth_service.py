@@ -10,7 +10,7 @@ Rules implemented (docs/AUTH_REQUIREMENTS.md section 4):
 """
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import NoReturn
 
@@ -22,8 +22,8 @@ from app.core.rate_limit import Rule, consume, rate_key
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import InvalidTokenError, TokenService, hash_token, new_opaque_token
 from app.db.tenancy import bind_account, bind_login_email, bind_tenant
-from app.modules.auth.models import Account, Organization, RefreshToken, Role, User
-from app.modules.auth.permissions import ALL_PERMISSIONS
+from app.modules.auth.catalogue import resolve
+from app.modules.auth.models import Account, Organization, RefreshToken, User
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext, IdentityService
 
@@ -51,13 +51,6 @@ class InvalidRefreshTokenError(UnauthorizedError):
     message = "Your session has expired. Sign in again."
 
 
-def resolve_permissions(role: Role) -> frozenset[str]:
-    """Administrator always holds every permission (also later ones); others use their rows."""
-    if role.is_system:
-        return ALL_PERMISSIONS
-    return frozenset(p.permission for p in role.permissions) & ALL_PERMISSIONS
-
-
 @dataclass(frozen=True)
 class AuthContext:
     """The authenticated caller of a request, rebuilt from the database each time."""
@@ -67,6 +60,15 @@ class AuthContext:
     permissions: frozenset[str]
     session_id: uuid.UUID
     account: Account | None = None
+    is_org_admin: bool = False
+    # Modules the organization currently pays for, and the caller's role key in each module.
+    subscribed_modules: frozenset[str] = frozenset()
+    module_roles: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def modules(self) -> frozenset[str]:
+        """Modules the caller can open: paid for and holding a role there."""
+        return frozenset(m for m in self.module_roles if m in self.subscribed_modules)
 
     def audit(self, *, ip: str | None = None, request_id: str | None = None) -> AuditContext:
         return AuditContext(
@@ -355,12 +357,32 @@ class AuthService:
         )
         if live is None:
             raise InvalidTokenError
+        return await self.build_context(user, organization, claims.session_id, account)
+
+    async def build_context(
+        self,
+        user: User,
+        organization: Organization,
+        session_id: uuid.UUID,
+        account: Account | None,
+    ) -> AuthContext:
+        """Resolve what the caller may do from the current database state."""
+        is_org_admin = user.role is not None and user.role.is_system
+        subscribed = await self.repo.subscribed_modules(organization.id)
+        module_roles = (
+            await self.repo.module_roles_of(account.id, organization.id)
+            if account is not None
+            else {}
+        )
         return AuthContext(
             user=user,
             organization=organization,
-            permissions=resolve_permissions(user.role) if user.role is not None else frozenset(),
-            session_id=claims.session_id,
+            permissions=resolve(module_roles, subscribed, is_org_admin=is_org_admin),
+            session_id=session_id,
             account=account,
+            is_org_admin=is_org_admin,
+            subscribed_modules=subscribed,
+            module_roles=module_roles,
         )
 
     # --- internals -----------------------------------------------------------------------------
@@ -423,13 +445,5 @@ class AuthService:
             refresh_token=raw,
             refresh_expires_at=expires,
             persistent=persistent,
-            context=AuthContext(
-                user=user,
-                organization=organization,
-                permissions=resolve_permissions(user.role)
-                if user.role is not None
-                else frozenset(),
-                session_id=family_id,
-                account=account,
-            ),
+            context=await self.build_context(user, organization, family_id, account),
         )

@@ -4,7 +4,7 @@ The catalogue is code, not data (docs/AUTH_REQUIREMENTS.md section 6): an unknow
 so a typo can never silently grant nothing or everything. The 24 module keys mirror the frontend's
 site configuration (``module.action`` there, ``module:action`` here). The partners keys are new
 (docs/PARTNERS_REQUIREMENTS.md section 7): the frontend has no Partners screens yet. The last four
-are the administration permissions, held only by Administrator unless an admin grants them.
+are the administration permissions, held by organization admins.
 """
 
 from dataclasses import dataclass
@@ -67,10 +67,6 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "payroll",
     ),
 }
-# Paying partners and seeing their bank details stay with the Administrator unless granted.
-_PARTNER_FINANCE = frozenset(
-    {"partners:commission_approve", "partners:commission_pay", "partners:reveal_bank"}
-)
 _ADMIN_PERMISSIONS = ("users:invite", "users:manage", "roles:manage", "audit:view")
 
 MODULE_PERMISSIONS: frozenset[str] = frozenset(
@@ -98,51 +94,20 @@ class DefaultRole:
     is_system: bool = False
 
 
-def _views(keys: frozenset[str]) -> frozenset[str]:
-    return frozenset(k for k in keys if k.endswith(":view"))
+MEMBER = "Member"
 
-
+# Organization roles only say whether someone administers the organization. What they can do in
+# a module comes from their pre-defined module role (app/modules/auth/catalogue.py).
 DEFAULT_ROLES: tuple[DefaultRole, ...] = (
     DefaultRole(
         name=ADMINISTRATOR,
-        description="Full access. Manages roles and site configuration.",
-        # Always resolves to every permission in code (including ones added later), so it has no
-        # rows in role_permissions.
+        description="Organization admin: invites users, assigns module roles, sees the audit log.",
         permissions=frozenset(),
         is_system=True,
     ),
     DefaultRole(
-        name="Project manager",
-        description="Runs a project end to end, without bank reconciliation.",
-        permissions=MODULE_PERMISSIONS
-        - {"finance:reconcile", "finance:close_period", "sales:delete"}
-        - _PARTNER_FINANCE,
-    ),
-    DefaultRole(
-        name="Sales executive",
-        description="Works leads and bookings. Cannot see extended owner data.",
-        # Without view_all, a sales executive sees only the leads they own or created.
-        permissions=frozenset(
-            {"sales:view", "sales:edit", "sales:convert", "sales:book"}
-            | {
-                "dashboard:view",
-                "inventory:view",
-                "inventory:hold",
-                "inventory:book",
-                "owners:view",
-                "owners:edit",
-            }
-        ),
-    ),
-    DefaultRole(
-        name="Accounts",
-        description="Invoices, payments and reconciliation.",
-        permissions=frozenset(k for k in MODULE_PERMISSIONS if k.startswith("finance:"))
-        | {"dashboard:view", "owners:view"},
-    ),
-    DefaultRole(
-        name="Viewer",
-        description="Read-only access to every module.",
-        permissions=_views(MODULE_PERMISSIONS),
+        name=MEMBER,
+        description="Uses the modules their module roles allow.",
+        permissions=frozenset(),
     ),
 )

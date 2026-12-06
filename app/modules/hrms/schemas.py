@@ -84,6 +84,9 @@ class DepartmentOut(BaseModel):
 # --- employees --------------------------------------------------------------------------------
 
 
+InviteModuleRoles = dict[Literal["crm", "hrms"], Annotated[str, Field(max_length=60)]]
+
+
 class EmployeeCreate(Strict):
     full_name: Name
     email: Annotated[str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")] | None = (
@@ -104,7 +107,10 @@ class EmployeeCreate(Strict):
     emergency_contact_name: ShortText | None = None
     emergency_contact_phone: Annotated[str, Field(max_length=20)] | None = None
     notes: LongText | None = None
-    invite_role_id: uuid.UUID | None = None
+    # Module roles for a portal invitation, e.g. {"hrms": "employee"}; None sends no invitation.
+    invite_module_roles: (
+        dict[Literal["crm", "hrms"], Annotated[str, Field(max_length=60)]] | None
+    ) = None
 
 
 class EmployeeUpdate(Strict):
@@ -129,7 +135,10 @@ class EmployeeUpdate(Strict):
     emergency_contact_name: ShortText | None = None
     emergency_contact_phone: Annotated[str, Field(max_length=20)] | None = None
     notes: LongText | None = None
-    invite_role_id: uuid.UUID | None = None
+    # Module roles for a portal invitation, e.g. {"hrms": "employee"}; None sends no invitation.
+    invite_module_roles: (
+        dict[Literal["crm", "hrms"], Annotated[str, Field(max_length=60)]] | None
+    ) = None
 
 
 class EmployeeStatusChange(Strict):

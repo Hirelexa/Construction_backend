@@ -2,6 +2,7 @@ import pytest
 
 from app.core.errors import NotFoundError
 from app.db.tenancy import bind_account, bind_tenant
+from app.modules.auth.catalogue import resolve
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import IdentityService
 from app.modules.projects.schemas import ProjectCreate
@@ -57,21 +58,20 @@ async def test_module_revocation_removes_module_access(
     await bind_account(identity.session, user.account_id)
     await bind_tenant(identity.session, organization.id)
     repo = AuthRepository(identity.session)
-    crm_before = await repo.module_permissions(user.account_id, organization.id, "crm")
-    hrms_before = await repo.module_permissions(user.account_id, organization.id, "hrms")
-    assert crm_before
-    assert hrms_before
+    assert await repo.module_roles_of(user.account_id, organization.id) == {
+        "crm": "crm_admin",
+        "hrms": "hr_manager",
+    }
 
-    revoked = await repo.set_module_membership_status(
-        user.account_id, organization.id, "crm", "suspended"
-    )
-    assert revoked
-    assert await repo.module_permissions(user.account_id, organization.id, "crm") == frozenset()
-    assert await repo.module_permissions(user.account_id, organization.id, "hrms")
+    membership = await repo.get_module_membership(user.account_id, organization.id, "crm")
+    assert membership is not None
+    membership.status = "suspended"
+    await identity.session.flush()
+    assert await repo.module_roles_of(user.account_id, organization.id) == {"hrms": "hr_manager"}
 
 
-async def test_available_modules_follow_active_module_roles(identity: IdentityService) -> None:
-    organization = await identity.create_organization("Module Landing", SYSTEM)
+async def test_available_modules_follow_the_paid_modules(identity: IdentityService) -> None:
+    organization = await identity.create_organization("Module Landing", SYSTEM, modules=["crm"])
     user = await identity.create_user(
         organization.id,
         role_name="Viewer",
@@ -84,13 +84,12 @@ async def test_available_modules_follow_active_module_roles(identity: IdentitySe
     await bind_tenant(identity.session, organization.id)
 
     repo = AuthRepository(identity.session)
-    access = await repo.module_permissions_by_module(user.account_id, organization.id)
-    assert set(access) == {"crm", "hrms"}
-    assert "hrms:view" in access["hrms"]
-
-    await repo.set_module_membership_status(user.account_id, organization.id, "hrms", "suspended")
-    access = await repo.module_permissions_by_module(user.account_id, organization.id)
-    assert set(access) == {"crm"}
+    roles = await repo.module_roles_of(user.account_id, organization.id)
+    subscribed = await repo.subscribed_modules(organization.id)
+    assert subscribed == {"crm"}
+    held = resolve(roles, subscribed, is_org_admin=False)
+    assert "sales:view" in held
+    assert not {p for p in held if p.startswith("hrms:")}  # has an HRMS role, HRMS not paid for
 
 
 async def test_project_revocation_removes_project_access(
@@ -99,7 +98,7 @@ async def test_project_revocation_removes_project_access(
     organization = await identity.create_organization("Project Scoped", SYSTEM)
     user = await identity.create_user(
         organization.id,
-        role_name="Project manager",
+        role_name="Administrator",
         email="project@scoped.test",
         name="Project User",
         password=GOOD_PASSWORD,

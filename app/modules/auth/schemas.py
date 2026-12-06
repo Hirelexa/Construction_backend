@@ -60,8 +60,11 @@ class UserOut(BaseModel):
     role: RoleOut
     organization: OrganizationOut
     permissions: list[str]
+    is_org_admin: bool
+    # What the organization pays for, what this user can open, and their role key in each module.
+    subscribed_modules: list[Literal["crm", "hrms"]]
     modules: list[Literal["crm", "hrms"]]
-    module_permissions: dict[Literal["crm", "hrms"], list[str]]
+    module_roles: dict[Literal["crm", "hrms"], str]
     last_login_at: datetime | None
 
 

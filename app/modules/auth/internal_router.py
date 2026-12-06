@@ -29,7 +29,12 @@ from app.modules.auth.flows_router import InvitationsDep
 from app.modules.auth.logo_router import LogoServiceDep
 from app.modules.auth.mail import send_quietly
 from app.modules.auth.schemas import LogoVersionOut
-from app.modules.auth.schemas_flows import OrganizationRegistered, OrganizationRegistration
+from app.modules.auth.schemas_flows import (
+    OrganizationModuleOut,
+    OrganizationModulesUpdate,
+    OrganizationRegistered,
+    OrganizationRegistration,
+)
 from app.modules.auth.schemas_requests import AccessRequestOut, AccessRequestReject
 from app.modules.auth.service import AuditContext
 from app.modules.auth.support import SupportService, verify_support_key
@@ -77,7 +82,7 @@ async def register_organization(
     sender: EmailSenderDep,
     idempotency_key: Annotated[str | None, Header()] = None,
 ) -> OrganizationRegistered:
-    """Create an organization and invite its first Administrator. Retry-safe (Idempotency-Key)."""
+    """Create an organization with its paid modules and invite its first admin. Retry-safe."""
     if idempotency_key is None or not _IDEMPOTENCY_KEY.match(idempotency_key):
         raise UnprocessableError(
             "An Idempotency-Key header of 8 to 100 letters, digits, '-' or '_' is required."
@@ -86,6 +91,7 @@ async def register_organization(
         name=data.name,
         admin_name=data.admin_name,
         admin_email=data.admin_email,
+        modules=data.modules,
         idempotency_key=idempotency_key,
         key_id=key_id,
         ip=client.ip,
@@ -96,6 +102,30 @@ async def register_organization(
     return OrganizationRegistered(
         organization_id=uuid.UUID(body["organization_id"]), admin_email=body["admin_email"]
     )
+
+
+@router.get("/organizations/{organization_id}/modules", response_model=list[OrganizationModuleOut])
+async def list_organization_modules(
+    organization_id: uuid.UUID, support: SupportDep, key_id: SupportKeyDep
+) -> list[OrganizationModuleOut]:
+    """The modules the organization pays for (active) or used to (suspended)."""
+    rows = await support.list_modules(organization_id)
+    return [OrganizationModuleOut(module_id=m.module_id, status=m.status) for m in rows]
+
+
+@router.put("/organizations/{organization_id}/modules", response_model=list[OrganizationModuleOut])
+async def set_organization_modules(
+    organization_id: uuid.UUID,
+    data: OrganizationModulesUpdate,
+    support: SupportDep,
+    key_id: SupportKeyDep,
+    client: ClientDep,
+) -> list[OrganizationModuleOut]:
+    """Set exactly which modules the organization pays for. Removed ones are suspended."""
+    rows = await support.set_modules(
+        organization_id, data.modules, key_id=key_id, ip=client.ip, request_id=client.request_id
+    )
+    return [OrganizationModuleOut(module_id=m.module_id, status=m.status) for m in rows]
 
 
 @router.post("/organizations/{organization_id}/admin-invite", status_code=status.HTTP_202_ACCEPTED)

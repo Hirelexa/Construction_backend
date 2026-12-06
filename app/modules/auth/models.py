@@ -130,29 +130,20 @@ class OrganizationMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), server_default="active")
 
 
-class ModuleRole(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    __tablename__ = "module_roles"
+class OrganizationModule(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A module the organization pays for. Suspended keeps the users' roles but hides the module."""
+
+    __tablename__ = "organization_modules"
     __table_args__ = (
-        UniqueConstraint(
-            "organization_id", "module_id", "name", name="uq_module_role_org_module_name"
-        ),
+        UniqueConstraint("organization_id", "module_id", name="uq_organization_module"),
+        CheckConstraint("status in ('active', 'suspended')", name="status"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
-    module_id: Mapped[str] = mapped_column(String(40), index=True)
-    name: Mapped[str] = mapped_column(String(80))
-    description: Mapped[str] = mapped_column(String(300), server_default="")
-
-
-class ModuleRolePermission(Base):
-    __tablename__ = "module_role_permissions"
-
-    role_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("module_roles.id", ondelete="CASCADE"), primary_key=True
-    )
-    permission: Mapped[str] = mapped_column(String(80), primary_key=True)
+    module_id: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(20), server_default="active")
 
 
 class ModuleMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -174,9 +165,8 @@ class ModuleMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
     module_id: Mapped[str] = mapped_column(String(40), index=True)
-    role_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("module_roles.id", ondelete="SET NULL"), index=True
-    )
+    # A pre-defined role from app/modules/auth/catalogue.py, e.g. "sales_executive".
+    role_key: Mapped[str] = mapped_column(String(60))
     status: Mapped[str] = mapped_column(String(20), server_default="active")
 
 
@@ -306,8 +296,9 @@ class Invitation(UUIDPrimaryKeyMixin, Base):
     target_project_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("projects.id", ondelete="CASCADE"), index=True
     )
-    module_role_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("module_roles.id", ondelete="RESTRICT"), index=True
+    # The module roles the person gets on accepting, e.g. {"crm": "sales_executive"}.
+    module_roles: Mapped[dict[str, str]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
     )
     project_role_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("project_roles.id", ondelete="RESTRICT"), index=True

@@ -2,26 +2,25 @@
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.security.passwords import PasswordService, check_password_policy
 from app.db.tenancy import bind_account, bind_login_email, bind_tenant
+from app.modules.auth.catalogue import LEGACY_ROLE_MAP, MODULE_IDS
 from app.modules.auth.models import (
     Account,
-    ModuleMembership,
-    ModuleRole,
-    ModuleRolePermission,
     Organization,
     OrganizationMembership,
+    OrganizationModule,
     Role,
-    RolePermission,
     User,
 )
-from app.modules.auth.permissions import ALL_PERMISSIONS, DEFAULT_ROLES
+from app.modules.auth.permissions import ADMINISTRATOR, DEFAULT_ROLES, MEMBER
 from app.modules.auth.repository import AuthRepository
 
 _SLUG_INVALID = re.compile(r"[^a-z0-9]+")
@@ -47,28 +46,6 @@ class IdentityService:
         self.session = session
         self.repo = AuthRepository(session)
         self.passwords = passwords
-
-    @staticmethod
-    def _module_permissions(
-        module_id: str, role_permissions: frozenset[str], is_system: bool
-    ) -> frozenset[str]:
-        if is_system:
-            if module_id == "hrms":
-                return frozenset(p for p in ALL_PERMISSIONS if p.startswith("hrms:"))
-            return frozenset(
-                p
-                for p in ALL_PERMISSIONS
-                if not p.startswith("hrms:")
-                and p not in {"users:invite", "users:manage", "roles:manage", "audit:view"}
-            )
-        if module_id == "hrms":
-            return frozenset(p for p in role_permissions if p.startswith("hrms:"))
-        return frozenset(
-            p
-            for p in role_permissions
-            if not p.startswith("hrms:")
-            and p not in {"users:invite", "users:manage", "roles:manage", "audit:view"}
-        )
 
     async def record_audit(
         self,
@@ -96,10 +73,19 @@ class IdentityService:
         )
 
     async def create_organization(
-        self, name: str, context: AuditContext, *, commit: bool = True
+        self,
+        name: str,
+        context: AuditContext,
+        *,
+        modules: Sequence[str] = MODULE_IDS,
+        commit: bool = True,
     ) -> Organization:
-        """Create an organization with its default roles. ``commit=False`` joins the caller's
-        transaction (support registration creates the invitation and idempotency record too)."""
+        """Create an organization with its two organization roles and its paid modules.
+
+        ``commit=False`` joins the caller's transaction (support registration creates the
+        invitation and idempotency record too)."""
+        if unknown := set(modules) - set(MODULE_IDS):
+            raise UnprocessableError(f"Unknown module(s): {', '.join(sorted(unknown))}.")
         organization = Organization(id=uuid.uuid4(), name=name.strip(), slug=slugify(name))
         # Bind first: the row level security policies only allow writes for the bound organization.
         await bind_tenant(self.session, organization.id)
@@ -115,28 +101,12 @@ class IdentityService:
                     name=default.name,
                     description=default.description,
                     is_system=default.is_system,
-                    permissions=[RolePermission(permission=p) for p in sorted(default.permissions)],
                 )
             )
-        for default in DEFAULT_ROLES:
-            role = await self.repo.get_role_by_name(organization.id, default.name)
-            if role is None:
-                continue
-            for module_id in ("crm", "hrms"):
-                permissions = self._module_permissions(
-                    module_id, default.permissions, default.is_system
-                )
-                module_role = ModuleRole(
-                    organization_id=organization.id,
-                    module_id=module_id,
-                    name=default.name,
-                    description=default.description,
-                )
-                await self.repo.add_module_role(module_role)
-                for permission in sorted(permissions):
-                    await self.repo.add_module_role_permission(
-                        ModuleRolePermission(role_id=module_role.id, permission=permission)
-                    )
+        for module_id in sorted(set(modules)):
+            await self.repo.add_organization_module(
+                OrganizationModule(organization_id=organization.id, module_id=module_id)
+            )
         await self.record_audit(
             context,
             organization_id=organization.id,
@@ -144,7 +114,7 @@ class IdentityService:
             action="Created organization",
             target_type="organization",
             target_id=organization.id,
-            detail=organization.name,
+            detail=f"{organization.name} ({', '.join(sorted(set(modules)))})",
         )
         if commit:
             await self.session.commit()
@@ -156,19 +126,28 @@ class IdentityService:
         *,
         role_name: str | None = None,
         role_id: uuid.UUID | None = None,
+        module_roles: dict[str, str] | None = None,
         email: str,
         name: str,
         password: str,
         context: AuditContext,
         commit: bool = True,
     ) -> User:
-        """Create a user with a policy-checked password, in a role given by name or id.
+        """Create a user with a policy-checked password and their module roles.
+
+        The organization role (Administrator or Member) is given by name or id. An old role name
+        such as "Sales executive" is translated with ``LEGACY_ROLE_MAP`` (seeds and tests).
 
         Used by invitation acceptance (``commit=False``: the user, the audit entry and the session
         are one transaction) and by the seed command."""
         email = email.strip().lower()
         check_password_policy(password, email=email, name=name)
         await bind_tenant(self.session, organization_id)
+        if role_name in LEGACY_ROLE_MAP:
+            is_admin, legacy_roles = LEGACY_ROLE_MAP[role_name]
+            role_name = ADMINISTRATOR if is_admin else MEMBER
+            if module_roles is None:
+                module_roles = dict(legacy_roles)
         if role_id is not None:
             role = await self.repo.get_role(organization_id, role_id)
         elif role_name is not None:
@@ -202,6 +181,8 @@ class IdentityService:
                     status="active",
                 )
             )
+        for module_id, role_key in (module_roles or {}).items():
+            await self.repo.set_module_role(account.id, organization_id, module_id, role_key)
         existing = await self.repo.get_user_by_account(organization_id, account.id)
         if existing is not None:
             existing.name = name.strip()
@@ -221,21 +202,6 @@ class IdentityService:
                 )
                 await self.session.commit()
             return existing
-        for module_id in ("crm", "hrms"):
-            module_role = await self.repo.get_module_role(organization_id, module_id, role.name)
-            if module_role is None:
-                continue
-            if await self.repo.module_role_permission_count(module_role.id) == 0:
-                continue
-            await self.repo.add_module_membership(
-                ModuleMembership(
-                    account_id=account.id,
-                    organization_id=organization_id,
-                    module_id=module_id,
-                    role_id=module_role.id,
-                    status="active",
-                )
-            )
         user = User(
             organization_id=organization_id,
             account_id=account.id,

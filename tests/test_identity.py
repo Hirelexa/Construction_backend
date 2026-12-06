@@ -3,7 +3,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.security.passwords import PasswordPolicyError, PasswordService
 from app.modules.auth.models import AuditLog, Role, User
 from app.modules.auth.permissions import ADMINISTRATOR, DEFAULT_ROLES
@@ -110,7 +110,7 @@ async def test_a_role_cannot_be_reached_from_another_organization(
 ) -> None:
     first = await identity.create_organization("Acme Builders", SYSTEM)
     second = await identity.create_organization("Other Builders", SYSTEM)
-    foreign = await identity.repo.get_role_by_name(second.id, "Viewer")
+    foreign = await identity.repo.get_role_by_name(second.id, "Member")
     assert foreign is not None
     assert await identity.repo.get_role(first.id, foreign.id) is None
 
@@ -129,17 +129,24 @@ async def test_creating_a_user_writes_an_audit_entry_without_the_password(
     assert "argon2" not in dump
 
 
-async def test_permissions_load_with_the_role(
+async def test_a_new_organization_gets_its_paid_modules_and_two_roles(
     identity: IdentityService, session: AsyncSession
 ) -> None:
+    org = await identity.create_organization("Acme Builders", SYSTEM, modules=["crm"])
+    assert await identity.repo.subscribed_modules(org.id) == {"crm"}
+    names = await session.scalars(select(Role.name).where(Role.organization_id == org.id))
+    assert sorted(names.all()) == ["Administrator", "Member"]
+    with pytest.raises(UnprocessableError):
+        await identity.create_organization("Bad Builders", SYSTEM, modules=["crm", "payroll"])
+
+
+async def test_a_legacy_role_name_becomes_module_roles(identity: IdentityService) -> None:
     org = await identity.create_organization("Acme Builders", SYSTEM)
-    session.expunge_all()
-    viewer = await session.scalar(
-        select(Role).where(Role.organization_id == org.id, Role.name == "Viewer")
-    )
-    assert viewer is not None
-    expected = next(d.permissions for d in DEFAULT_ROLES if d.name == "Viewer")
-    assert {p.permission for p in viewer.permissions} == expected
+    user = await make_user(identity, org.id, "s@b.test", role="Sales executive")
+    assert user.role.name == "Member"
+    assert await identity.repo.module_roles_of(user.account_id, org.id) == {
+        "crm": "sales_executive"
+    }
 
 
 async def test_status_columns_only_accept_known_values(

@@ -16,6 +16,8 @@ from app.api.deps import PasswordServiceDep, SessionDep, TokenServiceDep
 from app.core.config import Settings
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.modules.auth.auth_service import AuthContext, AuthService, ClientInfo
+from app.modules.auth.catalogue import MODULE_IDS, module_of
+from app.modules.auth.errors import ModuleNotSubscribedError
 from app.modules.auth.permissions import unknown_permissions
 from app.modules.auth.repository import AuthRepository
 
@@ -102,10 +104,18 @@ async def record_audit(
     )
 
 
+def _check_subscribed(context: AuthContext, keys: set[str]) -> None:
+    """403 ``module_not_subscribed`` when every listed key is in a module the company lacks."""
+    modules = {module_of(k) for k in keys} - {None}
+    if modules and not modules & context.subscribed_modules:
+        raise ModuleNotSubscribedError
+
+
 def require_permission(*needed: str) -> Any:
     """Dependency factory: the caller must hold every listed permission.
 
-    Unknown keys fail at import time, so a typo can never silently allow or deny everything.
+    Permissions already reflect the paid modules (catalogue.resolve). Unknown keys fail at import
+    time, so a typo can never silently allow or deny everything.
     """
     if not needed:
         raise ValueError("require_permission needs at least one permission")
@@ -114,6 +124,7 @@ def require_permission(*needed: str) -> Any:
 
     async def check(context: CurrentAuth) -> AuthContext:
         if not set(needed) <= context.permissions:
+            _check_subscribed(context, set(needed))
             raise ForbiddenError
         return context
 
@@ -129,6 +140,7 @@ def require_any_permission(*options: str) -> Any:
 
     async def check(context: CurrentAuth) -> AuthContext:
         if not set(options) & context.permissions:
+            _check_subscribed(context, set(options))
             raise ForbiddenError
         return context
 
@@ -136,26 +148,17 @@ def require_any_permission(*options: str) -> Any:
 
 
 def require_module_permission(module_id: str, *needed: str) -> Any:
-    """Require active module membership and every listed module permission."""
+    """Like ``require_permission``, for keys that must all belong to ``module_id``.
+
+    Kept so routers read as "this is a CRM route"; the module is checked when the route is defined.
+    """
     if not needed:
         raise ValueError("require_module_permission needs at least one permission")
-
-    async def check(context: CurrentAuth, session: SessionDep) -> AuthContext:
-        if context.account is None:
-            raise ForbiddenError
-        membership = await AuthRepository(session).get_module_membership(
-            context.account.id, context.organization.id, module_id
-        )
-        if membership is None or membership.status != "active":
-            raise ForbiddenError
-        held = await AuthRepository(session).module_permissions(
-            context.account.id, context.organization.id, module_id
-        )
-        if not set(needed) <= held:
-            raise ForbiddenError
-        return context
-
-    return Depends(check)
+    if module_id not in MODULE_IDS:
+        raise ValueError(f"unknown module: {module_id}")
+    if foreign := {k for k in needed if module_of(k) != module_id}:
+        raise ValueError(f"permission(s) {sorted(foreign)} are not in module {module_id}")
+    return require_permission(*needed)
 
 
 def require_project_permission(project_id_param: str, *needed: str) -> Any:

@@ -21,7 +21,7 @@ from app.db.tenancy import clear_bindings
 from app.modules.auth import auth_service
 from app.modules.auth.dependencies import require_permission
 from app.modules.auth.models import AuditLog, RefreshToken
-from app.modules.auth.permissions import ALL_PERMISSIONS, MODULE_PERMISSIONS
+from app.modules.auth.permissions import ADMIN_PERMISSIONS, ALL_PERMISSIONS, MODULE_PERMISSIONS
 from app.modules.auth.service import IdentityService
 from tests.conftest import AppRole
 from tests.support import GOOD_PASSWORD, SYSTEM
@@ -163,10 +163,11 @@ async def test_login_returns_a_session_the_user_and_their_permissions(api: Async
         "is_system": True,
     }
     assert body["user"]["organization"]["name"] == "Acme Builders"
-    assert body["user"]["permissions"] == sorted(ALL_PERMISSIONS)
+    assert body["user"]["permissions"] == sorted(ALL_PERMISSIONS)  # org admin + both admin roles
+    assert body["user"]["is_org_admin"] is True
+    assert body["user"]["subscribed_modules"] == ["crm", "hrms"]
     assert body["user"]["modules"] == ["crm", "hrms"]
-    assert "dashboard:view" in body["user"]["module_permissions"]["crm"]
-    assert "hrms:view" in body["user"]["module_permissions"]["hrms"]
+    assert body["user"]["module_roles"] == {"crm": "crm_admin", "hrms": "hr_admin"}
     assert "password" not in response.text.lower()
 
 
@@ -175,7 +176,9 @@ async def test_login_reports_the_modules_granted_to_a_viewer(api: AsyncClient) -
     assert response.status_code == 200
     user = response.json()["user"]
     assert user["modules"] == ["crm", "hrms"]
-    assert user["module_permissions"]["hrms"] == ["hrms:view"]
+    assert user["module_roles"] == {"crm": "management", "hrms": "hr_viewer"}
+    assert user["is_org_admin"] is False
+    assert "hrms:view" in user["permissions"]
 
 
 async def test_the_refresh_token_only_travels_in_an_httponly_cookie(api: AsyncClient) -> None:
@@ -371,8 +374,10 @@ async def test_me_requires_a_valid_bearer_token(api: AsyncClient) -> None:
 async def test_me_shows_what_the_role_allows(api: AsyncClient) -> None:
     viewer = (await login(api, email="viewer@acme.test")).json()
     body = (await me(api, viewer["access_token"])).json()
-    assert body["role"]["name"] == "Viewer"
-    assert set(body["permissions"]) == {p for p in MODULE_PERMISSIONS if p.endswith(":view")}
+    assert body["role"]["name"] == "Member"
+    assert set(body["permissions"]) == {p for p in MODULE_PERMISSIONS if p.endswith(":view")} | {
+        "sales:view_all"
+    }
 
 
 async def test_tampered_and_expired_tokens_are_rejected(api: AsyncClient) -> None:
@@ -397,14 +402,19 @@ async def test_a_role_change_applies_to_the_token_already_issued(
     assert len((await me(client, token)).json()["permissions"]) == len(ALL_PERMISSIONS)
     await session.execute(
         text(
-            "update users set role_id = (select id from roles where name = 'Viewer') "
-            "where email = :e"
+            "update module_memberships set role_key = 'sales_executive' "
+            "where module_id = 'crm' and account_id = "
+            "(select account_id from users where email = :e)"
         ),
         {"e": account.email},
     )
     shrunk = (await me(client, token)).json()
-    assert shrunk["role"]["name"] == "Viewer"
-    assert len(shrunk["permissions"]) < len(ALL_PERMISSIONS)
+    assert shrunk["module_roles"]["crm"] == "sales_executive"
+    assert "finance:view" not in shrunk["permissions"]
+    await session.execute(text("update organization_modules set status = 'suspended'"))
+    unpaid = (await me(client, token)).json()
+    assert unpaid["modules"] == []
+    assert set(unpaid["permissions"]) == ADMIN_PERMISSIONS  # still the organization admin
 
 
 async def test_suspending_a_user_stops_a_token_that_is_still_valid(

@@ -28,9 +28,9 @@ class WrongPasswordError(UnprocessableError):
     message = "The current password is not correct."
 
 
-class SystemRoleLockedError(ForbiddenError):
-    code = "role_locked"
-    message = "The Administrator role is locked and cannot be changed."
+class ModuleNotSubscribedError(ForbiddenError):
+    code = "module_not_subscribed"
+    message = "Your organization's plan does not include this module."
 
 
 class LastAdministratorError(ConflictError):

@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy import (
     DateTime,
+    Uuid,
     cast,
     delete,
     func,
@@ -22,7 +23,7 @@ from sqlalchemy import (
     union_all,
     update,
 )
-from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.dialects.postgresql import JSONB, distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import lazyload
 
@@ -33,10 +34,9 @@ from app.modules.auth.models import (
     IdempotencyKey,
     Invitation,
     ModuleMembership,
-    ModuleRole,
-    ModuleRolePermission,
     Organization,
     OrganizationMembership,
+    OrganizationModule,
     PasswordResetToken,
     RefreshToken,
     Role,
@@ -146,163 +146,92 @@ class AuthRepository:
         )
         return result.scalar_one_or_none()
 
-    async def module_permissions(
-        self, account_id: uuid.UUID, organization_id: uuid.UUID, module_id: str
-    ) -> frozenset[str]:
-        membership = await self.get_module_membership(account_id, organization_id, module_id)
-        if membership is None or membership.status != "active" or membership.role_id is None:
-            return frozenset()
-        rows = await self.session.scalars(
-            select(ModuleRolePermission.permission).where(
-                ModuleRolePermission.role_id == membership.role_id
-            )
-        )
-        return frozenset(rows.all())
-
-    async def module_permissions_by_module(
+    async def module_roles_of(
         self, account_id: uuid.UUID, organization_id: uuid.UUID
-    ) -> dict[str, frozenset[str]]:
-        result = await self.session.execute(
-            select(ModuleMembership.module_id, ModuleRolePermission.permission)
-            .join(ModuleRole, ModuleRole.id == ModuleMembership.role_id)
-            .join(ModuleRolePermission, ModuleRolePermission.role_id == ModuleRole.id)
-            .where(
+    ) -> dict[str, str]:
+        """Active module roles of the account in the organization, e.g. {"crm": "presales"}."""
+        rows = await self.session.execute(
+            select(ModuleMembership.module_id, ModuleMembership.role_key).where(
                 ModuleMembership.account_id == account_id,
                 ModuleMembership.organization_id == organization_id,
                 ModuleMembership.status == "active",
-                ModuleMembership.module_id.in_(("crm", "hrms")),
-                ModuleRole.organization_id == organization_id,
-                ModuleRole.module_id == ModuleMembership.module_id,
             )
         )
-        permissions: dict[str, set[str]] = {}
-        for module_id, permission in result:
-            permissions.setdefault(module_id, set()).add(permission)
-        return {module_id: frozenset(values) for module_id, values in permissions.items()}
+        return {module_id: role_key for module_id, role_key in rows}
+
+    async def module_roles_for_accounts(
+        self, organization_id: uuid.UUID, account_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, dict[str, str]]:
+        if not account_ids:
+            return {}
+        rows = await self.session.execute(
+            select(
+                ModuleMembership.account_id, ModuleMembership.module_id, ModuleMembership.role_key
+            ).where(
+                ModuleMembership.organization_id == organization_id,
+                ModuleMembership.account_id.in_(account_ids),
+                ModuleMembership.status == "active",
+            )
+        )
+        result: dict[uuid.UUID, dict[str, str]] = {}
+        for account_id, module_id, role_key in rows:
+            result.setdefault(account_id, {})[module_id] = role_key
+        return result
 
     async def add_module_membership(self, membership: ModuleMembership) -> ModuleMembership:
         self.session.add(membership)
         await self.session.flush()
         return membership
 
-    async def set_module_membership_status(
-        self,
-        account_id: uuid.UUID,
-        organization_id: uuid.UUID,
-        module_id: str,
-        status: str,
-    ) -> bool:
+    async def set_module_role(
+        self, account_id: uuid.UUID, organization_id: uuid.UUID, module_id: str, role_key: str
+    ) -> None:
+        """Give the account this role in the module, replacing any earlier one."""
         membership = await self.get_module_membership(account_id, organization_id, module_id)
         if membership is None:
-            return False
-        membership.status = status
-        await self.session.flush()
-        return True
-
-    async def add_module_role(self, role: ModuleRole) -> ModuleRole:
-        self.session.add(role)
-        await self.session.flush()
-        return role
-
-    async def add_module_role_permission(
-        self, permission: ModuleRolePermission
-    ) -> ModuleRolePermission:
-        self.session.add(permission)
-        await self.session.flush()
-        return permission
-
-    async def list_module_roles(
-        self, organization_id: uuid.UUID, module_id: str
-    ) -> Sequence[ModuleRole]:
-        result = await self.session.scalars(
-            select(ModuleRole)
-            .where(
-                ModuleRole.organization_id == organization_id,
-                ModuleRole.module_id == module_id,
+            await self.add_module_membership(
+                ModuleMembership(
+                    account_id=account_id,
+                    organization_id=organization_id,
+                    module_id=module_id,
+                    role_key=role_key,
+                    status="active",
+                )
             )
-            .order_by(ModuleRole.name, ModuleRole.id)
-        )
-        return result.all()
-
-    async def get_module_role_by_id(
-        self, organization_id: uuid.UUID, module_id: str, role_id: uuid.UUID
-    ) -> ModuleRole | None:
-        result = await self.session.execute(
-            select(ModuleRole).where(
-                ModuleRole.organization_id == organization_id,
-                ModuleRole.module_id == module_id,
-                ModuleRole.id == role_id,
-            )
-        )
-        return result.scalar_one_or_none()
-
-    async def module_role_permissions(self, role_id: uuid.UUID) -> frozenset[str]:
-        rows = await self.session.scalars(
-            select(ModuleRolePermission.permission).where(ModuleRolePermission.role_id == role_id)
-        )
-        return frozenset(rows.all())
-
-    async def get_module_role(
-        self, organization_id: uuid.UUID, module_id: str, name: str
-    ) -> ModuleRole | None:
-        result = await self.session.execute(
-            select(ModuleRole).where(
-                ModuleRole.organization_id == organization_id,
-                ModuleRole.module_id == module_id,
-                ModuleRole.name == name,
-            )
-        )
-        return result.scalar_one_or_none()
-
-    async def list_module_members(
-        self, organization_id: uuid.UUID, module_id: str, *, limit: int, offset: int
-    ) -> tuple[Sequence[Any], int]:
-        membership_join = (ModuleMembership.account_id == User.account_id) & (
-            ModuleMembership.organization_id == User.organization_id
-        )
-        filters = (
-            User.organization_id == organization_id,
-            ModuleMembership.organization_id == organization_id,
-            ModuleMembership.module_id == module_id,
-        )
-        total = (
-            await self.session.scalar(
-                select(func.count())
-                .select_from(User)
-                .join(ModuleMembership, membership_join)
-                .where(*filters)
-            )
-            or 0
-        )
-        rows = await self.session.execute(
-            select(
-                User.id,
-                User.name,
-                User.email,
-                ModuleMembership.role_id,
-                ModuleRole.name,
-                ModuleMembership.status,
-            )
-            .join(ModuleMembership, membership_join)
-            .outerjoin(ModuleRole, ModuleRole.id == ModuleMembership.role_id)
-            .where(*filters)
-            .order_by(User.name, User.id)
-            .limit(limit)
-            .offset(offset)
-        )
-        return rows.all(), total
+        else:
+            membership.role_key = role_key
+            membership.status = "active"
+            await self.session.flush()
 
     async def delete_module_membership(self, membership: ModuleMembership) -> None:
         await self.session.delete(membership)
         await self.session.flush()
 
-    async def module_role_permission_count(self, role_id: uuid.UUID) -> int:
-        count = await self.session.scalar(
-            select(func.count())
-            .select_from(ModuleRolePermission)
-            .where(ModuleRolePermission.role_id == role_id)
+    # --- paid modules --------------------------------------------------------------------------
+
+    async def subscribed_modules(self, organization_id: uuid.UUID) -> frozenset[str]:
+        rows = await self.session.scalars(
+            select(OrganizationModule.module_id).where(
+                OrganizationModule.organization_id == organization_id,
+                OrganizationModule.status == "active",
+            )
         )
-        return count or 0
+        return frozenset(rows.all())
+
+    async def list_organization_modules(
+        self, organization_id: uuid.UUID
+    ) -> Sequence[OrganizationModule]:
+        result = await self.session.scalars(
+            select(OrganizationModule)
+            .where(OrganizationModule.organization_id == organization_id)
+            .order_by(OrganizationModule.module_id)
+        )
+        return result.all()
+
+    async def add_organization_module(self, module: OrganizationModule) -> OrganizationModule:
+        self.session.add(module)
+        await self.session.flush()
+        return module
 
     async def project_permissions(
         self,
@@ -585,8 +514,9 @@ class AuthRepository:
                 User.id.label("id"),
                 User.name.label("name"),
                 cast(User.email, User.email.type).label("email"),
-                User.role_id.label("role_id"),
-                Role.name.label("role_name"),
+                Role.is_system.label("is_org_admin"),
+                User.account_id.label("account_id"),
+                cast(null(), JSONB).label("module_roles"),
                 User.status.label("status"),
                 User.last_login_at.label("last_login_at"),
                 cast(null(), DateTime(timezone=True)).label("expires_at"),
@@ -601,8 +531,9 @@ class AuthRepository:
                 Invitation.id,
                 func.coalesce(Invitation.name, "").label("name"),
                 cast(Invitation.email, Invitation.email.type).label("email"),
-                Invitation.role_id,
-                Role.name.label("role_name"),
+                Role.is_system.label("is_org_admin"),
+                cast(null(), Uuid).label("account_id"),
+                Invitation.module_roles.label("module_roles"),
                 literal("invited").label("status"),
                 cast(null(), DateTime(timezone=True)).label("last_login_at"),
                 Invitation.expires_at.label("expires_at"),
