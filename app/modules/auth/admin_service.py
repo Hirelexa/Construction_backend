@@ -2,7 +2,7 @@
 
 Rules enforced here, in the service layer, so a router or a future job cannot bypass them:
 - Nobody changes their own access or status, and only an organization admin touches one.
-- Module roles are pre-defined (catalogue.py) and only in modules the organization pays for.
+- Module roles are pre-defined (catalogue.py) and only in modules enabled for the organization.
 - The last active organization admin can never be demoted, suspended or deleted (the admin rows are
   locked FOR UPDATE, so two admins removing each other at once cannot leave zero).
 Everything is scoped to the caller's organization.
@@ -152,15 +152,15 @@ class AdminService:
         client: ClientInfo,
     ) -> None:
         org = actor.organization.id
-        subscribed = await self.repo.subscribed_modules(org)
+        enabled = await self.repo.enabled_modules(org)
         problems = [
-            {"field": f"module_roles.{m}", "message": "Not in your organization's plan."}
+            {"field": f"module_roles.{m}", "message": "Not enabled for your organization."}
             for m, key in module_roles.items()
-            if key is not None and m not in subscribed
+            if key is not None and m not in enabled
         ] + [
             {"field": f"module_roles.{m}", "message": f"Unknown role: {key}"}
             for m, key in module_roles.items()
-            if key is not None and m in subscribed and not is_valid_role(m, key)
+            if key is not None and m in enabled and not is_valid_role(m, key)
         ]
         if problems:
             raise UnprocessableError("Check the module roles.", details=problems)

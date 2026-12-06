@@ -33,6 +33,7 @@ from tests.finance_support import (
     post,
     raise_invoice,
 )
+from tests.test_inventory_api import give_crm_role
 
 world = fx.world
 accounts = fx.accounts
@@ -479,6 +480,7 @@ async def test_closing_a_month_needs_every_line_matched_a_second_person_and_a_fi
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
     bank = await loaded(api, session, app_role)
+    await give_crm_role(api, PM, "accounts_executive")  # works the books, may not close a month
     body = {"action": "close", "bank_account_id": bank.id, "month": str(PREV)}
 
     async def close(who: str) -> Any:
@@ -616,6 +618,7 @@ async def test_reconciliation_needs_its_permission_and_is_scoped_to_the_organiza
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
     bank = await loaded(api, session, app_role)
+    await give_crm_role(api, PM, "accounts_executive")  # works the books, may not reconcile
     for who in (PM, VIEWER, fx.SALES):
         assert (await upload(api, bank, csv_of(*LINES), who=who)).status_code == 403
         response = await call(

@@ -537,7 +537,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     register.add_argument(
         "--modules",
         default=",".join(MODULE_IDS),
-        help=f"comma-separated paid modules ({', '.join(MODULE_IDS)})",
+        help=f"comma-separated modules to enable ({', '.join(MODULE_IDS)})",
     )
     listing = commands.add_parser("access-requests", help="list the requests from the form")
     listing.add_argument("--status", choices=["pending", "approved", "rejected"], default="pending")

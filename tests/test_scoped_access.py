@@ -70,7 +70,7 @@ async def test_module_revocation_removes_module_access(
     assert await repo.module_roles_of(user.account_id, organization.id) == {"hrms": "hr_manager"}
 
 
-async def test_available_modules_follow_the_paid_modules(identity: IdentityService) -> None:
+async def test_available_modules_follow_the_enabled_modules(identity: IdentityService) -> None:
     organization = await identity.create_organization("Module Landing", SYSTEM, modules=["crm"])
     user = await identity.create_user(
         organization.id,
@@ -85,11 +85,11 @@ async def test_available_modules_follow_the_paid_modules(identity: IdentityServi
 
     repo = AuthRepository(identity.session)
     roles = await repo.module_roles_of(user.account_id, organization.id)
-    subscribed = await repo.subscribed_modules(organization.id)
-    assert subscribed == {"crm"}
-    held = resolve(roles, subscribed, is_org_admin=False)
+    enabled = await repo.enabled_modules(organization.id)
+    assert enabled == {"crm"}
+    held = resolve(roles, enabled, is_org_admin=False)
     assert "sales:view" in held
-    assert not {p for p in held if p.startswith("hrms:")}  # has an HRMS role, HRMS not paid for
+    assert not {p for p in held if p.startswith("hrms:")}  # has an HRMS role, HRMS not enabled
 
 
 async def test_project_revocation_removes_project_access(

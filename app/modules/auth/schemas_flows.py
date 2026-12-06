@@ -67,7 +67,7 @@ class OrganizationRegistration(Strict):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
     admin_name: PersonName
     admin_email: EmailAddress
-    # The modules the company pays for.
+    # The modules enabled for the company.
     modules: list[Literal["crm", "hrms"]] = Field(default=["crm", "hrms"], min_length=1)
 
 

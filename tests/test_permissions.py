@@ -170,7 +170,7 @@ def test_key_role_boundaries() -> None:
     assert not {"partners:commission_pay", "partners:reveal_bank"} & role("crm", "partner_manager")
 
 
-def test_resolve_counts_only_paid_modules_and_adds_admin_keys() -> None:
+def test_resolve_counts_only_enabled_modules_and_adds_admin_keys() -> None:
     roles = {"crm": "sales_executive", "hrms": "hr_viewer"}
     both = resolve(roles, frozenset({"crm", "hrms"}), is_org_admin=False)
     assert "hrms:view" in both

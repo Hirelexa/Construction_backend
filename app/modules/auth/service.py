@@ -80,7 +80,7 @@ class IdentityService:
         modules: Sequence[str] = MODULE_IDS,
         commit: bool = True,
     ) -> Organization:
-        """Create an organization with its two organization roles and its paid modules.
+        """Create an organization with its two organization roles and its enabled modules.
 
         ``commit=False`` joins the caller's transaction (support registration creates the
         invitation and idempotency record too)."""

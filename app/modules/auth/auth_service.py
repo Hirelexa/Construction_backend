@@ -61,14 +61,14 @@ class AuthContext:
     session_id: uuid.UUID
     account: Account | None = None
     is_org_admin: bool = False
-    # Modules the organization currently pays for, and the caller's role key in each module.
-    subscribed_modules: frozenset[str] = frozenset()
+    # Modules enabled for the organization, and the caller's role key in each module.
+    enabled_modules: frozenset[str] = frozenset()
     module_roles: dict[str, str] = field(default_factory=dict)
 
     @property
     def modules(self) -> frozenset[str]:
-        """Modules the caller can open: paid for and holding a role there."""
-        return frozenset(m for m in self.module_roles if m in self.subscribed_modules)
+        """Modules the caller can open: enabled and holding a role there."""
+        return frozenset(m for m in self.module_roles if m in self.enabled_modules)
 
     def audit(self, *, ip: str | None = None, request_id: str | None = None) -> AuditContext:
         return AuditContext(
@@ -368,7 +368,7 @@ class AuthService:
     ) -> AuthContext:
         """Resolve what the caller may do from the current database state."""
         is_org_admin = user.role is not None and user.role.is_system
-        subscribed = await self.repo.subscribed_modules(organization.id)
+        enabled = await self.repo.enabled_modules(organization.id)
         module_roles = (
             await self.repo.module_roles_of(account.id, organization.id)
             if account is not None
@@ -377,11 +377,11 @@ class AuthService:
         return AuthContext(
             user=user,
             organization=organization,
-            permissions=resolve(module_roles, subscribed, is_org_admin=is_org_admin),
+            permissions=resolve(module_roles, enabled, is_org_admin=is_org_admin),
             session_id=session_id,
             account=account,
             is_org_admin=is_org_admin,
-            subscribed_modules=subscribed,
+            enabled_modules=enabled,
             module_roles=module_roles,
         )
 

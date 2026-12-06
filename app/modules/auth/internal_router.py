@@ -82,7 +82,7 @@ async def register_organization(
     sender: EmailSenderDep,
     idempotency_key: Annotated[str | None, Header()] = None,
 ) -> OrganizationRegistered:
-    """Create an organization with its paid modules and invite its first admin. Retry-safe."""
+    """Create an organization with its modules and invite its first admin. Retry-safe."""
     if idempotency_key is None or not _IDEMPOTENCY_KEY.match(idempotency_key):
         raise UnprocessableError(
             "An Idempotency-Key header of 8 to 100 letters, digits, '-' or '_' is required."
@@ -108,7 +108,7 @@ async def register_organization(
 async def list_organization_modules(
     organization_id: uuid.UUID, support: SupportDep, key_id: SupportKeyDep
 ) -> list[OrganizationModuleOut]:
-    """The modules the organization pays for (active) or used to (suspended)."""
+    """The organization's modules: enabled (active) or switched off (suspended)."""
     rows = await support.list_modules(organization_id)
     return [OrganizationModuleOut(module_id=m.module_id, status=m.status) for m in rows]
 
@@ -121,7 +121,7 @@ async def set_organization_modules(
     key_id: SupportKeyDep,
     client: ClientDep,
 ) -> list[OrganizationModuleOut]:
-    """Set exactly which modules the organization pays for. Removed ones are suspended."""
+    """Set exactly which modules are enabled. Removed ones are suspended."""
     rows = await support.set_modules(
         organization_id, data.modules, key_id=key_id, ip=client.ip, request_id=client.request_id
     )

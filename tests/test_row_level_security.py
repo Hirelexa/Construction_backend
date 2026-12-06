@@ -14,7 +14,15 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.db.tenancy import bind_login_email, bind_tenant, clear_bindings
-from app.modules.auth.models import AuditLog, Organization, Role, RolePermission, User
+from app.modules.auth.models import (
+    AuditLog,
+    ModuleMembership,
+    Organization,
+    OrganizationModule,
+    Role,
+    RolePermission,
+    User,
+)
 from app.modules.auth.service import AuditContext, IdentityService
 from tests.conftest import AppRole
 from tests.support import GOOD_PASSWORD, SYSTEM
@@ -86,20 +94,22 @@ async def test_each_organization_sees_only_its_own_rows_even_without_a_filter(
     assert {o.id for o in (await session.scalars(select(Organization))).all()} == {tenants.a}
     roles = (await session.scalars(select(Role))).all()
     assert {r.organization_id for r in roles} == {tenants.a}
-    assert len(roles) == 5
+    assert len(roles) == 2  # Administrator and Member
     audit = (await session.scalars(select(AuditLog))).all()
     assert audit
     assert {e.organization_id for e in audit} == {tenants.a}
 
 
-async def test_role_permissions_follow_their_role(
+async def test_module_rows_follow_their_organization(
     session: AsyncSession, app_role: AppRole, tenants: Tenants
 ) -> None:
     await as_tenant(session, app_role, tenants.a)
-    rows = (await session.scalars(select(RolePermission))).all()
-    own_roles = {r.id for r in (await session.scalars(select(Role))).all()}
-    assert rows
-    assert {r.role_id for r in rows} <= own_roles
+    modules = (await session.scalars(select(OrganizationModule))).all()
+    assert modules
+    assert {m.organization_id for m in modules} == {tenants.a}
+    memberships = (await session.scalars(select(ModuleMembership))).all()
+    assert memberships
+    assert {m.organization_id for m in memberships} == {tenants.a}
 
 
 async def test_switching_organization_switches_what_is_visible(
@@ -139,7 +149,7 @@ async def test_a_user_cannot_be_created_in_another_organization(
     session: AsyncSession, app_role: AppRole, tenants: Tenants
 ) -> None:
     await as_tenant(session, app_role, tenants.a)
-    role = (await session.scalars(select(Role).where(Role.name == "Viewer"))).one()
+    role = (await session.scalars(select(Role).where(Role.name == "Member"))).one()
     session.add(
         User(
             organization_id=tenants.b,  # the other tenant

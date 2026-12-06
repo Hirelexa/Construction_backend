@@ -129,11 +129,11 @@ async def test_creating_a_user_writes_an_audit_entry_without_the_password(
     assert "argon2" not in dump
 
 
-async def test_a_new_organization_gets_its_paid_modules_and_two_roles(
+async def test_a_new_organization_gets_its_modules_and_two_roles(
     identity: IdentityService, session: AsyncSession
 ) -> None:
     org = await identity.create_organization("Acme Builders", SYSTEM, modules=["crm"])
-    assert await identity.repo.subscribed_modules(org.id) == {"crm"}
+    assert await identity.repo.enabled_modules(org.id) == {"crm"}
     names = await session.scalars(select(Role.name).where(Role.organization_id == org.id))
     assert sorted(names.all()) == ["Administrator", "Member"]
     with pytest.raises(UnprocessableError):

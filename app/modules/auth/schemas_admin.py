@@ -24,7 +24,7 @@ class CatalogueModuleOut(BaseModel):
 
 
 class AccessCatalogueOut(BaseModel):
-    """The organization's paid modules and the pre-defined roles in each, for the dropdowns."""
+    """The organization's enabled modules and the pre-defined roles in each, for the dropdowns."""
 
     modules: list[CatalogueModuleOut]
 

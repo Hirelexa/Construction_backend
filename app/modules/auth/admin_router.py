@@ -79,7 +79,7 @@ async def member_out(user: User, session: Any) -> MemberOut:
 async def access_catalogue(
     context: Annotated[AuthContext, ReadUsers],
 ) -> AccessCatalogueOut:
-    """The paid modules and their pre-defined roles: what the invite and edit dropdowns offer."""
+    """The enabled modules and their pre-defined roles: what the invite and edit dropdowns offer."""
     return AccessCatalogueOut(
         modules=[
             CatalogueModuleOut(
@@ -96,7 +96,7 @@ async def access_catalogue(
                 ],
             )
             for module in MODULES
-            if module.id in context.subscribed_modules
+            if module.id in context.enabled_modules
         ]
     )
 

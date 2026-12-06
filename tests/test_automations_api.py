@@ -34,6 +34,7 @@ from tests.test_inventory_api import (  # noqa: F401  (fixtures)
     api,
     build_site,
     call,
+    give_crm_role,
     ok,
     open_all,
     tamper,
@@ -682,6 +683,8 @@ async def test_preview_says_who_would_be_caught_and_writes_nothing(
         include_existing=True,
     )
     path = site.path(f"{A}/{saved['id']}/preview")
+    # A marketing executive may preview, but sees only the leads they may open (none of these).
+    await give_crm_role(api, VIEWER, "marketing_executive")
     assert (await ok(await call(api, "POST", path, VIEWER)))["count"] == 2
     arrivals = {**rule, "trigger_type": "lead_created", "trigger_config": {}}
     events = await ok(await call(api, "POST", site.path(f"{A}/preview"), json=arrivals))
@@ -787,6 +790,7 @@ async def test_run_history_names_follow_lead_visibility(api: AsyncClient, site: 
     await run_now(api, site, auto)
     by_admin = {r["lead_id"]: r["lead_name"] for r in await history(api, site, auto)}
     assert by_admin == {mine: "Lead1 Rao", theirs: "Lead2 Rao"}
+    await give_crm_role(api, VIEWER, "marketing_executive")  # may not see everyone's leads
     by_viewer = {r["lead_id"]: r["lead_name"] for r in await history(api, site, auto, who=VIEWER)}
     assert by_viewer == {mine: None, theirs: None}  # no lead of the viewer's own
 

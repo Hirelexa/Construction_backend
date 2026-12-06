@@ -233,7 +233,7 @@ async def test_approving_creates_the_organization_and_invites_the_requester(
     # One invitation, to the person who asked, naming the company they asked for.
     assert [e.to for e in outbox.sent] == [ASKER]
     assert "Acme Builders" in outbox.sent[0].subject
-    assert "Administrator" in outbox.sent[0].text
+    assert "Organization admin" in outbox.sent[0].text
 
     # ... which they accept, and then sign in as the organization's Administrator.
     accepted = await accept(api, outbox.token(), name="Olivia Owner")

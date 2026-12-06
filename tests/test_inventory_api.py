@@ -102,6 +102,14 @@ async def ok(response: Response, code: int = 200) -> Any:
     return response.json() if response.content else None
 
 
+async def give_crm_role(api: AsyncClient, email: str, role_key: str) -> None:
+    """The organization admin gives ``email`` another pre-defined CRM role (catalogue.py)."""
+    found = await ok(await call(api, "GET", f"/admin/users?limit=100&q={email.split('@')[0]}"))
+    user_id = next(u["id"] for u in found["items"] if u["email"] == email)
+    path = f"/admin/users/{user_id}"
+    await ok(await call(api, "PATCH", path, json={"module_roles": {"crm": role_key}}))
+
+
 # --- a small project with real structure -------------------------------------------------------
 
 UNITS = [

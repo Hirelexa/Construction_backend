@@ -4,7 +4,7 @@
 - The token is 32 random bytes, stored only as a SHA-256, single use, valid 7 days. The emailed link
   puts it in the URL fragment so it never reaches server logs or Referer headers.
 - At most one open invitation per email and organization: inviting again revokes the old one.
-- Roles are pre-defined (catalogue.py) and must be in a module the organization pays for. Only an
+- Roles are pre-defined (catalogue.py) and must be in a module enabled for the organization. Only an
   organization admin can invite an organization admin.
 - Accepting is one atomic UPDATE; two simultaneous clicks create one user, not two.
 """
@@ -73,16 +73,16 @@ class InvitationService:
     async def check_module_roles(
         self, organization_id: uuid.UUID, module_roles: dict[str, str]
     ) -> None:
-        """Every role must exist and be in a module the organization pays for."""
-        subscribed = await self.repo.subscribed_modules(organization_id)
+        """Every role must exist and be in a module enabled for the organization."""
+        enabled = await self.repo.enabled_modules(organization_id)
         problems = [
-            {"field": f"module_roles.{module_id}", "message": "Not in your organization's plan."}
+            {"field": f"module_roles.{module_id}", "message": "Not enabled for your organization."}
             for module_id in module_roles
-            if module_id not in subscribed
+            if module_id not in enabled
         ] + [
             {"field": f"module_roles.{module_id}", "message": f"Unknown role: {role_key}"}
             for module_id, role_key in module_roles.items()
-            if module_id in subscribed and not is_valid_role(module_id, role_key)
+            if module_id in enabled and not is_valid_role(module_id, role_key)
         ]
         if problems:
             raise UnprocessableError("Check the module roles.", details=problems)

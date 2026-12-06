@@ -17,7 +17,7 @@ from app.core.config import Settings
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.modules.auth.auth_service import AuthContext, AuthService, ClientInfo
 from app.modules.auth.catalogue import MODULE_IDS, module_of
-from app.modules.auth.errors import ModuleNotSubscribedError
+from app.modules.auth.errors import ModuleNotEnabledError
 from app.modules.auth.permissions import unknown_permissions
 from app.modules.auth.repository import AuthRepository
 
@@ -104,17 +104,17 @@ async def record_audit(
     )
 
 
-def _check_subscribed(context: AuthContext, keys: set[str]) -> None:
-    """403 ``module_not_subscribed`` when every listed key is in a module the company lacks."""
+def _check_enabled(context: AuthContext, keys: set[str]) -> None:
+    """403 ``module_not_enabled`` when every listed key is in a module the organization lacks."""
     modules = {module_of(k) for k in keys} - {None}
-    if modules and not modules & context.subscribed_modules:
-        raise ModuleNotSubscribedError
+    if modules and not modules & context.enabled_modules:
+        raise ModuleNotEnabledError
 
 
 def require_permission(*needed: str) -> Any:
     """Dependency factory: the caller must hold every listed permission.
 
-    Permissions already reflect the paid modules (catalogue.resolve). Unknown keys fail at import
+    Permissions already reflect the enabled modules (catalogue.resolve). Unknown keys fail at import
     time, so a typo can never silently allow or deny everything.
     """
     if not needed:
@@ -124,7 +124,7 @@ def require_permission(*needed: str) -> Any:
 
     async def check(context: CurrentAuth) -> AuthContext:
         if not set(needed) <= context.permissions:
-            _check_subscribed(context, set(needed))
+            _check_enabled(context, set(needed))
             raise ForbiddenError
         return context
 
@@ -140,7 +140,7 @@ def require_any_permission(*options: str) -> Any:
 
     async def check(context: CurrentAuth) -> AuthContext:
         if not set(options) & context.permissions:
-            _check_subscribed(context, set(options))
+            _check_enabled(context, set(options))
             raise ForbiddenError
         return context
 

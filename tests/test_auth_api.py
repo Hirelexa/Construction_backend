@@ -165,7 +165,7 @@ async def test_login_returns_a_session_the_user_and_their_permissions(api: Async
     assert body["user"]["organization"]["name"] == "Acme Builders"
     assert body["user"]["permissions"] == sorted(ALL_PERMISSIONS)  # org admin + both admin roles
     assert body["user"]["is_org_admin"] is True
-    assert body["user"]["subscribed_modules"] == ["crm", "hrms"]
+    assert body["user"]["enabled_modules"] == ["crm", "hrms"]
     assert body["user"]["modules"] == ["crm", "hrms"]
     assert body["user"]["module_roles"] == {"crm": "crm_admin", "hrms": "hr_admin"}
     assert "password" not in response.text.lower()
@@ -412,9 +412,9 @@ async def test_a_role_change_applies_to_the_token_already_issued(
     assert shrunk["module_roles"]["crm"] == "sales_executive"
     assert "finance:view" not in shrunk["permissions"]
     await session.execute(text("update organization_modules set status = 'suspended'"))
-    unpaid = (await me(client, token)).json()
-    assert unpaid["modules"] == []
-    assert set(unpaid["permissions"]) == ADMIN_PERMISSIONS  # still the organization admin
+    disabled = (await me(client, token)).json()
+    assert disabled["modules"] == []
+    assert set(disabled["permissions"]) == ADMIN_PERMISSIONS  # still the organization admin
 
 
 async def test_suspending_a_user_stops_a_token_that_is_still_valid(

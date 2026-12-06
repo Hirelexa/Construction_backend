@@ -73,9 +73,9 @@ class SupportService:
         request_id: str | None,
         modules: Sequence[str] = MODULE_IDS,
     ) -> tuple[int, dict[str, Any], Email | None]:
-        """Create the organization with its paid modules and invite its first admin.
+        """Create the organization with its enabled modules and invite its first admin.
 
-        The first admin is an organization admin with the admin role of every paid module.
+        The first admin is an organization admin with the admin role of every enabled module.
 
         Returns the HTTP status, the response body and the email to send after the commit (None
         when this was a retry of a request that already succeeded).
@@ -173,7 +173,7 @@ class SupportService:
         request_id: str | None,
     ) -> list[OrganizationModule]:
         """Make exactly ``modules`` active. A removed module is suspended, not deleted, so its users
-        keep their roles and get them back when the module is paid for again."""
+        keep their roles and get them back when the module is enabled again."""
         wanted = set(modules)
         if unknown := wanted - set(MODULE_IDS):
             raise UnprocessableError(f"Unknown module(s): {', '.join(sorted(unknown))}.")

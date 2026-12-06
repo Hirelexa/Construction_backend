@@ -288,7 +288,8 @@ async def test_reveal_returns_the_value_once_audited_and_uncached(api: AsyncClie
     actions = [e["action"] for e in await audit(api)]
     assert actions.count("Revealed PAN") == 1
     assert actions.count("Revealed bank account") == 1
-    # The Project manager can approve partners but not see their bank details.
+    # The Channel Partner Manager can approve partners but not see their bank details.
+    await inventory.give_crm_role(api, PM, "partner_manager")
     denied = await call(
         api, "POST", f"/partners/{p['id']}/actions", PM, json={"action": "reveal_pan"}
     )

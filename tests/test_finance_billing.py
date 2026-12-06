@@ -1001,7 +1001,8 @@ async def test_each_endpoint_needs_its_permission(
             params={"bank_account_id": str(uuid.uuid4())},
         )
     ).status_code == 403
-    # the Project manager works the books but does not reconcile or close a month
+    # someone who works the books (Accounts Executive) does not reconcile or close a month
+    await inv.give_crm_role(api, PM, "accounts_executive")
     assert (
         await call(api, "POST", fin.path("/invoices"), PM, json=invoice_body, headers=keyed)
     ).status_code == 201

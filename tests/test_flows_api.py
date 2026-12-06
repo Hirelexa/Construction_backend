@@ -283,7 +283,7 @@ async def test_the_invited_person_sees_who_invited_them_then_joins(
     assert info.json() == {
         "organization": "Acme Builders",
         "email": ADMIN_EMAIL,
-        "role": "Administrator",
+        "role": "Organization admin, CRM: CRM Admin, HRMS: HR Admin",
         "name": "Olivia Owner",
     }
     joined = await accept(api, token)
@@ -294,7 +294,8 @@ async def test_the_invited_person_sees_who_invited_them_then_joins(
     assert data["user"]["role"]["name"] == "Administrator"
     assert len(data["user"]["permissions"]) > 24
     assert data["user"]["modules"] == ["crm", "hrms"]
-    assert "hrms:view" in data["user"]["module_permissions"]["hrms"]
+    assert data["user"]["module_roles"] == {"crm": "crm_admin", "hrms": "hr_admin"}
+    assert "hrms:view" in data["user"]["permissions"]
     assert "HttpOnly" in next(
         v for v in joined.headers.get_list("set-cookie") if "refresh_token" in v
     )
@@ -546,10 +547,10 @@ async def test_a_person_sees_and_ends_their_own_sessions(api: AsyncClient, outbo
     ).status_code == 404
 
 
-# --- paid modules --------------------------------------------------------------------------------
+# --- enabled modules ------------------------------------------------------------------------------
 
 
-async def test_support_registers_an_organization_with_only_the_modules_it_pays_for(
+async def test_support_registers_an_organization_with_only_its_enabled_modules(
     api: AsyncClient, outbox: Outbox
 ) -> None:
     made = await api.post(
@@ -563,22 +564,22 @@ async def test_support_registers_an_organization_with_only_the_modules_it_pays_f
     joined = await accept(api, outbox.token(), name="Olivia Owner")
     user = joined.json()["user"]
     assert user["is_org_admin"] is True
-    assert user["subscribed_modules"] == ["crm"]
+    assert user["enabled_modules"] == ["crm"]
     assert user["module_roles"] == {"crm": "crm_admin"}
     token = joined.json()["access_token"]
     auth = {"Authorization": f"Bearer {token}"}
 
     hrms = await api.get("/api/v1/hrms/employees", headers=auth)
-    assert (hrms.status_code, hrms.json()["error"]["code"]) == (403, "module_not_subscribed")
+    assert (hrms.status_code, hrms.json()["error"]["code"]) == (403, "module_not_enabled")
 
     listed = await api.get(f"{REGISTER}/{org}/modules", headers=SUPPORT)
     assert listed.json() == [{"module_id": "crm", "status": "active"}]
     both = await api.put(f"{REGISTER}/{org}/modules", json={"modules": ["crm", "hrms"]},
                          headers=SUPPORT)  # fmt: skip
     assert {m["module_id"]: m["status"] for m in both.json()} == {"crm": "active", "hrms": "active"}
-    # Paid for now, but the admin still has to give themselves (or others) an HRMS role.
+    # Enabled now, but the admin still has to give themselves (or others) an HRMS role.
     me = (await api.get("/api/v1/auth/me", headers=auth)).json()
-    assert (me["subscribed_modules"], me["modules"]) == (["crm", "hrms"], ["crm"])
+    assert (me["enabled_modules"], me["modules"]) == (["crm", "hrms"], ["crm"])
 
     dropped = await api.put(f"{REGISTER}/{org}/modules", json={"modules": ["hrms"]},
                             headers=SUPPORT)  # fmt: skip
@@ -588,9 +589,9 @@ async def test_support_registers_an_organization_with_only_the_modules_it_pays_f
     }
     me = (await api.get("/api/v1/auth/me", headers=auth)).json()
     assert me["modules"] == []
-    assert me["module_roles"] == {"crm": "crm_admin"}  # kept for when CRM is paid for again
+    assert me["module_roles"] == {"crm": "crm_admin"}  # kept for when CRM is enabled again
     leads = await api.get("/api/v1/leads/stats", headers=auth)
-    assert leads.json()["error"]["code"] == "module_not_subscribed"
+    assert leads.json()["error"]["code"] == "module_not_enabled"
 
     assert (
         await api.put(f"{REGISTER}/{org}/modules", json={"modules": []}, headers=SUPPORT)

@@ -197,6 +197,7 @@ def test_the_register_command_prints_the_outcome(
         "admin_name": "A B",
         "admin_email": "a@b.test",
         "operator": "support",
+        "modules": ["crm", "hrms"],
     }
 
 

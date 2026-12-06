@@ -207,9 +207,9 @@ class AuthRepository:
         await self.session.delete(membership)
         await self.session.flush()
 
-    # --- paid modules --------------------------------------------------------------------------
+    # --- enabled modules ------------------------------------------------------------------------
 
-    async def subscribed_modules(self, organization_id: uuid.UUID) -> frozenset[str]:
+    async def enabled_modules(self, organization_id: uuid.UUID) -> frozenset[str]:
         rows = await self.session.scalars(
             select(OrganizationModule.module_id).where(
                 OrganizationModule.organization_id == organization_id,

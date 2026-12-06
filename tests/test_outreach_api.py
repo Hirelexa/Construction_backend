@@ -623,14 +623,14 @@ async def test_permissions(api: AsyncClient, site: Setup) -> None:
     await ok(await send(api, site, p.campaign, "whatsapp", whatsapp["id"], who=PM))
     path = site.path(f"/lead-campaigns/{p.campaign}/messages")
     assert (await call(api, "GET", path, SALES)).status_code == 403
-    # The viewer sees the counts and the rows, but names only of leads they may open.
+    # Management (read-only) sees the counts, the rows and every lead's name (sales:view_all).
     seen = await messages(api, site, p.campaign, who=VIEWER)
     assert seen["sent_from_app"]["sent"] == 1
-    assert {m["lead_name"] for m in seen["items"]} == {None}
+    assert "Asha Rao" in {m["lead_name"] for m in seen["items"]}
     assert "Asha Rao" in {m["lead_name"] for m in (await messages(api, site, p.campaign))["items"]}
 
     # Consents: reading needs sales:view and a lead the caller may open; changing sales:edit.
-    assert (await call(api, "GET", site.path(f"/leads/{p.a}/consents"), VIEWER)).status_code == 404
+    assert (await call(api, "GET", site.path(f"/leads/{p.a}/consents"), VIEWER)).status_code == 200
     assert (await consent(api, site, p.a, "sms", "opted_out", who=VIEWER)).status_code == 403
     assert (await consent(api, site, p.a, "sms", "opted_out", who=SALES)).status_code == 404
     own = await lead(api, site, "+919876501009", "Gita", who=SALES)

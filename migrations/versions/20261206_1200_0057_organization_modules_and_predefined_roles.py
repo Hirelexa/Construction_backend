@@ -1,6 +1,6 @@
-"""paid modules and pre-defined module roles
+"""organization modules and pre-defined module roles
 
-Companies pay for modules (organization_modules). A user's access inside a module is one
+Each organization has enabled modules (organization_modules). A user's access inside a module is one
 pre-defined role key from app/modules/auth/catalogue.py (module_memberships.role_key), so the
 per-organization module_roles tables go. Organization roles shrink to Administrator and Member.
 
@@ -41,7 +41,7 @@ def _legacy_values() -> str:
 
 
 def upgrade() -> None:
-    # --- paid modules ------------------------------------------------------------------------
+    # --- enabled modules ----------------------------------------------------------------------
     op.create_table(
         "organization_modules",
         sa.Column("organization_id", sa.Uuid(), nullable=False),

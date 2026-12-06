@@ -1,11 +1,12 @@
-"""Paid modules and the pre-defined roles inside each one.
+"""Modules and the pre-defined roles inside each one.
 
-A company pays for modules (``organization_modules``). Inside a paid module each user holds at most
+Each organization has modules enabled (``organization_modules``). Inside an enabled module each user
+holds at most
 one of the roles below (``module_memberships.role_key``). Roles are code, not data: an organization
 admin picks one from a list and cannot create or edit roles, so a role's meaning is the same for
 every company and improves for all of them when it changes here.
 
-What a user may do = the permissions of their role in every module the company currently pays for,
+What a user may do = the permissions of their role in every module enabled for the organization,
 plus the administration permissions when they are an organization admin.
 """
 
@@ -85,7 +86,7 @@ ROLES: dict[str, tuple[RoleDef, ...]] = {
         RoleDef(
             "sales_executive",
             "Sales Executive",
-            "Works their own leads, holds and books units.",
+            "Works their own leads, holds and books units (with the buyers' details).",
             _keys(
                 "sales:view",
                 "sales:edit",
@@ -95,6 +96,7 @@ ROLES: dict[str, tuple[RoleDef, ...]] = {
                 "inventory:hold",
                 "inventory:book",
                 "owners:view",
+                "owners:edit",  # a booking saves its applicants
                 "dashboard:view",
             ),
         ),
@@ -157,7 +159,7 @@ ROLES: dict[str, tuple[RoleDef, ...]] = {
         RoleDef(
             "partner_manager",
             "Channel Partner Manager",
-            "Brokers and channel partners. Paying commission stays with the CRM Admin.",
+            "Brokers and channel partners. Commission payouts stay with the CRM Admin.",
             _keys("partners:view", "partners:manage", "partners:approve", "sales:view"),
         ),
     ),
@@ -215,7 +217,7 @@ _ROLE_INDEX: dict[tuple[str, str], RoleDef] = {
     (module_id, role.key): role for module_id, roles in ROLES.items() for role in roles
 }
 
-# The roles a company's first admin gets in each paid module.
+# The roles a company's first admin gets in each enabled module.
 ADMIN_ROLE_KEYS: dict[str, str] = {"crm": "crm_admin", "hrms": "hr_admin"}
 
 
@@ -233,12 +235,12 @@ def role_keys_with(permission: str) -> list[tuple[str, str]]:
 
 
 def resolve(
-    module_roles: dict[str, str], subscribed: frozenset[str], *, is_org_admin: bool
+    module_roles: dict[str, str], enabled: frozenset[str], *, is_org_admin: bool
 ) -> frozenset[str]:
-    """The permissions of one user: their role in each paid module, plus admin keys."""
+    """The permissions of one user: their role in each enabled module, plus admin keys."""
     held: set[str] = set(ADMIN_PERMISSIONS) if is_org_admin else set()
     for module_id, role_key in module_roles.items():
-        if module_id not in subscribed:
+        if module_id not in enabled:
             continue
         role = get_role(module_id, role_key)
         if role is not None:

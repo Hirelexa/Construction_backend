@@ -131,7 +131,7 @@ class OrganizationMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class OrganizationModule(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A module the organization pays for. Suspended keeps the users' roles but hides the module."""
+    """A module enabled for the organization. Suspended keeps the users' roles but hides it."""
 
     __tablename__ = "organization_modules"
     __table_args__ = (

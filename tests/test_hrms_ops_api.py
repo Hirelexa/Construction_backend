@@ -45,6 +45,10 @@ async def client(
         await identity.create_user(
             org.id,
             role_name=role,
+            # The project manager here has all of HRMS (HR Admin), as the old role did.
+            module_roles={"crm": "crm_admin", "hrms": "hr_admin"}
+            if role == "Project manager"
+            else None,
             email=email,
             name="HRMS Test User",
             password=GOOD_PASSWORD,
@@ -795,9 +799,7 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
         )
     ).json()
 
-    roles_res = await client.get("/api/v1/admin/roles")
-    assert roles_res.status_code == 200
-    viewer_role = next(r for r in roles_res.json() if r["name"] == "Viewer")
+    employee_access = {"hrms": "employee"}
 
     # Missing email -> 422
     no_email = await client.post(
@@ -805,7 +807,7 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
         json={
             "full_name": "No Email",
             "joined_on": "2026-12-01",
-            "invite_role_id": viewer_role["id"],
+            "invite_module_roles": employee_access,
         },
     )
     assert no_email.status_code == 422
@@ -817,7 +819,7 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
             "full_name": "Suraz",
             "email": "suraz@acme.test",
             "joined_on": "2026-12-01",
-            "invite_role_id": viewer_role["id"],
+            "invite_module_roles": employee_access,
         },
     )
     assert created.status_code == 201, created.text
@@ -857,8 +859,8 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
     assert refreshed.status_code == 200
     assert refreshed.json()["has_login"] is True
     assert refreshed.json()["user_email"] == "suraz@acme.test"
-    assert refreshed.json()["user_role_id"] == viewer_role["id"]
-    assert refreshed.json()["user_role_name"] == "Viewer"
+    assert refreshed.json()["user_role_id"] is not None
+    assert refreshed.json()["user_role_name"] == "Member"
 
     # Existing unlinked employee can also be invited on PATCH
     existing = await client.post(
@@ -868,7 +870,7 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
     assert existing.status_code == 201
     patched = await client.patch(
         f"{BASE}/employees/{existing.json()['id']}",
-        json={"invite_role_id": viewer_role["id"]},
+        json={"invite_module_roles": employee_access},
     )
     assert patched.status_code == 200, patched.text
     assert len(re.findall(r"#token=([A-Za-z0-9_-]+)", caplog.text)) >= 2

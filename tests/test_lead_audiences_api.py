@@ -328,9 +328,9 @@ async def test_counts_follow_lead_visibility(api: AsyncClient, site: Setup) -> N
     a, b, _ = await three_leads(api, site)
     expo = await make_list(api, site)
     await add_members(api, site, expo["id"], [a, b])
-    # The viewer owns none of these leads and may not see all leads.
-    assert (await get_list(api, site, expo["id"], VIEWER))["member_count"] == 0
-    assert await members(api, site, f"list_id={expo['id']}", VIEWER) == []
+    # Management (read-only) may see every lead, so every member counts for them.
+    assert (await get_list(api, site, expo["id"], VIEWER))["member_count"] == 2
+    assert len(await members(api, site, f"list_id={expo['id']}", VIEWER)) == 2
     assert (await get_list(api, site, expo["id"]))["member_count"] == 2
 
 

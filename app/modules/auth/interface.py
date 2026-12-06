@@ -28,7 +28,7 @@ async def active_user_ids_with_permission(
     """The active users of the organization who hold ``permission``.
 
     Administration keys belong to organization admins; module keys to the users whose role in a
-    module the organization pays for includes the key (catalogue.py).
+    module enabled for the organization includes the key (catalogue.py).
     """
     if not is_valid_permission(permission):
         raise ValueError(f"unknown permission: {permission}")

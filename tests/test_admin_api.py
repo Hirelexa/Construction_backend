@@ -131,7 +131,7 @@ async def test_custom_role_endpoints_are_gone(api: AsyncClient, path: str) -> No
 # --- catalogue -----------------------------------------------------------------------------------
 
 
-async def test_the_catalogue_lists_paid_modules_and_their_roles(
+async def test_the_catalogue_lists_enabled_modules_and_their_roles(
     api: AsyncClient, session: AsyncSession, world: dict[str, object]
 ) -> None:
     catalogue = (await call(api, "GET", "/access/catalogue", "admin@acme.test")).json()
@@ -140,7 +140,7 @@ async def test_the_catalogue_lists_paid_modules_and_their_roles(
     sales = next(r for r in modules["crm"]["roles"] if r["key"] == "sales_executive")
     assert sales["label"] == "Sales Executive"
     assert "sales:edit" in sales["permissions"]
-    await unpay(session, world["acme"], "hrms")
+    await disable_module(session, world["acme"], "hrms")
     catalogue = (await call(api, "GET", "/access/catalogue", "admin@acme.test")).json()
     assert [m["id"] for m in catalogue["modules"]] == ["crm"]
 
@@ -214,7 +214,7 @@ async def test_reactivating_restores_module_access(api: AsyncClient) -> None:
     assert back.json()["module_roles"] == {"crm": "management", "hrms": "hr_viewer"}
 
 
-async def test_module_roles_must_exist_and_be_paid_for(
+async def test_module_roles_must_exist_and_be_enabled(
     api: AsyncClient, session: AsyncSession, world: dict[str, object]
 ) -> None:
     viewer_id = await member_id(api, "viewer@acme.test")
@@ -222,12 +222,12 @@ async def test_module_roles_must_exist_and_be_paid_for(
     for roles in ({"crm": "hr_admin"}, {"crm": "wizard"}, {"payroll": "x"}):
         bad = await call(api, "PATCH", path, "admin@acme.test", json={"module_roles": roles})
         assert bad.status_code == 422, roles
-    await unpay(session, world["acme"], "hrms")
-    unpaid = await call(
+    await disable_module(session, world["acme"], "hrms")
+    disabled = await call(
         api, "PATCH", path, "admin@acme.test", json={"module_roles": {"hrms": "recruiter"}}
     )
-    assert unpaid.status_code == 422
-    assert "plan" in unpaid.text
+    assert disabled.status_code == 422
+    assert "not enabled" in disabled.text
 
 
 async def test_suspending_signs_the_person_out_at_once(api: AsyncClient) -> None:
@@ -372,20 +372,21 @@ async def test_inviting_an_existing_user_or_a_bad_role_fails(
     other_org = await call(api, "POST", "/invitations", "admin@acme.test",
                            json={"email": "admin@beta.test", **roles})  # fmt: skip
     assert other_org.status_code == 409
-    for body in (
+    bodies: list[dict[str, object]] = [
         {"module_roles": {}},
         {"module_roles": {"crm": "hr_admin"}},
         {"module_roles": {"payroll": "x"}},
         {"role_id": str(uuid.uuid4())},
-    ):
+    ]
+    for body in bodies:
         bad = await call(
             api, "POST", "/invitations", "admin@acme.test", json={"email": "z@acme.test", **body}
         )
         assert bad.status_code == 422, body
-    await unpay(session, world["acme"], "hrms")
-    unpaid = await call(api, "POST", "/invitations", "admin@acme.test",
+    await disable_module(session, world["acme"], "hrms")
+    disabled = await call(api, "POST", "/invitations", "admin@acme.test",
                         json={"email": "z@acme.test", "module_roles": {"hrms": "employee"}})  # fmt: skip
-    assert unpaid.status_code == 422
+    assert disabled.status_code == 422
 
 
 async def test_an_org_admin_can_be_invited_without_module_roles(api: AsyncClient) -> None:
@@ -532,8 +533,8 @@ def app_of(api: AsyncClient) -> FastAPI:
     return app
 
 
-async def unpay(session: AsyncSession, organization_id: object, module_id: str) -> None:
-    """The company stops paying for a module (what support does through /internal)."""
+async def disable_module(session: AsyncSession, organization_id: object, module_id: str) -> None:
+    """Switch a module off for the organization (what support does through /internal)."""
     await session.execute(text("reset role"))
     await session.execute(
         text(

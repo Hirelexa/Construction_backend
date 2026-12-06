@@ -323,9 +323,9 @@ async def test_permissions(api: AsyncClient, site: Setup) -> None:
     assert (await call(api, "POST", path, VIEWER, json=body)).status_code == 403
     c = await campaign(api, site, who=PM, audience={"include_lists": [w["expo"]]})
     assert c["owner_id"] is None
-    # The viewer sees the campaign's size, but only the leads they may open.
+    # Management (read-only) sees the campaign's size and, holding sales:view_all, its people.
     assert (await detail(api, site, c))["audience_size"] == 2
-    assert await people(api, site, c, VIEWER) == []
+    assert len(await people(api, site, c, VIEWER)) == 2
 
 
 async def test_another_organization_sees_nothing(api: AsyncClient, site: Setup) -> None:

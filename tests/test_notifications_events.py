@@ -221,11 +221,9 @@ async def invite(api: AsyncClient) -> Outbox:
     assert isinstance(app, FastAPI)
     outbox = Outbox()
     app.state.email_sender = outbox
-    roles = (await call(api, "GET", "/admin/roles", ADMIN)).json()
-    viewer = next(r["id"] for r in roles if r["name"] == "Viewer")
     invited = await call(
         api, "POST", "/admin/invitations", ADMIN,
-        json={"email": "nia@acme.test", "role_id": viewer, "name": "Nia New"},
+        json={"email": "nia@acme.test", "module_roles": {"crm": "management"}, "name": "Nia New"},
     )  # fmt: skip
     assert invited.status_code == 201, invited.text
     return outbox

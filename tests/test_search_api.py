@@ -428,10 +428,10 @@ async def test_a_group_needs_the_permission_of_its_own_list_endpoint(
     body = await search(api, "sharma", ACCOUNTS)
     assert [g["kind"] for g in body["groups"]] == ["buyers", "invoices"]
 
-    # A viewer holds every :view permission but not sales:view_all, so sees none of the leads,
-    # opportunities and bookings that belong to someone else.
+    # Management (read-only) holds every :view permission and sales:view_all, so it finds
+    # everything the administrator finds (it just cannot change any of it).
     body = await search(api, "sharma", VIEWER)
-    assert [g["kind"] for g in body["groups"]] == ["buyers", "units", "partners", "invoices"]
+    assert [g["kind"] for g in body["groups"]] == KINDS
 
     # Nobody searchable: 200 and an empty list, not 403.
     assert await search(api, "sharma", NOBODY) == {"query": "sharma", "groups": []}

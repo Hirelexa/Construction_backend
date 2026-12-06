@@ -28,9 +28,9 @@ class WrongPasswordError(UnprocessableError):
     message = "The current password is not correct."
 
 
-class ModuleNotSubscribedError(ForbiddenError):
-    code = "module_not_subscribed"
-    message = "Your organization's plan does not include this module."
+class ModuleNotEnabledError(ForbiddenError):
+    code = "module_not_enabled"
+    message = "This module is not enabled for your organization."
 
 
 class LastAdministratorError(ConflictError):
