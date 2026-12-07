@@ -317,6 +317,41 @@ async def test_deleting_a_user_works_and_is_audited(api: AsyncClient) -> None:
     assert any(e["action"] == "Deleted user" for e in log)
 
 
+async def test_deleting_someone_with_history_keeps_the_history_and_they_can_come_back(
+    api: AsyncClient,
+) -> None:
+    outbox: Outbox = app_of(api).state.email_sender
+    body = {"email": "leaver@acme.test", "module_roles": {"crm": "presales"}}
+    await call(api, "POST", "/invitations", "admin@acme.test", json=body)
+    joined = await accept(api, outbox.token(), PW, name="Lee Leaver")
+    assert joined.status_code == 200, joined.text  # accepting writes audit entries as Lee
+    lee = await member_id(api, "leaver@acme.test")
+
+    gone = await call(api, "DELETE", f"/users/{lee}", "admin@acme.test")
+    assert gone.status_code == 204, gone.text
+    emails = [
+        m["email"] for m in (await call(api, "GET", "/users", "admin@acme.test")).json()["items"]
+    ]
+    assert "leaver@acme.test" not in emails
+    api.cookies.clear()
+    signed_in = await api.post(
+        "/api/v1/auth/login", json={"email": "leaver@acme.test", "password": PW}
+    )
+    assert signed_in.status_code == 401
+    log = (await call(api, "GET", "/audit-log?q=Lee&limit=100", "admin@acme.test")).json()
+    assert any(e["actor_label"] == "Lee Leaver" for e in log["items"])  # still says who
+    assert (
+        await call(api, "PATCH", f"/users/{lee}", "admin@acme.test", json={"status": "active"})
+    ).status_code == 404
+
+    again = await call(api, "POST", "/invitations", "admin@acme.test",
+                       json={"email": "leaver@acme.test", "module_roles": {"hrms": "employee"}})  # fmt: skip
+    assert again.status_code == 201, again.text
+    back = await accept(api, outbox.token(), PW, name="Lee Leaver")
+    assert back.status_code == 200, back.text
+    assert back.json()["user"]["module_roles"] == {"hrms": "employee"}
+
+
 async def test_unknown_fields_in_an_update_are_errors(api: AsyncClient) -> None:
     viewer_id = await member_id(api, "viewer@acme.test")
     bad = await call(

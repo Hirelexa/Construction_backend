@@ -171,11 +171,15 @@ class ModuleMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A user exists only after an invitation is accepted, so ``password_hash`` is always set."""
+    """A user exists only after an invitation is accepted, so ``password_hash`` is always set.
+
+    A removed user keeps their row, so the records they made still say who made them; they can
+    no longer sign in and are not listed. Inviting the same email again brings them back.
+    """
 
     __tablename__ = "users"
     __table_args__ = (
-        CheckConstraint("status in ('active', 'suspended')", name="status"),
+        CheckConstraint("status in ('active', 'suspended', 'removed')", name="status"),
         UniqueConstraint(
             "account_id", "organization_id", name="uq_users_account_id_organization_id"
         ),

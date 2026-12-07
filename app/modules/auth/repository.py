@@ -247,6 +247,16 @@ class AuthRepository:
             )
         await self.session.flush()
 
+    async def delete_module_memberships(
+        self, account_id: uuid.UUID, organization_id: uuid.UUID
+    ) -> None:
+        await self.session.execute(
+            delete(ModuleMembership).where(
+                ModuleMembership.account_id == account_id,
+                ModuleMembership.organization_id == organization_id,
+            )
+        )
+
     async def delete_module_membership(self, membership: ModuleMembership) -> None:
         await self.session.delete(membership)
         await self.session.flush()
@@ -567,7 +577,7 @@ class AuthRepository:
                 User.created_at.label("created_at"),
             )
             .join(Role, Role.id == User.role_id)
-            .where(User.organization_id == organization_id)
+            .where(User.organization_id == organization_id, User.status != "removed")
         )
         invitations = (
             select(

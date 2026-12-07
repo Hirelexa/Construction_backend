@@ -125,7 +125,8 @@ class InvitationService:
         # An email belongs to one user in one organization. Looking across organizations needs the
         # login-email binding (the database policy lets exactly that one row through).
         await bind_login_email(self.session, email)
-        if await self.repo.find_user_for_login(email) is not None:
+        existing = await self.repo.find_user_for_login(email)
+        if existing is not None and existing.status != "removed":
             raise ConflictError("A user with this email already exists.")
 
         now = _now()

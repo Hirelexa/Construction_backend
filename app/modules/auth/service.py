@@ -181,6 +181,10 @@ class IdentityService:
                     status="active",
                 )
             )
+        else:  # someone removed or suspended earlier is invited back
+            membership.status = "active"
+            membership.role_id = role.id
+            await self.repo.set_all_membership_status(account.id, organization_id, "active")
         for module_id, role_key in (module_roles or {}).items():
             await self.repo.set_module_role(account.id, organization_id, module_id, role_key)
         await self.repo.join_all_projects(account.id, organization_id, role.name)

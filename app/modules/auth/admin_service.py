@@ -53,7 +53,7 @@ class AdminService:
 
     async def _target(self, actor: AuthContext, user_id: uuid.UUID) -> User:
         user = await self.repo.get_user(actor.organization.id, user_id)
-        if user is None:
+        if user is None or user.status == "removed":
             raise NotFoundError("User not found.")  # also for another organization's id
         return user
 
@@ -203,9 +203,13 @@ class AdminService:
             target_id=target.id,
             detail=target.email,
         )
+        # Removed, not erased: about a hundred tables (bookings, payments, the append-only audit
+        # log...) record who did what, and those records must keep saying so.
+        await self.repo.revoke_user_sessions(target.id, _now())  # out at once
         if target.account_id is not None:
             await self.repo.set_all_membership_status(target.account_id, org, "suspended")
-        await self.session.delete(target)
+            await self.repo.delete_module_memberships(target.account_id, org)
+        target.status = "removed"
         await self.session.commit()
 
     # --- project access ------------------------------------------------------------------------
