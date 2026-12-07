@@ -22,6 +22,7 @@ class LoginRequest(BaseModel):
     password: LoginPassword
     # Keep the sign-in across browser restarts (persistent cookie) instead of for this session only.
     remember_me: bool = False
+    organization_id: uuid.UUID | None = None
 
 
 class RoleOut(BaseModel):
@@ -59,6 +60,8 @@ class UserOut(BaseModel):
     role: RoleOut
     organization: OrganizationOut
     permissions: list[str]
+    modules: list[Literal["crm", "hrms"]]
+    module_permissions: dict[Literal["crm", "hrms"], list[str]]
     last_login_at: datetime | None
 
 

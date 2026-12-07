@@ -13,7 +13,12 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    SettingsDep,
+    require_module_permission,
+)
 from app.modules.automations.schemas import (
     AutomationCreate,
     AutomationOut,
@@ -35,8 +40,8 @@ ERRORS: dict[int | str, dict[str, Any]] = {
 }
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 
-Viewer = require_permission("marketing:view")
-Manager = require_permission("marketing:campaign")
+Viewer = require_module_permission("crm", "marketing:view")
+Manager = require_module_permission("crm", "marketing:campaign")
 
 
 def get_service(session: SessionDep, settings: SettingsDep) -> AutomationService:
