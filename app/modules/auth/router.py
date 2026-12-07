@@ -104,6 +104,7 @@ async def user_out(context: AuthContext, repository: AuthRepository) -> UserOut:
         enabled_modules=sorted(context.enabled_modules),
         modules=sorted(context.modules),
         module_roles=dict(context.module_roles),
+        module_role_labels=dict(context.module_role_labels),
         last_login_at=user.last_login_at,
     )
 

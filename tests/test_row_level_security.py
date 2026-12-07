@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from app.db.tenancy import bind_login_email, bind_tenant, clear_bindings
 from app.modules.auth.models import (
     AuditLog,
+    CustomRole,
     ModuleMembership,
     Organization,
     OrganizationModule,
@@ -110,6 +111,19 @@ async def test_module_rows_follow_their_organization(
     memberships = (await session.scalars(select(ModuleMembership))).all()
     assert memberships
     assert {m.organization_id for m in memberships} == {tenants.a}
+
+
+async def test_custom_roles_follow_their_organization(
+    session: AsyncSession, app_role: AppRole, tenants: Tenants
+) -> None:
+    for org, label in ((tenants.a, "Alpha Clerk"), (tenants.b, "Beta Clerk")):
+        session.add(CustomRole(organization_id=org, module_id="hrms", label=label, permissions=[]))
+    await session.flush()
+    await as_tenant(session, app_role, tenants.a)
+    assert [r.label for r in (await session.scalars(select(CustomRole))).all()] == ["Alpha Clerk"]
+    session.add(CustomRole(organization_id=tenants.b, module_id="hrms", label="Sneaky"))
+    with pytest.raises(DBAPIError, match="row-level security"):
+        await session.flush()
 
 
 async def test_switching_organization_switches_what_is_visible(

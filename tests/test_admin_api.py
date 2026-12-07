@@ -584,3 +584,280 @@ async def disable_module(session: AsyncSession, organization_id: object, module_
         {"o": organization_id, "m": module_id},
     )
     await session.commit()
+
+
+# --- custom roles --------------------------------------------------------------------------------
+
+ADMIN = "admin@acme.test"
+VIEWER = "viewer@acme.test"
+
+
+async def custom_role(
+    api: AsyncClient, label: str, permissions: list[str], module_id: str = "hrms"
+) -> dict[str, object]:
+    made = await call(
+        api, "POST", "/custom-roles", ADMIN,
+        json={"module_id": module_id, "label": label, "permissions": permissions},
+    )  # fmt: skip
+    assert made.status_code == 201, made.text
+    return cast(dict[str, object], made.json())
+
+
+async def me(api: AsyncClient, email: str) -> dict[str, object]:
+    api.cookies.clear()
+    res = await api.get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {await token_for(api, email)}"}
+    )
+    assert res.status_code == 200, res.text
+    return cast(dict[str, object], res.json())
+
+
+async def test_custom_roles_are_created_listed_edited_and_deleted(api: AsyncClient) -> None:
+    made = await call(
+        api, "POST", "/custom-roles", ADMIN,
+        json={
+            "module_id": "hrms", "label": "  Site Clerk ", "description": "Gate register",
+            "permissions": ["hrms:attendance", "hrms:view", "hrms:view"],
+        },
+    )  # fmt: skip
+    assert made.status_code == 201, made.text
+    role = made.json()
+    assert role["key"] == f"custom:{role['id']}"
+    assert (role["module_id"], role["label"], role["description"]) == (
+        "hrms",
+        "Site Clerk",
+        "Gate register",
+    )
+    assert (role["permissions"], role["user_count"]) == (["hrms:attendance", "hrms:view"], 0)
+
+    catalogue = (await call(api, "GET", "/access/catalogue", ADMIN)).json()
+    hrms = next(m for m in catalogue["modules"] if m["id"] == "hrms")
+    assert "hrms:team" in hrms["permissions"]
+    assert hrms["permissions"] == sorted(hrms["permissions"])
+    assert not any(p.startswith(("users:", "sales:")) for p in hrms["permissions"])
+    assert [r["custom"] for r in hrms["roles"]][-1] is True
+    assert hrms["roles"][0]["key"] == "hr_admin"
+    assert hrms["roles"][0]["id"] is None
+    viewer_role = next(r for r in hrms["roles"] if r["key"] == "hr_viewer")
+    assert viewer_role["user_count"] == 1
+    assert hrms["roles"][-1]["id"] == role["id"]
+    crm = next(m for m in catalogue["modules"] if m["id"] == "crm")
+    assert not any(r["custom"] for r in crm["roles"])
+
+    edited = await call(
+        api, "PATCH", f"/custom-roles/{role['id']}", ADMIN,
+        json={"label": "Gate Clerk", "permissions": ["hrms:view", "hrms:leave"]},
+    )  # fmt: skip
+    assert edited.status_code == 200, edited.text
+    assert (edited.json()["label"], edited.json()["permissions"]) == (
+        "Gate Clerk",
+        ["hrms:leave", "hrms:view"],
+    )
+    assert edited.json()["description"] == "Gate register"
+
+    assert (await call(api, "DELETE", f"/custom-roles/{role['id']}", ADMIN)).status_code == 204
+    catalogue = (await call(api, "GET", "/access/catalogue", ADMIN)).json()
+    assert role["id"] not in str(catalogue)
+
+    audit = (await call(api, "GET", "/audit-log?category=Roles", ADMIN)).json()["items"]
+    actions = {e["action"]: e["detail"] for e in audit}
+    assert set(actions) == {"Created role", "Updated role", "Deleted role"}
+    assert "+hrms:leave" in actions["Updated role"]
+    assert "-hrms:attendance" in actions["Updated role"]
+    assert "Gate Clerk" in actions["Deleted role"]
+
+
+async def test_custom_roles_are_checked(
+    api: AsyncClient, session: AsyncSession, world: dict[str, object]
+) -> None:
+    async def create(**body: object) -> Response:
+        base = {"module_id": "hrms", "label": "Clerk", "permissions": []}
+        return await call(api, "POST", "/custom-roles", ADMIN, json={**base, **body})
+
+    for bad in (["sales:view"], ["users:invite"], ["roles:manage"], ["hrms:fly"]):
+        res = await create(permissions=["hrms:view", *bad])
+        assert res.status_code == 422, (bad, res.text)
+        assert bad[0] in str(res.json()["error"]["details"])
+    # Pre-defined labels are taken too, whatever the case.
+    assert (await create(label="hr admin")).status_code == 409
+    empty = await create()  # no permissions at all is allowed
+    assert empty.status_code == 201, empty.text
+    assert (await create(label="CLERK")).status_code == 409
+    other = await custom_role(api, "Other Clerk", ["hrms:view"])
+    renamed = await call(
+        api, "PATCH", f"/custom-roles/{other['id']}", ADMIN, json={"label": "clerk"}
+    )
+    assert renamed.status_code == 409
+    assert (
+        await call(api, "PATCH", f"/custom-roles/{other['id']}", ADMIN, json={})
+    ).status_code == 422
+    assert (
+        await call(
+            api, "PATCH", f"/custom-roles/{other['id']}", ADMIN, json={"permissions": ["crm:x"]}
+        )
+    ).status_code == 422
+    # The same label in another module is fine.
+    assert (await create(module_id="crm", permissions=["sales:view"])).status_code == 201
+
+    # Only those who manage roles; another organization's role is not found.
+    assert (await create(label="Nope")).status_code == 201
+    assert (
+        await call(api, "POST", "/custom-roles", VIEWER, json={"module_id": "hrms", "label": "X",
+                                                              "permissions": []})
+    ).status_code == 403  # fmt: skip
+    for method, body in (("PATCH", {"label": "Mine now"}), ("DELETE", None)):
+        res = await call(api, method, f"/custom-roles/{other['id']}", "admin@beta.test", json=body)
+        assert res.status_code == 404, res.text
+    beta = (await call(api, "GET", "/access/catalogue", "admin@beta.test")).json()
+    assert not any(r["custom"] for m in beta["modules"] for r in m["roles"])
+
+    # A module that is switched off takes no new roles.
+    await disable_module(session, world["acme"], "crm")
+    res = await create(module_id="crm", label="Later", permissions=["sales:view"])
+    assert res.status_code == 422
+
+
+async def test_a_holder_gets_the_roles_permissions_and_an_edit_applies_at_once(
+    api: AsyncClient, session: AsyncSession, world: dict[str, object]
+) -> None:
+    assert (await me(api, VIEWER))["module_role_labels"] == {
+        "crm": "Management (read-only)",
+        "hrms": "HR Viewer",
+    }
+    role = await custom_role(api, "Team Captain", ["hrms:team", "hrms:leave"])
+    viewer = await member_id(api, VIEWER)
+    changed = await call(
+        api, "PATCH", f"/users/{viewer}", ADMIN, json={"module_roles": {"hrms": role["key"]}}
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["module_roles"]["hrms"] == role["key"]
+
+    mine = await me(api, VIEWER)
+    assert {"hrms:team", "hrms:leave"} <= set(cast(list[str], mine["permissions"]))
+    assert "hrms:view" not in cast(list[str], mine["permissions"])
+    assert cast(dict[str, str], mine["module_role_labels"])["hrms"] == "Team Captain"
+    headers = {"Authorization": f"Bearer {await token_for(api, VIEWER)}"}
+    # hrms:team without hrms:view: team-only, and with no employee record an empty team.
+    team = await api.get("/api/v1/hrms/employees", headers=headers)
+    assert (team.status_code, team.json()["total"]) == (200, 0)
+    catalogue = (await call(api, "GET", "/access/catalogue", ADMIN)).json()
+    hrms = next(m for m in catalogue["modules"] if m["id"] == "hrms")
+    assert next(r for r in hrms["roles"] if r["id"] == role["id"])["user_count"] == 1
+
+    # The notifications helper counts custom-role holders too.
+    from app.db.tenancy import bind_tenant
+    from app.modules.auth.interface import active_user_ids_with_permission
+
+    acme = cast(uuid.UUID, world["acme"])
+    await bind_tenant(session, acme)
+    holders = await active_user_ids_with_permission(session, acme, "hrms:leave")
+    assert uuid.UUID(viewer) in holders
+
+    edited = await call(
+        api, "PATCH", f"/custom-roles/{role['id']}", ADMIN, json={"permissions": ["hrms:view"]}
+    )
+    assert edited.status_code == 200, edited.text
+    mine = await me(api, VIEWER)  # same token: the change applies on the next request
+    assert {"hrms:team", "hrms:leave"}.isdisjoint(cast(list[str], mine["permissions"]))
+    assert "hrms:view" in cast(list[str], mine["permissions"])
+    assert (await api.get("/api/v1/hrms/leave/policies", headers=headers)).status_code == 200
+    await bind_tenant(session, acme)
+    assert uuid.UUID(viewer) not in await active_user_ids_with_permission(
+        session, acme, "hrms:leave"
+    )
+
+
+async def test_custom_role_keys_are_checked_wherever_a_role_is_given(api: AsyncClient) -> None:
+    outbox: Outbox = app_of(api).state.email_sender
+    role = await custom_role(api, "Gate Clerk", ["hrms:view"])
+    crm_role = await custom_role(api, "Brochure Desk", ["sales:view"], module_id="crm")
+    invited = await call(
+        api, "POST", "/invitations", ADMIN,
+        json={"email": "clerk@acme.test", "module_roles": {"hrms": role["key"]}},
+    )  # fmt: skip
+    assert invited.status_code == 201, invited.text
+    link = outbox.token()
+    api.cookies.clear()
+    info = await api.post("/api/v1/auth/invite-info", json={"token": link})
+    assert "HRMS: Gate Clerk" in info.text
+    joined = await accept(api, link, PW, name="Cara Clerk")
+    assert joined.status_code == 200, joined.text
+    user = joined.json()["user"]
+    assert user["module_roles"] == {"hrms": role["key"]}
+    assert user["module_role_labels"] == {"hrms": "Gate Clerk"}
+    assert user["permissions"] == ["hrms:view"]
+
+    viewer = await member_id(api, VIEWER)
+    for bad in (
+        f"custom:{uuid.uuid4()}",  # no such role
+        crm_role["key"],  # a CRM role given for HRMS
+        "custom:not-a-uuid",
+    ):
+        res = await call(
+            api, "PATCH", f"/users/{viewer}", ADMIN, json={"module_roles": {"hrms": bad}}
+        )
+        assert res.status_code == 422, (bad, res.text)
+    # Another organization's custom role is unknown here.
+    foreign = await call(
+        api, "POST", "/invitations", "admin@beta.test",
+        json={"email": "spy@beta.test", "module_roles": {"hrms": role["key"]}},
+    )  # fmt: skip
+    assert foreign.status_code == 422, foreign.text
+    # The HRMS "add employee and invite" path checks the same way.
+    api.cookies.clear()
+    hrms_headers = {"Authorization": f"Bearer {await token_for(api, ADMIN)}"}
+    employee = await api.post(
+        "/api/v1/hrms/employees",
+        headers=hrms_headers,
+        json={
+            "full_name": "Gita Gate",
+            "email": "gita@acme.test",
+            "joined_on": "2026-01-01",
+            "invite_module_roles": {"hrms": role["key"]},
+        },
+    )
+    assert employee.status_code == 201, employee.text
+    beta_headers = {"Authorization": f"Bearer {await token_for(api, 'admin@beta.test')}"}
+    api.cookies.clear()
+    refused = await api.post(
+        "/api/v1/hrms/employees",
+        headers=beta_headers,
+        json={
+            "full_name": "Sam Spy",
+            "email": "sam@beta.test",
+            "joined_on": "2026-01-01",
+            "invite_module_roles": {"hrms": role["key"]},
+        },
+    )
+    assert refused.status_code == 422, refused.text
+
+
+async def test_a_custom_role_in_use_cannot_be_deleted(api: AsyncClient) -> None:
+    role = await custom_role(api, "Gate Clerk", ["hrms:view"])
+    path = f"/custom-roles/{role['id']}"
+    viewer = await member_id(api, VIEWER)
+    await call(
+        api, "PATCH", f"/users/{viewer}", ADMIN, json={"module_roles": {"hrms": role["key"]}}
+    )
+    held = await call(api, "DELETE", path, ADMIN)
+    assert held.status_code == 409
+    assert held.json()["error"]["code"] == "role_in_use"
+    assert held.json()["error"]["message"] == (
+        "Used by 1 person and 0 pending invitations. Give them another role first."
+    )
+    invited = await call(
+        api, "POST", "/invitations", ADMIN,
+        json={"email": "clerk@acme.test", "module_roles": {"hrms": role["key"]}},
+    )  # fmt: skip
+    assert invited.status_code == 201
+    await call(
+        api, "PATCH", f"/users/{viewer}", ADMIN, json={"module_roles": {"hrms": "hr_viewer"}}
+    )
+    pending = await call(api, "DELETE", path, ADMIN)
+    assert pending.status_code == 409
+    assert pending.json()["error"]["message"].startswith(
+        "Used by 0 people and 1 pending invitation."
+    )
+    revoked = await call(api, "DELETE", f"/invitations/{invited.json()['id']}", ADMIN)
+    assert revoked.status_code == 204
+    assert (await call(api, "DELETE", path, ADMIN)).status_code == 204

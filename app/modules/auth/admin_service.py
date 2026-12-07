@@ -2,7 +2,8 @@
 
 Rules enforced here, in the service layer, so a router or a future job cannot bypass them:
 - Nobody changes their own access or status, and only an organization admin touches one.
-- Module roles are pre-defined (catalogue.py) and only in modules enabled for the organization.
+- Module roles are pre-defined (catalogue.py) or the organization's custom roles, and only in
+  modules enabled for the organization.
 - The last active organization admin can never be demoted, suspended or deleted (the admin rows are
   locked FOR UPDATE, so two admins removing each other at once cannot leave zero).
 Everything is scoped to the caller's organization.
@@ -15,9 +16,9 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
-from app.core.errors import ForbiddenError, NotFoundError, UnprocessableError
+from app.core.errors import ForbiddenError, NotFoundError
 from app.modules.auth.auth_service import AuthContext, ClientInfo
-from app.modules.auth.catalogue import is_valid_role
+from app.modules.auth.custom_roles import check_role_keys
 from app.modules.auth.errors import LastAdministratorError
 from app.modules.auth.models import AuditLog, User
 from app.modules.auth.permissions import ADMINISTRATOR, MEMBER
@@ -152,18 +153,7 @@ class AdminService:
         client: ClientInfo,
     ) -> None:
         org = actor.organization.id
-        enabled = await self.repo.enabled_modules(org)
-        problems = [
-            {"field": f"module_roles.{m}", "message": "Not enabled for your organization."}
-            for m, key in module_roles.items()
-            if key is not None and m not in enabled
-        ] + [
-            {"field": f"module_roles.{m}", "message": f"Unknown role: {key}"}
-            for m, key in module_roles.items()
-            if key is not None and m in enabled and not is_valid_role(m, key)
-        ]
-        if problems:
-            raise UnprocessableError("Check the module roles.", details=problems)
+        await check_role_keys(self.repo, org, module_roles)
         if target.status != "active":
             raise ForbiddenError("Access cannot be changed for a suspended user.")
         for module_id, role_key in sorted(module_roles.items()):

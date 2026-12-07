@@ -7,11 +7,11 @@ holds a permission (for example to tell the right people about an event). Nothin
 
 import uuid
 
-from sqlalchemy import ColumnElement, exists, select
+from sqlalchemy import ColumnElement, String, cast, exists, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.auth.catalogue import module_of, role_keys_with
-from app.modules.auth.models import ModuleMembership, OrganizationModule, Role, User
+from app.modules.auth.catalogue import CUSTOM_PREFIX, module_of, role_keys_with
+from app.modules.auth.models import CustomRole, ModuleMembership, OrganizationModule, Role, User
 from app.modules.auth.permissions import is_valid_permission
 
 # A guard against a huge organization: nobody is told about an event more than this many times.
@@ -28,7 +28,8 @@ async def active_user_ids_with_permission(
     """The active users of the organization who hold ``permission``.
 
     Administration keys belong to organization admins; module keys to the users whose role in a
-    module enabled for the organization includes the key (catalogue.py).
+    module enabled for the organization includes the key: a pre-defined role (catalogue.py) or one
+    of the organization's custom roles for that module.
     """
     if not is_valid_permission(permission):
         raise ValueError(f"unknown permission: {permission}")
@@ -38,14 +39,17 @@ async def active_user_ids_with_permission(
         holder = Role.is_system.is_(True)
     else:
         keys = [key for module, key in role_keys_with(permission) if module == module_id]
-        if not keys:
-            return []
+        custom_keys = select(literal(CUSTOM_PREFIX) + cast(CustomRole.id, String)).where(
+            CustomRole.organization_id == organization_id,
+            CustomRole.module_id == module_id,
+            CustomRole.permissions.contains([permission]),
+        )
         holder = exists().where(
             ModuleMembership.account_id == User.account_id,
             ModuleMembership.organization_id == User.organization_id,
             ModuleMembership.module_id == module_id,
             ModuleMembership.status == "active",
-            ModuleMembership.role_key.in_(keys),
+            or_(ModuleMembership.role_key.in_(keys), ModuleMembership.role_key.in_(custom_keys)),
             exists().where(
                 OrganizationModule.organization_id == User.organization_id,
                 OrganizationModule.module_id == module_id,

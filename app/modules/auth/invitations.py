@@ -4,12 +4,13 @@
 - The token is 32 random bytes, stored only as a SHA-256, single use, valid 7 days. The emailed link
   puts it in the URL fragment so it never reaches server logs or Referer headers.
 - At most one open invitation per email and organization: inviting again revokes the old one.
-- Roles are pre-defined (catalogue.py) and must be in a module enabled for the organization. Only an
-  organization admin can invite an organization admin.
+- Roles are pre-defined (catalogue.py) or the organization's own custom roles, and must be in a
+  module enabled for the organization. Only an organization admin can invite an organization admin.
 - Accepting is one atomic UPDATE; two simultaneous clicks create one user, not two.
 """
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -20,7 +21,8 @@ from app.core.security.passwords import check_password_policy
 from app.core.security.tokens import hash_token, new_opaque_token
 from app.db.tenancy import bind_invite_hash, bind_login_email, bind_tenant
 from app.modules.auth.auth_service import AuthContext, AuthService, ClientInfo, IssuedSession
-from app.modules.auth.catalogue import get_role, is_valid_role
+from app.modules.auth.catalogue import get_role
+from app.modules.auth.custom_roles import check_role_keys, role_labels
 from app.modules.auth.errors import InvalidInvitationError
 from app.modules.auth.interface import is_active_user
 from app.modules.auth.mail import invitation_email
@@ -50,12 +52,16 @@ class InviteInfo:
     name: str | None
 
 
-def describe_access(is_org_admin: bool, module_roles: dict[str, str]) -> str:
-    """A readable summary, e.g. "Organization admin, CRM: Sales Executive"."""
+def describe_access(
+    is_org_admin: bool, module_roles: dict[str, str], labels: Mapping[str, str] | None = None
+) -> str:
+    """A readable summary, e.g. "Organization admin, CRM: Sales Executive". ``labels`` gives
+    each module's role label (custom roles need it); a pre-defined role is known here."""
     parts = ["Organization admin"] if is_org_admin else []
     for module_id, role_key in sorted(module_roles.items()):
         role = get_role(module_id, role_key)
-        parts.append(f"{module_id.upper()}: {role.label if role else role_key}")
+        label = (labels or {}).get(module_id) or (role.label if role else role_key)
+        parts.append(f"{module_id.upper()}: {label}")
     return ", ".join(parts) or "Member"
 
 
@@ -73,19 +79,9 @@ class InvitationService:
     async def check_module_roles(
         self, organization_id: uuid.UUID, module_roles: dict[str, str]
     ) -> None:
-        """Every role must exist and be in a module enabled for the organization."""
-        enabled = await self.repo.enabled_modules(organization_id)
-        problems = [
-            {"field": f"module_roles.{module_id}", "message": "Not enabled for your organization."}
-            for module_id in module_roles
-            if module_id not in enabled
-        ] + [
-            {"field": f"module_roles.{module_id}", "message": f"Unknown role: {role_key}"}
-            for module_id, role_key in module_roles.items()
-            if module_id in enabled and not is_valid_role(module_id, role_key)
-        ]
-        if problems:
-            raise UnprocessableError("Check the module roles.", details=problems)
+        """Every role must exist (pre-defined, or the organization's custom role for that module)
+        and be in a module enabled for the organization."""
+        await check_role_keys(self.repo, organization_id, module_roles)
 
     async def create(
         self,
@@ -146,7 +142,9 @@ class InvitationService:
         )
         invitation.role = role
         await self.repo.add_invitation(invitation)
-        summary = describe_access(is_org_admin, module_roles)
+        summary = describe_access(
+            is_org_admin, module_roles, await role_labels(self.repo, organization_id, module_roles)
+        )
         await self.identity.record_audit(
             context,
             organization_id=organization_id,
@@ -224,7 +222,13 @@ class InvitationService:
         return InviteInfo(
             organization=organization.name,
             email=invitation.email,
-            role=describe_access(role.is_system, dict(invitation.module_roles or {})),
+            role=describe_access(
+                role.is_system,
+                dict(invitation.module_roles or {}),
+                await role_labels(
+                    self.repo, invitation.organization_id, dict(invitation.module_roles or {})
+                ),
+            ),
             name=invitation.name,
         )
 

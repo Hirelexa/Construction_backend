@@ -65,6 +65,8 @@ class UserOut(BaseModel):
     enabled_modules: list[Literal["crm", "hrms"]]
     modules: list[Literal["crm", "hrms"]]
     module_roles: dict[Literal["crm", "hrms"], str]
+    # The label of that role in each module they can open, pre-defined or custom.
+    module_role_labels: dict[Literal["crm", "hrms"], str]
     last_login_at: datetime | None
 
 

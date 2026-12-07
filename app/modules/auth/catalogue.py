@@ -1,15 +1,17 @@
 """Modules and the pre-defined roles inside each one.
 
 Each organization has modules enabled (``organization_modules``). Inside an enabled module each user
-holds at most
-one of the roles below (``module_memberships.role_key``). Roles are code, not data: an organization
-admin picks one from a list and cannot create or edit roles, so a role's meaning is the same for
-every company and improves for all of them when it changes here.
+holds at most one role (``module_memberships.role_key``). The pre-defined roles below are code, not
+data: locked, the same for every company, and improved for all of them when they change here. An
+organization admin may also make custom roles for a module (``custom_roles``), held under the key
+``custom:<id>``; this file only knows how to read such a key, the rows live in the database.
 
 What a user may do = the permissions of their role in every module enabled for the organization,
 plus the administration permissions when they are an organization admin.
 """
 
+import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from app.modules.auth.permissions import ADMIN_PERMISSIONS, MODULE_PERMISSIONS
@@ -46,6 +48,28 @@ _MODULE_BY_AREA = {area: m.id for m in MODULES for area in m.areas}
 def module_of(permission: str) -> str | None:
     """The module a permission key belongs to; None for administration keys."""
     return _MODULE_BY_AREA.get(permission.split(":", 1)[0])
+
+
+def module_permissions(module_id: str) -> list[str]:
+    """Every permission key of the module, sorted: what a custom role may be made of."""
+    return sorted(p for p in MODULE_PERMISSIONS if module_of(p) == module_id)
+
+
+CUSTOM_PREFIX = "custom:"
+
+
+def custom_role_key(role_id: uuid.UUID) -> str:
+    return f"{CUSTOM_PREFIX}{role_id}"
+
+
+def custom_role_id(role_key: str) -> uuid.UUID | None:
+    """The custom role's id in a ``custom:<id>`` key; None for a pre-defined (or malformed) key."""
+    if not role_key.startswith(CUSTOM_PREFIX):
+        return None
+    try:
+        return uuid.UUID(role_key.removeprefix(CUSTOM_PREFIX))
+    except ValueError:
+        return None
 
 
 def _area(*areas: str) -> frozenset[str]:
@@ -252,9 +276,16 @@ def role_keys_with(permission: str) -> list[tuple[str, str]]:
 
 
 def resolve(
-    module_roles: dict[str, str], enabled: frozenset[str], *, is_org_admin: bool
+    module_roles: Mapping[str, str],
+    enabled: frozenset[str],
+    *,
+    is_org_admin: bool,
+    custom: Mapping[str, frozenset[str]] | None = None,
 ) -> frozenset[str]:
-    """The permissions of one user: their role in each enabled module, plus admin keys."""
+    """The permissions of one user: their role in each enabled module, plus admin keys.
+
+    ``custom`` maps the ``custom:<id>`` keys the user holds to their roles' permissions; only a
+    module's own keys count, whatever the row says."""
     held: set[str] = set(ADMIN_PERMISSIONS) if is_org_admin else set()
     for module_id, role_key in module_roles.items():
         if module_id not in enabled:
@@ -262,6 +293,8 @@ def resolve(
         role = get_role(module_id, role_key)
         if role is not None:
             held |= role.permissions
+        elif custom is not None and role_key in custom:
+            held |= {p for p in custom[role_key] if module_of(p) == module_id}
     return frozenset(held)
 
 

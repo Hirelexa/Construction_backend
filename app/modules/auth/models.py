@@ -146,6 +146,28 @@ class OrganizationModule(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), server_default="active")
 
 
+class CustomRole(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A role an organization admin made for one module, next to the pre-defined ones.
+
+    Held as ``custom:<id>`` in ``module_memberships.role_key`` and ``invitations.module_roles``.
+    Its permissions are keys of its own module only (checked by the service)."""
+
+    __tablename__ = "custom_roles"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "module_id", "label", name="uq_custom_role_label"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
+    module_id: Mapped[str] = mapped_column(String(40))
+    label: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(300), server_default="", default="")
+    permissions: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list
+    )
+
+
 class ModuleMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "module_memberships"
     __table_args__ = (
@@ -165,7 +187,8 @@ class ModuleMembership(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
     )
     module_id: Mapped[str] = mapped_column(String(40), index=True)
-    # A pre-defined role from app/modules/auth/catalogue.py, e.g. "sales_executive".
+    # A pre-defined role from app/modules/auth/catalogue.py, e.g. "sales_executive", or
+    # "custom:<custom_roles.id>".
     role_key: Mapped[str] = mapped_column(String(60))
     status: Mapped[str] = mapped_column(String(20), server_default="active")
 

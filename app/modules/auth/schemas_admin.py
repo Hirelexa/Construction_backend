@@ -10,23 +10,69 @@ ModuleId = Literal["crm", "hrms"]
 RoleKey = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 
 
+RoleLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+RoleDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+PermissionKey = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)
+]
+
+
 class CatalogueRoleOut(BaseModel):
     key: str
     label: str
     description: str
     permissions: list[str]
+    # Pre-defined roles are locked (custom false, id null); custom ones carry their id.
+    custom: bool
+    id: uuid.UUID | None
+    # Active users holding the role in the organization.
+    user_count: int
 
 
 class CatalogueModuleOut(BaseModel):
     id: str
     label: str
+    # Every permission key of the module, sorted: what a custom role may be made of.
+    permissions: list[str]
     roles: list[CatalogueRoleOut]
 
 
 class AccessCatalogueOut(BaseModel):
-    """The organization's enabled modules and the pre-defined roles in each, for the dropdowns."""
+    """The organization's enabled modules and their roles (pre-defined first, then custom ones by
+    label), for the dropdowns and the roles screen."""
 
     modules: list[CatalogueModuleOut]
+
+
+class CustomRoleCreate(Strict):
+    module_id: ModuleId
+    label: RoleLabel
+    description: RoleDescription = ""
+    permissions: list[PermissionKey] = Field(max_length=100)
+
+
+class CustomRoleUpdate(Strict):
+    """Only the fields sent change."""
+
+    label: RoleLabel | None = None
+    description: RoleDescription | None = None
+    permissions: list[PermissionKey] | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if self.label is None and self.description is None and self.permissions is None:
+            raise ValueError("Nothing to change.")
+        return self
+
+
+class CustomRoleOut(BaseModel):
+    id: uuid.UUID
+    key: str
+    module_id: str
+    label: str
+    description: str
+    permissions: list[str]
+    user_count: int
 
 
 class MemberOut(BaseModel):

@@ -31,6 +31,7 @@ from app.modules.auth.models import (
     AccessRequest,
     Account,
     AuditLog,
+    CustomRole,
     IdempotencyKey,
     Invitation,
     ModuleMembership,
@@ -262,6 +263,108 @@ class AuthRepository:
         await self.session.flush()
 
     # --- enabled modules ------------------------------------------------------------------------
+
+    # --- custom roles ----------------------------------------------------------------------------
+
+    async def custom_roles(self, organization_id: uuid.UUID) -> Sequence[CustomRole]:
+        """The organization's custom roles (a few per module at most), by module then label."""
+        result = await self.session.scalars(
+            select(CustomRole)
+            .where(CustomRole.organization_id == organization_id)
+            .order_by(CustomRole.module_id, func.lower(CustomRole.label), CustomRole.id)
+        )
+        return result.all()
+
+    async def get_custom_role(
+        self, organization_id: uuid.UUID, role_id: uuid.UUID
+    ) -> CustomRole | None:
+        return await self.session.scalar(
+            select(CustomRole).where(
+                CustomRole.id == role_id, CustomRole.organization_id == organization_id
+            )
+        )
+
+    async def custom_roles_by_id(
+        self, organization_id: uuid.UUID, role_ids: Sequence[uuid.UUID]
+    ) -> Sequence[CustomRole]:
+        if not role_ids:
+            return []
+        result = await self.session.scalars(
+            select(CustomRole).where(
+                CustomRole.organization_id == organization_id, CustomRole.id.in_(role_ids)
+            )
+        )
+        return result.all()
+
+    async def custom_role_label_taken(
+        self,
+        organization_id: uuid.UUID,
+        module_id: str,
+        label: str,
+        *,
+        except_id: uuid.UUID | None = None,
+    ) -> bool:
+        statement = select(CustomRole.id).where(
+            CustomRole.organization_id == organization_id,
+            CustomRole.module_id == module_id,
+            func.lower(CustomRole.label) == label.lower(),
+        )
+        if except_id is not None:
+            statement = statement.where(CustomRole.id != except_id)
+        return await self.session.scalar(statement.limit(1)) is not None
+
+    async def add_custom_role(self, role: CustomRole) -> CustomRole:
+        self.session.add(role)
+        await self.session.flush()
+        return role
+
+    async def delete_custom_role(self, role: CustomRole) -> None:
+        await self.session.delete(role)
+        await self.session.flush()
+
+    async def active_role_holders(self, organization_id: uuid.UUID) -> dict[tuple[str, str], int]:
+        """How many active users hold each (module, role key) in the organization."""
+        rows = await self.session.execute(
+            select(ModuleMembership.module_id, ModuleMembership.role_key, func.count())
+            .join(
+                User,
+                (User.account_id == ModuleMembership.account_id)
+                & (User.organization_id == ModuleMembership.organization_id),
+            )
+            .where(
+                ModuleMembership.organization_id == organization_id,
+                ModuleMembership.status == "active",
+                User.status == "active",
+            )
+            .group_by(ModuleMembership.module_id, ModuleMembership.role_key)
+        )
+        return {(module_id, key): int(n) for module_id, key, n in rows}
+
+    async def module_role_usage(
+        self, organization_id: uuid.UUID, module_id: str, role_key: str, now: datetime
+    ) -> tuple[int, int]:
+        """(people holding the role, suspended ones included; open invitations giving it)."""
+        people = await self.session.scalar(
+            select(func.count())
+            .select_from(ModuleMembership)
+            .where(
+                ModuleMembership.organization_id == organization_id,
+                ModuleMembership.module_id == module_id,
+                ModuleMembership.role_key == role_key,
+            )
+        )
+        invitations = await self.session.scalar(
+            select(func.count())
+            .select_from(Invitation)
+            .where(
+                Invitation.organization_id == organization_id,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+                Invitation.expires_at > now,
+                Invitation.module_roles[module_id].astext == role_key,
+            )
+        )
+        return int(people or 0), int(invitations or 0)
 
     async def enabled_modules(self, organization_id: uuid.UUID) -> frozenset[str]:
         rows = await self.session.scalars(

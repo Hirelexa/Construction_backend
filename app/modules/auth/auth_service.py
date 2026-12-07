@@ -22,7 +22,7 @@ from app.core.rate_limit import Rule, consume, rate_key
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import InvalidTokenError, TokenService, hash_token, new_opaque_token
 from app.db.tenancy import bind_account, bind_login_email, bind_tenant
-from app.modules.auth.catalogue import resolve
+from app.modules.auth.catalogue import custom_role_id, custom_role_key, get_role, resolve
 from app.modules.auth.models import Account, Organization, RefreshToken, User
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext, IdentityService
@@ -64,6 +64,8 @@ class AuthContext:
     # Modules enabled for the organization, and the caller's role key in each module.
     enabled_modules: frozenset[str] = frozenset()
     module_roles: dict[str, str] = field(default_factory=dict)
+    # The label of the caller's role in each module they can open, pre-defined or custom.
+    module_role_labels: dict[str, str] = field(default_factory=dict)
 
     @property
     def modules(self) -> frozenset[str]:
@@ -374,15 +376,31 @@ class AuthService:
             if account is not None
             else {}
         )
+        # Custom roles are read on every request, so an edit reaches their holders at once.
+        held_custom = [i for key in module_roles.values() if (i := custom_role_id(key)) is not None]
+        custom_rows = [
+            r
+            for r in await self.repo.custom_roles_by_id(organization.id, held_custom)
+            if module_roles.get(r.module_id) == custom_role_key(r.id)
+        ]
+        custom = {custom_role_key(r.id): frozenset(r.permissions) for r in custom_rows}
+        custom_labels = {custom_role_key(r.id): r.label for r in custom_rows}
+        labels: dict[str, str] = {}
+        for module_id, key in module_roles.items():
+            role = get_role(module_id, key)
+            label = role.label if role else custom_labels.get(key)
+            if module_id in enabled and label is not None:
+                labels[module_id] = label
         return AuthContext(
             user=user,
             organization=organization,
-            permissions=resolve(module_roles, enabled, is_org_admin=is_org_admin),
+            permissions=resolve(module_roles, enabled, is_org_admin=is_org_admin, custom=custom),
             session_id=session_id,
             account=account,
             is_org_admin=is_org_admin,
             enabled_modules=enabled,
             module_roles=module_roles,
+            module_role_labels=labels,
         )
 
     # --- internals -----------------------------------------------------------------------------

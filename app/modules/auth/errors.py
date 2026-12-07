@@ -38,6 +38,13 @@ class LastAdministratorError(ConflictError):
     message = "There must always be at least one active Administrator."
 
 
+class RoleInUseError(ConflictError):
+    """A custom role someone still holds (or is invited with) cannot be deleted."""
+
+    code = "role_in_use"
+    message = "This role is in use. Give its holders another role first."
+
+
 class IdempotencyKeyReusedError(UnprocessableError):
     code = "idempotency_key_reused"
     message = "This Idempotency-Key was already used with a different request."

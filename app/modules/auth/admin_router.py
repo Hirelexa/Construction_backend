@@ -11,7 +11,7 @@ from app.core.errors import ErrorResponse, NotFoundError
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.admin_service import AdminService, audit_row
 from app.modules.auth.auth_service import AuthContext
-from app.modules.auth.catalogue import MODULES, ROLES
+from app.modules.auth.custom_roles import CustomRoleService
 from app.modules.auth.dependencies import ClientDep, require_any_permission, require_permission
 from app.modules.auth.flows_router import InvitationsDep
 from app.modules.auth.mail import send_quietly
@@ -20,8 +20,9 @@ from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas_admin import (
     AccessCatalogueOut,
     AuditOut,
-    CatalogueModuleOut,
-    CatalogueRoleOut,
+    CustomRoleCreate,
+    CustomRoleOut,
+    CustomRoleUpdate,
     InvitationCreate,
     InvitationOut,
     MemberOut,
@@ -51,11 +52,19 @@ def get_admin(session: SessionDep, passwords: PasswordServiceDep) -> AdminServic
 
 AdminDep = Annotated[AdminService, Depends(get_admin)]
 
+
+def get_custom_roles(session: SessionDep, passwords: PasswordServiceDep) -> CustomRoleService:
+    return CustomRoleService(IdentityService(session, passwords))
+
+
+CustomRolesDep = Annotated[CustomRoleService, Depends(get_custom_roles)]
+
 ManageUsers: Any = require_permission("users:manage")
 InviteUsers: Any = require_permission("users:invite")
 ViewAudit: Any = require_permission("audit:view")
 ReadRoles: Any = require_any_permission("roles:manage", "users:invite", "users:manage")
 ReadUsers: Any = require_any_permission("users:manage", "users:invite")
+ManageRoles: Any = require_permission("roles:manage")
 
 
 async def member_out(user: User, session: Any) -> MemberOut:
@@ -77,28 +86,61 @@ async def member_out(user: User, session: Any) -> MemberOut:
 
 @router.get("/access/catalogue", response_model=AccessCatalogueOut)
 async def access_catalogue(
-    context: Annotated[AuthContext, ReadUsers],
+    context: Annotated[AuthContext, ReadUsers], service: CustomRolesDep
 ) -> AccessCatalogueOut:
-    """The enabled modules and their pre-defined roles: what the invite and edit dropdowns offer."""
-    return AccessCatalogueOut(
-        modules=[
-            CatalogueModuleOut(
-                id=module.id,
-                label=module.label,
-                roles=[
-                    CatalogueRoleOut(
-                        key=role.key,
-                        label=role.label,
-                        description=role.description,
-                        permissions=sorted(role.permissions),
-                    )
-                    for role in ROLES[module.id]
-                ],
-            )
-            for module in MODULES
-            if module.id in context.enabled_modules
-        ]
-    )
+    """The enabled modules, every permission key in each, and their roles (pre-defined first, then
+    the organization's custom ones by label): what the invite and edit dropdowns offer."""
+    return await service.catalogue(context)
+
+
+# --- custom roles -------------------------------------------------------------------------------
+
+
+@router.post(
+    "/custom-roles",
+    response_model=CustomRoleOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={409: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+async def create_custom_role(
+    data: CustomRoleCreate,
+    context: Annotated[AuthContext, ManageRoles],
+    service: CustomRolesDep,
+    client: ClientDep,
+) -> CustomRoleOut:
+    """A new role for one module, made of that module's permission keys."""
+    return await service.create(context, data, client)
+
+
+@router.patch(
+    "/custom-roles/{role_id}",
+    response_model=CustomRoleOut,
+    responses={409: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+async def update_custom_role(
+    role_id: uuid.UUID,
+    data: CustomRoleUpdate,
+    context: Annotated[AuthContext, ManageRoles],
+    service: CustomRolesDep,
+    client: ClientDep,
+) -> CustomRoleOut:
+    """Applies to everyone holding the role from their next request."""
+    return await service.update(context, role_id, data, client)
+
+
+@router.delete(
+    "/custom-roles/{role_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"model": ErrorResponse}},
+)
+async def delete_custom_role(
+    role_id: uuid.UUID,
+    context: Annotated[AuthContext, ManageRoles],
+    service: CustomRolesDep,
+    client: ClientDep,
+) -> None:
+    """Refused (409 ``role_in_use``) while anyone holds it or an open invitation gives it."""
+    await service.delete(context, role_id, client)
 
 
 # --- users and invitations ----------------------------------------------------------------------
