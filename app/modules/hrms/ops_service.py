@@ -9,6 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.modules.auth.dependencies import AuthContext
+from app.modules.hrms.base import team_scope
 from app.modules.hrms.ops_models import (
     BiometricSyncBatch,
     HrmsAppraisal,
@@ -60,6 +62,27 @@ class HrmsOpsService:
         if not await project_exists(self.session, organization_id, project_id):
             raise NotFoundError("Project not found.")
 
+    async def _in_scope(
+        self, ctx: AuthContext, employee_id: uuid.UUID | None, user_id: uuid.UUID | None
+    ) -> bool:
+        """Whether the caller may act on a record about this person: anyone for a company-wide
+        caller, only their direct reports (never themselves) for a team-only one."""
+        team = await team_scope(self.session, ctx)
+        return team is None or team.covers(employee_id, user_id)
+
+    async def _require_admitted(
+        self,
+        ctx: AuthContext,
+        employee_id: uuid.UUID | None,
+        employee_code: str,
+        user_id: uuid.UUID | None,
+    ) -> None:
+        """A team-only caller creates records only for one of their reports, named consistently;
+        anyone else (themselves included) reads as not found."""
+        team = await team_scope(self.session, ctx)
+        if team is not None and not team.admits(employee_id, employee_code, user_id):
+            raise NotFoundError("Employee not found.")
+
     # --- Shifts & rosters -----------------------------------------------------------------------
 
     async def create_shift(self, organization_id: uuid.UUID, data: ShiftCreate) -> HrmsShift:
@@ -93,7 +116,9 @@ class HrmsOpsService:
         await self.session.commit()
         return row
 
-    async def create_roster(self, organization_id: uuid.UUID, data: RosterCreate) -> HrmsRoster:
+    async def create_roster(self, ctx: AuthContext, data: RosterCreate) -> HrmsRoster:
+        organization_id = ctx.organization.id
+        await self._require_admitted(ctx, data.employee_id, data.employee_code, data.user_id)
         await self._require_project(organization_id, data.project_id)
         shift = await self.repo.get_shift(organization_id, data.shift_id)
         if shift is None:
@@ -123,10 +148,10 @@ class HrmsOpsService:
         )
 
     async def update_roster(
-        self, organization_id: uuid.UUID, roster_id: uuid.UUID, data: RosterUpdate
+        self, ctx: AuthContext, roster_id: uuid.UUID, data: RosterUpdate
     ) -> HrmsRoster:
-        row = await self.repo.get_roster(organization_id, roster_id)
-        if row is None:
+        row = await self.repo.get_roster(ctx.organization.id, roster_id)
+        if row is None or not await self._in_scope(ctx, row.employee_id, row.user_id):
             raise NotFoundError("Roster assignment not found.")
         if row.status in ("completed", "cancelled"):
             raise UnprocessableError("Completed or cancelled rosters cannot be modified.")
@@ -156,10 +181,11 @@ class HrmsOpsService:
         return await self.repo.list_leave_policies(organization_id, limit=limit, offset=offset)
 
     async def create_leave_request(
-        self, organization_id: uuid.UUID, data: LeaveRequestCreate
+        self, ctx: AuthContext, data: LeaveRequestCreate
     ) -> HrmsLeaveRequest:
+        await self._require_admitted(ctx, data.employee_id, data.employee_code, data.user_id)
         return await self._save_leave_request(
-            organization_id,
+            ctx.organization.id,
             policy_id=data.policy_id,
             employee_code=data.employee_code,
             employee_name=data.employee_name,
@@ -233,10 +259,29 @@ class HrmsOpsService:
         return row
 
     async def list_leave_requests(
-        self, organization_id: uuid.UUID, *, status: str | None, limit: int, offset: int
+        self, ctx: AuthContext, *, status: str | None, limit: int, offset: int
     ) -> tuple[Sequence[HrmsLeaveRequest], int]:
-        return await self.repo.list_leave_requests(
-            organization_id, status=status, limit=limit, offset=offset
+        """A team-only caller sees their reports' requests; someone who decides leave company-wide
+        sees everyone's; anyone else sees their own."""
+        organization_id = ctx.organization.id
+        team = await team_scope(self.session, ctx)
+        if team is not None:
+            if team.empty:
+                return [], 0
+            return await self.repo.list_leave_requests(
+                organization_id,
+                status=status,
+                limit=limit,
+                offset=offset,
+                employee_ids=team.employee_ids,
+                user_ids=team.user_ids,
+            )
+        if "hrms:leave" in ctx.permissions:
+            return await self.repo.list_leave_requests(
+                organization_id, status=status, limit=limit, offset=offset
+            )
+        return await self.list_my_leave_requests(
+            organization_id, ctx.user.id, status=status, limit=limit, offset=offset
         )
 
     async def list_my_leave_requests(
@@ -261,14 +306,11 @@ class HrmsOpsService:
         )
 
     async def review_leave_request(
-        self,
-        organization_id: uuid.UUID,
-        reviewer_id: uuid.UUID,
-        request_id: uuid.UUID,
-        data: LeaveReview,
+        self, ctx: AuthContext, request_id: uuid.UUID, data: LeaveReview
     ) -> HrmsLeaveRequest:
+        organization_id = ctx.organization.id
         row = await self.repo.get_leave_request(organization_id, request_id)
-        if row is None:
+        if row is None or not await self._in_scope(ctx, row.employee_id, row.user_id):
             raise NotFoundError("Leave request not found.")
         if row.status != "pending":
             raise UnprocessableError("Only pending leave requests can be reviewed.")
@@ -284,16 +326,16 @@ class HrmsOpsService:
                     raise UnprocessableError("Annual leave quota exceeded for this employee.")
         row.status = data.status
         row.review_note = data.review_note
-        row.reviewed_by = reviewer_id
+        row.reviewed_by = ctx.user.id
         row.reviewed_at = datetime.now(UTC)
         await self.session.commit()
         return row
 
     # --- Timesheets -----------------------------------------------------------------------------
 
-    async def create_timesheet(
-        self, organization_id: uuid.UUID, data: TimesheetCreate
-    ) -> HrmsTimesheet:
+    async def create_timesheet(self, ctx: AuthContext, data: TimesheetCreate) -> HrmsTimesheet:
+        organization_id = ctx.organization.id
+        await self._require_admitted(ctx, data.employee_id, data.employee_code, data.user_id)
         await self._require_project(organization_id, data.project_id)
         if await self.repo.get_timesheet_by_day(
             organization_id, data.project_id, data.employee_code, data.work_date
@@ -314,32 +356,37 @@ class HrmsOpsService:
 
     async def list_timesheets(
         self,
-        organization_id: uuid.UUID,
+        ctx: AuthContext,
         *,
         project_id: uuid.UUID | None,
         status: str | None,
         limit: int,
         offset: int,
     ) -> tuple[Sequence[HrmsTimesheet], int]:
+        team = await team_scope(self.session, ctx)
+        if team is not None and team.empty:
+            return [], 0
         return await self.repo.list_timesheets(
-            organization_id, project_id=project_id, status=status, limit=limit, offset=offset
+            ctx.organization.id,
+            project_id=project_id,
+            status=status,
+            limit=limit,
+            offset=offset,
+            employee_ids=None if team is None else team.employee_ids,
+            user_ids=() if team is None else team.user_ids,
         )
 
     async def update_timesheet_status(
-        self,
-        organization_id: uuid.UUID,
-        approver_id: uuid.UUID,
-        timesheet_id: uuid.UUID,
-        data: TimesheetStatusUpdate,
+        self, ctx: AuthContext, timesheet_id: uuid.UUID, data: TimesheetStatusUpdate
     ) -> HrmsTimesheet:
-        row = await self.repo.get_timesheet(organization_id, timesheet_id)
-        if row is None:
+        row = await self.repo.get_timesheet(ctx.organization.id, timesheet_id)
+        if row is None or not await self._in_scope(ctx, row.employee_id, row.user_id):
             raise NotFoundError("Timesheet entry not found.")
         if row.status == "approved":
             raise UnprocessableError("Approved timesheets cannot be modified.")
         row.status = data.status
         if data.status == "approved":
-            row.approved_by = approver_id
+            row.approved_by = ctx.user.id
             row.approved_at = datetime.now(UTC)
         await self.session.commit()
         return row
@@ -462,9 +509,9 @@ class HrmsOpsService:
         await self.session.commit()
         return row
 
-    async def create_appraisal(
-        self, organization_id: uuid.UUID, data: AppraisalCreate
-    ) -> HrmsAppraisal:
+    async def create_appraisal(self, ctx: AuthContext, data: AppraisalCreate) -> HrmsAppraisal:
+        organization_id = ctx.organization.id
+        await self._require_admitted(ctx, data.employee_id, data.employee_code, None)
         if data.project_id is not None:
             await self._require_project(organization_id, data.project_id)
         status = "manager_review" if data.self_rating is not None else "self_review"
@@ -474,17 +521,24 @@ class HrmsOpsService:
         return row
 
     async def list_appraisals(
-        self, organization_id: uuid.UUID, *, status: str | None, limit: int, offset: int
+        self, ctx: AuthContext, *, status: str | None, limit: int, offset: int
     ) -> tuple[Sequence[HrmsAppraisal], int]:
+        team = await team_scope(self.session, ctx)
+        if team is not None and team.empty:
+            return [], 0
         return await self.repo.list_appraisals(
-            organization_id, status=status, limit=limit, offset=offset
+            ctx.organization.id,
+            status=status,
+            limit=limit,
+            offset=offset,
+            employee_ids=None if team is None else team.employee_ids,
         )
 
     async def update_appraisal(
-        self, organization_id: uuid.UUID, appraisal_id: uuid.UUID, data: AppraisalUpdate
+        self, ctx: AuthContext, appraisal_id: uuid.UUID, data: AppraisalUpdate
     ) -> HrmsAppraisal:
-        row = await self.repo.get_appraisal(organization_id, appraisal_id)
-        if row is None:
+        row = await self.repo.get_appraisal(ctx.organization.id, appraisal_id)
+        if row is None or not await self._in_scope(ctx, row.employee_id, None):
             raise NotFoundError("Appraisal not found.")
         for field, value in data.model_dump(exclude_unset=True).items():
             if value is not None:

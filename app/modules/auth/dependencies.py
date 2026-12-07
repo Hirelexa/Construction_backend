@@ -161,6 +161,23 @@ def require_module_permission(module_id: str, *needed: str) -> Any:
     return require_permission(*needed)
 
 
+def require_module_access(module_id: str) -> Any:
+    """Dependency factory: the module is enabled for the organization and the caller holds any
+    role in it, even one with no permissions (self-service, such as checking in or applying for
+    leave). 403 ``module_not_enabled`` when the module is off; plain 403 without a role in it."""
+    if module_id not in MODULE_IDS:
+        raise ValueError(f"unknown module: {module_id}")
+
+    async def check(context: CurrentAuth) -> AuthContext:
+        if module_id not in context.enabled_modules:
+            raise ModuleNotEnabledError
+        if module_id not in context.modules:
+            raise ForbiddenError
+        return context
+
+    return Depends(check)
+
+
 def require_project_permission(project_id_param: str, *needed: str) -> Any:
     """Require active project membership and project role permissions."""
     if not needed:
@@ -200,6 +217,7 @@ __all__ = [
     "record_audit",
     "record_system_audit",
     "require_any_permission",
+    "require_module_access",
     "require_module_permission",
     "require_permission",
     "require_project_permission",

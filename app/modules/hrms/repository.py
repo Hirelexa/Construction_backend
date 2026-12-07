@@ -388,6 +388,14 @@ class HrmsRepository:
             select(Employee).where(Employee.organization_id == org, Employee.user_id == user_id)
         )
 
+    async def direct_reports(self, org: uuid.UUID, manager_id: uuid.UUID) -> list[Row]:
+        """The id, code and login of everyone whose manager is ``manager_id`` (one level down)."""
+        return await self._all(
+            "SELECT id, employee_code, user_id FROM employees "
+            "WHERE organization_id = :org AND manager_id = :manager AND id <> :manager",
+            {"org": org, "manager": manager_id},
+        )
+
     async def reports_to_chain(self, org: uuid.UUID, employee_id: uuid.UUID) -> list[uuid.UUID]:
         """The person and everyone above them, nearest first (to stop a reporting loop)."""
         rows = await self._all(

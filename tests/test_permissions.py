@@ -70,12 +70,15 @@ HRMS_KEYS = {
     "hrms:shifts",
     "hrms:leave",
     "hrms:payroll",
+    "hrms:payroll_approve",
+    "hrms:performance",
+    "hrms:team",
 }
 
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
     assert MODULE_PERMISSIONS == FRONTEND_KEYS | PARTNER_KEYS | HRMS_KEYS
-    assert len(MODULE_PERMISSIONS) == 52
+    assert len(MODULE_PERMISSIONS) == 55
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:
@@ -140,8 +143,10 @@ def test_the_agreed_roles_exist() -> None:
     assert [r.key for r in ROLES["hrms"]] == [
         "hr_admin",
         "hr_manager",
+        "team_lead",
         "recruiter",
         "payroll_officer",
+        "finance",
         "site_supervisor",
         "safety_officer",
         "labour_manager",
@@ -168,6 +173,18 @@ def test_key_role_boundaries() -> None:
     assert not {"finance:reconcile", "finance:close_period"} & role("crm", "accounts_executive")
     assert "owners:reveal_pan" not in role("crm", "customer_relations")
     assert not {"partners:commission_pay", "partners:reveal_bank"} & role("crm", "partner_manager")
+
+
+def test_payroll_and_team_duties_are_split() -> None:
+    officer, finance = role("hrms", "payroll_officer"), role("hrms", "finance")
+    assert "hrms:payroll" in officer
+    assert "hrms:payroll_approve" not in officer
+    assert "hrms:payroll_approve" in finance
+    assert "hrms:payroll" not in finance
+    lead = role("hrms", "team_lead")
+    assert {"hrms:team", "hrms:leave", "hrms:shifts", "hrms:performance"} == lead
+    assert "hrms:view" not in lead  # never company-wide
+    assert "hrms:performance" in role("hrms", "hr_manager")
 
 
 def test_resolve_counts_only_enabled_modules_and_adds_admin_keys() -> None:

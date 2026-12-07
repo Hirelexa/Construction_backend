@@ -19,6 +19,8 @@ from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
+    require_any_permission,
+    require_module_access,
     require_module_permission,
 )
 from app.modules.auth.flows_router import InvitationsDep
@@ -92,10 +94,14 @@ device_router = APIRouter(
 )
 
 Viewer = require_module_permission("hrms", "hrms:view")
+# Company-wide (hrms:view) or their own team (hrms:team); the service narrows the second.
+TeamViewer = require_any_permission("hrms:view", "hrms:team")
 Manager = require_module_permission("hrms", "hrms:manage")
 Recruiter = require_module_permission("hrms", "hrms:recruit")
 Attendant = require_module_permission("hrms", "hrms:attendance")
 Biometric = require_module_permission("hrms", "hrms:biometrics")
+# Self-service: HRMS enabled and any HRMS role, the permission-less Employee role included.
+SelfService = require_module_access("hrms")
 
 
 def get_service(session: SessionDep) -> HrmsService:
@@ -168,7 +174,7 @@ async def update_department(
 # --- employees ------------------------------------------------------------------------------
 
 
-@router.get("/employees", response_model=EmployeePage, dependencies=[Viewer])
+@router.get("/employees", response_model=EmployeePage, dependencies=[TeamViewer])
 async def list_employees(
     service: ServiceDep,
     auth: CurrentAuth,
@@ -220,7 +226,7 @@ async def create_employee(
     return detail
 
 
-@router.get("/employees/{employee_id}", response_model=EmployeeDetail, dependencies=[Viewer])
+@router.get("/employees/{employee_id}", response_model=EmployeeDetail, dependencies=[TeamViewer])
 async def get_employee(
     employee_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
 ) -> EmployeeDetail:
@@ -406,13 +412,13 @@ async def rotate_site_qr(
 # --- attendance -----------------------------------------------------------------------------
 
 
-@router.post("/attendance/punch", response_model=PunchResult)
+@router.post("/attendance/punch", response_model=PunchResult, dependencies=[SelfService])
 async def punch(data: Punch, service: AttendanceDep, auth: CurrentAuth) -> PunchResult:
     """Scan a site's QR code: checks in, or out when already in. The server checks the position."""
     return await service.punch(auth, data)
 
 
-@router.get("/attendance/me", response_model=MyAttendance)
+@router.get("/attendance/me", response_model=MyAttendance, dependencies=[SelfService])
 async def my_attendance(service: AttendanceDep, auth: CurrentAuth) -> MyAttendance:
     return await service.mine(auth)
 

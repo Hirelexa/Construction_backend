@@ -65,6 +65,13 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "shifts",
         "leave",
         "payroll",
+        # Approving a pay run and marking it paid; preparing it is "payroll".
+        "payroll_approve",
+        # Writing appraisals (manager review, completion); separate from salaries.
+        "performance",
+        # Access limited to the people who report to the caller (employees.manager_id). Someone
+        # with "view" acts company-wide; someone with only "team" acts on their own team.
+        "team",
     ),
 }
 _ADMIN_PERMISSIONS = ("users:invite", "users:manage", "roles:manage", "audit:view")

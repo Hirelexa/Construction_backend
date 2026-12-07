@@ -638,8 +638,10 @@ async def test_a_scan_checks_in_then_out_and_the_server_checks_the_place(
     emp = await employee(api, "Priya", user_id=pm)
     here = {"qr_token": site["qr_token"], "latitude": SITE_LAT, "longitude": SITE_LON}
 
-    # Not linked to an employee: the sales user cannot check in.
-    assert (await call(api, "POST", "/hrms/attendance/punch", SALES, json=here)).status_code == 422
+    # No HRMS role at all: the sales user cannot even reach check-in.
+    assert (await call(api, "POST", "/hrms/attendance/punch", SALES, json=here)).status_code == 403
+    # An HRMS role but not linked to an employee: the viewer cannot check in.
+    assert (await call(api, "POST", "/hrms/attendance/punch", VIEWER, json=here)).status_code == 422
     # A code that is not a site's.
     wrong = await call(
         api, "POST", "/hrms/attendance/punch", PM, json={**here, "qr_token": "x" * 24}

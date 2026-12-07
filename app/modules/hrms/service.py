@@ -6,6 +6,7 @@ through a status change that records the day. Recruitment turns a position into 
 hired candidate becomes an employee in the same step.
 """
 
+import dataclasses
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
@@ -16,7 +17,7 @@ from app.core.mailer import Email
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.service import AuditContext
-from app.modules.hrms.base import HrmsBase
+from app.modules.hrms.base import HrmsBase, team_scope
 from app.modules.hrms.models import Candidate, Department, Employee, Position
 from app.modules.hrms.repository import EmployeeFilters, Row
 from app.modules.hrms.schemas import (
@@ -170,6 +171,13 @@ class HrmsService(HrmsBase):
     async def list_employees(
         self, ctx: AuthContext, f: EmployeeFilters, limit: int, offset: int
     ) -> EmployeePage:
+        team = await team_scope(self.session, ctx)
+        if team is not None:
+            # A team-only caller sees their direct reports, whatever manager they asked for.
+            if team.empty or f.manager_id not in (None, team.own_employee_id):
+                counts = {"active": 0, "on_notice": 0, "exited": 0}
+                return EmployeePage(items=[], total=0, limit=limit, offset=offset, counts=counts)
+            f = dataclasses.replace(f, manager_id=team.own_employee_id)
         rows, total, counts = await self.repo.employees(ctx.organization.id, f, limit, offset)
         return EmployeePage(
             items=[EmployeeRow.model_validate(dict(r)) for r in rows],
@@ -180,6 +188,9 @@ class HrmsService(HrmsBase):
         )
 
     async def employee_detail(self, ctx: AuthContext, employee_id: uuid.UUID) -> EmployeeDetail:
+        team = await team_scope(self.session, ctx)
+        if team is not None and employee_id not in team.employee_ids:
+            raise NotFoundError("Employee not found.")
         return await self._employee_detail(ctx.organization.id, employee_id)
 
     async def _employee_detail(self, org: uuid.UUID, employee_id: uuid.UUID) -> EmployeeDetail:

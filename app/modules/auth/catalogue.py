@@ -168,7 +168,7 @@ ROLES: dict[str, tuple[RoleDef, ...]] = {
         RoleDef(
             "hr_manager",
             "HR Manager",
-            "Runs HR day to day: people, hiring, leave, shifts, attendance.",
+            "Runs HR day to day: people, hiring, leave, shifts, attendance, appraisals.",
             _keys(
                 "hrms:view",
                 "hrms:manage",
@@ -176,14 +176,30 @@ ROLES: dict[str, tuple[RoleDef, ...]] = {
                 "hrms:leave",
                 "hrms:shifts",
                 "hrms:attendance",
+                "hrms:performance",
             ),
+        ),
+        RoleDef(
+            "team_lead",
+            "Team Lead / Manager",
+            "Their own team only: approves their reports' leave and timesheets and writes their"
+            " appraisals. No salaries.",
+            _keys("hrms:team", "hrms:leave", "hrms:shifts", "hrms:performance"),
         ),
         RoleDef("recruiter", "Recruiter", "Hiring.", _keys("hrms:view", "hrms:recruit")),
         RoleDef(
             "payroll_officer",
             "Payroll Officer",
-            "Salaries, with the attendance they are based on.",
+            "Prepares salaries and pay runs, with the attendance they are based on. Finance"
+            " approves and releases them.",
             _keys("hrms:view", "hrms:payroll", "hrms:attendance"),
+        ),
+        RoleDef(
+            "finance",
+            "Finance",
+            "Approves pay runs and marks them paid; sees salaries, payslips and appraisal results"
+            " for increments and bonuses. Does not prepare payroll.",
+            _keys("hrms:view", "hrms:payroll_approve"),
         ),
         RoleDef(
             "site_supervisor",
@@ -207,7 +223,8 @@ ROLES: dict[str, tuple[RoleDef, ...]] = {
         RoleDef(
             "employee",
             "Employee (self-service)",
-            "Every staff member: own attendance and record. Needs no HRMS permission.",
+            "Every staff member: their own attendance, leave and record. Opens HRMS for"
+            " self-service only.",
             frozenset(),
         ),
     ),

@@ -8,7 +8,12 @@ from fastapi import APIRouter, Depends, Query, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import CurrentAuth, require_module_permission
+from app.modules.auth.dependencies import (
+    CurrentAuth,
+    require_any_permission,
+    require_module_access,
+    require_module_permission,
+)
 from app.modules.hrms.ops_schemas import (
     AppraisalCreate,
     AppraisalRead,
@@ -56,8 +61,18 @@ ops_router = APIRouter(
 Viewer = require_module_permission("hrms", "hrms:view")
 ShiftsWriter = require_module_permission("hrms", "hrms:shifts")
 LeaveWriter = require_module_permission("hrms", "hrms:leave")
+# Company-wide configuration (shift templates, leave types): not for team-only callers.
+ShiftConfigWriter = require_module_permission("hrms", "hrms:shifts", "hrms:view")
+LeavePolicyWriter = require_module_permission("hrms", "hrms:leave", "hrms:view")
 PayrollWriter = require_module_permission("hrms", "hrms:payroll")
+PayrollApprover = require_module_permission("hrms", "hrms:payroll_approve")
+PayrollReader = require_any_permission("hrms:payroll", "hrms:payroll_approve")
+PerformanceWriter = require_module_permission("hrms", "hrms:performance")
+# Company-wide (hrms:view) or their own team (hrms:team); the service narrows the second.
+TeamViewer = require_any_permission("hrms:view", "hrms:team")
 BiometricWriter = require_module_permission("hrms", "hrms:biometrics")
+# Self-service: HRMS enabled and any HRMS role, the permission-less Employee role included.
+SelfService = require_module_access("hrms")
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
 
 
@@ -84,7 +99,7 @@ def _page[Out](rows: Any, total: int, limit: int, offset: int, schema: type[Out]
     "/shifts",
     response_model=ShiftRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[ShiftsWriter],
+    dependencies=[ShiftConfigWriter],
     responses={409: {"model": ErrorResponse}},
 )
 async def create_shift(data: ShiftCreate, service: OpsServiceDep, auth: CurrentAuth) -> ShiftRead:
@@ -107,7 +122,7 @@ async def list_shifts(
 @ops_router.patch(
     "/shifts/{shift_id}",
     response_model=ShiftRead,
-    dependencies=[ShiftsWriter],
+    dependencies=[ShiftConfigWriter],
     responses=NOT_FOUND,
 )
 async def update_shift(
@@ -128,7 +143,7 @@ async def update_shift(
 async def create_roster(
     data: RosterCreate, service: OpsServiceDep, auth: CurrentAuth
 ) -> RosterRead:
-    return RosterRead.model_validate(await service.create_roster(auth.organization.id, data))
+    return RosterRead.model_validate(await service.create_roster(auth, data))
 
 
 @ops_router.get("/rosters", response_model=Page[RosterRead], dependencies=[Viewer])
@@ -158,9 +173,7 @@ async def list_rosters(
 async def update_roster(
     roster_id: uuid.UUID, data: RosterUpdate, service: OpsServiceDep, auth: CurrentAuth
 ) -> RosterRead:
-    return RosterRead.model_validate(
-        await service.update_roster(auth.organization.id, roster_id, data)
-    )
+    return RosterRead.model_validate(await service.update_roster(auth, roster_id, data))
 
 
 # --- Leave --------------------------------------------------------------------------------------
@@ -170,7 +183,7 @@ async def update_roster(
     "/leave/my-requests",
     response_model=LeaveRequestRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Viewer],
+    dependencies=[SelfService],
     responses={**NOT_FOUND, 409: {"model": ErrorResponse}},
 )
 async def create_my_leave_request(
@@ -181,11 +194,31 @@ async def create_my_leave_request(
     )
 
 
+@ops_router.get(
+    "/leave/my-requests", response_model=Page[LeaveRequestRead], dependencies=[SelfService]
+)
+async def list_my_leave_requests(
+    page: PageQuery,
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    leave_status: Annotated[LeaveStatus | None, Query(alias="status")] = None,
+) -> Page[LeaveRequestRead]:
+    """The caller's own leave requests (none when they are not linked to an employee)."""
+    rows, total = await service.list_my_leave_requests(
+        auth.organization.id,
+        auth.user.id,
+        status=leave_status,
+        limit=page.limit,
+        offset=page.offset,
+    )
+    return _page(rows, total, page.limit, page.offset, LeaveRequestRead)
+
+
 @ops_router.post(
     "/leave/policies",
     response_model=LeavePolicyRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[LeaveWriter],
+    dependencies=[LeavePolicyWriter],
     responses={409: {"model": ErrorResponse}},
 )
 async def create_leave_policy(
@@ -196,7 +229,8 @@ async def create_leave_policy(
     )
 
 
-@ops_router.get("/leave/policies", response_model=Page[LeavePolicyRead], dependencies=[Viewer])
+# Everyone with an HRMS role needs the leave types to apply for leave.
+@ops_router.get("/leave/policies", response_model=Page[LeavePolicyRead], dependencies=[SelfService])
 async def list_leave_policies(
     page: PageQuery, service: OpsServiceDep, auth: CurrentAuth
 ) -> Page[LeavePolicyRead]:
@@ -216,30 +250,19 @@ async def list_leave_policies(
 async def create_leave_request(
     data: LeaveRequestCreate, service: OpsServiceDep, auth: CurrentAuth
 ) -> LeaveRequestRead:
-    return LeaveRequestRead.model_validate(
-        await service.create_leave_request(auth.organization.id, data)
-    )
+    return LeaveRequestRead.model_validate(await service.create_leave_request(auth, data))
 
 
-@ops_router.get("/leave/requests", response_model=Page[LeaveRequestRead], dependencies=[Viewer])
+@ops_router.get("/leave/requests", response_model=Page[LeaveRequestRead], dependencies=[TeamViewer])
 async def list_leave_requests(
     page: PageQuery,
     service: OpsServiceDep,
     auth: CurrentAuth,
     leave_status: Annotated[LeaveStatus | None, Query(alias="status")] = None,
 ) -> Page[LeaveRequestRead]:
-    if "hrms:leave" in auth.permissions:
-        rows, total = await service.list_leave_requests(
-            auth.organization.id, status=leave_status, limit=page.limit, offset=page.offset
-        )
-    else:
-        rows, total = await service.list_my_leave_requests(
-            auth.organization.id,
-            auth.user.id,
-            status=leave_status,
-            limit=page.limit,
-            offset=page.offset,
-        )
+    rows, total = await service.list_leave_requests(
+        auth, status=leave_status, limit=page.limit, offset=page.offset
+    )
     return _page(rows, total, page.limit, page.offset, LeaveRequestRead)
 
 
@@ -253,7 +276,7 @@ async def review_leave_request(
     request_id: uuid.UUID, data: LeaveReview, service: OpsServiceDep, auth: CurrentAuth
 ) -> LeaveRequestRead:
     return LeaveRequestRead.model_validate(
-        await service.review_leave_request(auth.organization.id, auth.user.id, request_id, data)
+        await service.review_leave_request(auth, request_id, data)
     )
 
 
@@ -270,10 +293,10 @@ async def review_leave_request(
 async def create_timesheet(
     data: TimesheetCreate, service: OpsServiceDep, auth: CurrentAuth
 ) -> TimesheetRead:
-    return TimesheetRead.model_validate(await service.create_timesheet(auth.organization.id, data))
+    return TimesheetRead.model_validate(await service.create_timesheet(auth, data))
 
 
-@ops_router.get("/timesheets", response_model=Page[TimesheetRead], dependencies=[Viewer])
+@ops_router.get("/timesheets", response_model=Page[TimesheetRead], dependencies=[TeamViewer])
 async def list_timesheets(
     page: PageQuery,
     service: OpsServiceDep,
@@ -282,7 +305,7 @@ async def list_timesheets(
     ts_status: Annotated[TimesheetStatus | None, Query(alias="status")] = None,
 ) -> Page[TimesheetRead]:
     rows, total = await service.list_timesheets(
-        auth.organization.id,
+        auth,
         project_id=project_id,
         status=ts_status,
         limit=page.limit,
@@ -301,9 +324,7 @@ async def update_timesheet_status(
     timesheet_id: uuid.UUID, data: TimesheetStatusUpdate, service: OpsServiceDep, auth: CurrentAuth
 ) -> TimesheetRead:
     return TimesheetRead.model_validate(
-        await service.update_timesheet_status(
-            auth.organization.id, auth.user.id, timesheet_id, data
-        )
+        await service.update_timesheet_status(auth, timesheet_id, data)
     )
 
 
@@ -325,7 +346,7 @@ async def upsert_salary_structure(
 
 
 @ops_router.get(
-    "/payroll/structures", response_model=Page[SalaryStructureRead], dependencies=[PayrollWriter]
+    "/payroll/structures", response_model=Page[SalaryStructureRead], dependencies=[PayrollReader]
 )
 async def list_salary_structures(
     page: PageQuery,
@@ -352,7 +373,7 @@ async def create_pay_run(
     return PayRunRead.model_validate(await service.create_pay_run(auth.organization.id, data))
 
 
-@ops_router.get("/payroll/runs", response_model=Page[PayRunRead], dependencies=[PayrollWriter])
+@ops_router.get("/payroll/runs", response_model=Page[PayRunRead], dependencies=[PayrollReader])
 async def list_pay_runs(
     page: PageQuery, service: OpsServiceDep, auth: CurrentAuth
 ) -> Page[PayRunRead]:
@@ -365,7 +386,7 @@ async def list_pay_runs(
 @ops_router.get(
     "/payroll/runs/{pay_run_id}/payslips",
     response_model=Page[PayslipRead],
-    dependencies=[PayrollWriter],
+    dependencies=[PayrollReader],
     responses=NOT_FOUND,
 )
 async def list_payslips(
@@ -380,7 +401,7 @@ async def list_payslips(
 @ops_router.patch(
     "/payroll/runs/{pay_run_id}",
     response_model=PayRunRead,
-    dependencies=[PayrollWriter],
+    dependencies=[PayrollApprover],
     responses=NOT_FOUND,
 )
 async def update_pay_run_status(
@@ -395,17 +416,17 @@ async def update_pay_run_status(
     "/performance/appraisals",
     response_model=AppraisalRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[PayrollWriter],
+    dependencies=[PerformanceWriter],
     responses=NOT_FOUND,
 )
 async def create_appraisal(
     data: AppraisalCreate, service: OpsServiceDep, auth: CurrentAuth
 ) -> AppraisalRead:
-    return AppraisalRead.model_validate(await service.create_appraisal(auth.organization.id, data))
+    return AppraisalRead.model_validate(await service.create_appraisal(auth, data))
 
 
 @ops_router.get(
-    "/performance/appraisals", response_model=Page[AppraisalRead], dependencies=[Viewer]
+    "/performance/appraisals", response_model=Page[AppraisalRead], dependencies=[TeamViewer]
 )
 async def list_appraisals(
     page: PageQuery,
@@ -414,7 +435,7 @@ async def list_appraisals(
     app_status: Annotated[AppraisalStatus | None, Query(alias="status")] = None,
 ) -> Page[AppraisalRead]:
     rows, total = await service.list_appraisals(
-        auth.organization.id, status=app_status, limit=page.limit, offset=page.offset
+        auth, status=app_status, limit=page.limit, offset=page.offset
     )
     return _page(rows, total, page.limit, page.offset, AppraisalRead)
 
@@ -422,15 +443,13 @@ async def list_appraisals(
 @ops_router.patch(
     "/performance/appraisals/{appraisal_id}",
     response_model=AppraisalRead,
-    dependencies=[PayrollWriter],
+    dependencies=[PerformanceWriter],
     responses=NOT_FOUND,
 )
 async def update_appraisal(
     appraisal_id: uuid.UUID, data: AppraisalUpdate, service: OpsServiceDep, auth: CurrentAuth
 ) -> AppraisalRead:
-    return AppraisalRead.model_validate(
-        await service.update_appraisal(auth.organization.id, appraisal_id, data)
-    )
+    return AppraisalRead.model_validate(await service.update_appraisal(auth, appraisal_id, data))
 
 
 # --- Biometric sync batches & ghost-labor signals -----------------------------------------------

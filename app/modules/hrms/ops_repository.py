@@ -1,7 +1,7 @@
 """Tenant-scoped queries for HRMS shifts, rosters, leave, timesheets, payroll, appraisals."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -214,9 +214,24 @@ class HrmsOpsRepository:
         )
 
     async def list_leave_requests(
-        self, organization_id: uuid.UUID, *, status: str | None, limit: int, offset: int
+        self,
+        organization_id: uuid.UUID,
+        *,
+        status: str | None,
+        limit: int,
+        offset: int,
+        employee_ids: Collection[uuid.UUID] | None = None,
+        user_ids: Collection[uuid.UUID] = (),
     ) -> tuple[Sequence[HrmsLeaveRequest], int]:
+        """``employee_ids`` (with ``user_ids``) narrows the list to those people's requests."""
         filters: list[ColumnElement[bool]] = [HrmsLeaveRequest.organization_id == organization_id]
+        if employee_ids is not None:
+            filters.append(
+                or_(
+                    HrmsLeaveRequest.employee_id.in_(employee_ids),
+                    HrmsLeaveRequest.user_id.in_(user_ids),
+                )
+            )
         if status is not None:
             filters.append(HrmsLeaveRequest.status == status)
         return await self._list_page(
@@ -291,8 +306,18 @@ class HrmsOpsRepository:
         status: str | None,
         limit: int,
         offset: int,
+        employee_ids: Collection[uuid.UUID] | None = None,
+        user_ids: Collection[uuid.UUID] = (),
     ) -> tuple[Sequence[HrmsTimesheet], int]:
+        """``employee_ids`` (with ``user_ids``) narrows the list to those people's entries."""
         filters: list[ColumnElement[bool]] = [HrmsTimesheet.organization_id == organization_id]
+        if employee_ids is not None:
+            filters.append(
+                or_(
+                    HrmsTimesheet.employee_id.in_(employee_ids),
+                    HrmsTimesheet.user_id.in_(user_ids),
+                )
+            )
         if project_id is not None:
             filters.append(HrmsTimesheet.project_id == project_id)
         if status is not None:
@@ -438,8 +463,12 @@ class HrmsOpsRepository:
         status: str | None,
         limit: int,
         offset: int,
+        employee_ids: Collection[uuid.UUID] | None = None,
     ) -> tuple[Sequence[HrmsAppraisal], int]:
+        """``employee_ids`` narrows the list to those people's appraisals."""
         filters: list[ColumnElement[bool]] = [HrmsAppraisal.organization_id == organization_id]
+        if employee_ids is not None:
+            filters.append(HrmsAppraisal.employee_id.in_(employee_ids))
         if status is not None:
             filters.append(HrmsAppraisal.status == status)
         return await self._list_page(
