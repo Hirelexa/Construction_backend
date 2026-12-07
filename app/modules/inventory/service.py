@@ -20,13 +20,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
-from app.modules.inventory import importer
+from app.modules.inventory import floor_plans, importer
 from app.modules.inventory.models import ParkingArea, ParkingSlot, Tower, Unit, UnitType
 from app.modules.inventory.repository import InventoryRepository, UnitFilters
 from app.modules.inventory.schemas import (
     BulkLabels,
     BulkLabelsResult,
     ChangedUnit,
+    FloorPlanOut,
+    FloorPlanRoom,
     HistoryOut,
     HoldOut,
     ImportIssue,
@@ -338,6 +340,29 @@ class InventoryService:
             if past is not None
             else None,
             server_time=datetime.now(UTC),
+        )
+
+    async def floor_plan(
+        self, ctx: AuthContext, project_id: uuid.UUID, unit_id: uuid.UUID
+    ) -> FloorPlanOut:
+        """The flat's rooms from the parameter file: its own entry, else its type's."""
+        org = await self._project(ctx, project_id)
+        row = await self.repo.get_unit_row(org, project_id, unit_id)
+        if row is None:
+            raise NotFoundError("Unit not found.")
+        unit = UnitFull.model_validate(dict(row._mapping))
+        found = floor_plans.rooms_for(unit.number, unit.unit_type_name)
+        if found is None:
+            raise NotFoundError(f"No floor plan parameters for {unit.number} or its type.")
+        source, rooms = found
+        return FloorPlanOut(
+            unit_id=unit.id,
+            unit_number=unit.number,
+            unit_type_name=unit.unit_type_name,
+            source=source,
+            carpet_area=unit.carpet_area,
+            total_sqft=sum(r.sqft for r in rooms),
+            rooms=[FloorPlanRoom(name=r.name, kind=r.kind, sqft=r.sqft) for r in rooms],
         )
 
     # --- units: writes -----------------------------------------------------------------------
