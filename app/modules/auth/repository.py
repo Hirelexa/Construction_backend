@@ -548,10 +548,22 @@ class AuthRepository:
         role is not loaded here (row level security hides it until the organization is bound); the
         caller loads it with ``load_role`` once it has bound the organization.
         """
+        # An account can belong to several organizations, so the same email can match several
+        # users. Pick one deterministically: an active user first, then the organization signed in
+        # to most recently, then the oldest membership. The caller can switch organization after.
         result = await self.session.execute(
-            select(User).where(User.email == email).options(lazyload(User.role))
+            select(User)
+            .where(User.email == email)
+            .options(lazyload(User.role))
+            .order_by(
+                (User.status == "active").desc(),
+                User.last_login_at.desc().nulls_last(),
+                User.created_at,
+                User.id,
+            )
+            .limit(1)
         )
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def load_role(self, user: User) -> None:
         """(Re)load ``user.role``. Call after the organization is bound."""
