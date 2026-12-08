@@ -5,7 +5,14 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 
 class SiteAttendanceCreate(BaseModel):
@@ -85,6 +92,46 @@ class SiteAttendanceRead(BaseModel):
     remarks: str | None
     state: str
     recorded_at: datetime
+
+
+class SiteAttendanceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["present", "absent", "half_day"] | None = None
+    check_in_at: datetime | None = None
+    check_out_at: datetime | None = None
+    break_minutes: Annotated[int, Field(ge=0, le=240)] | None = None
+    overtime_hours: (
+        Annotated[Decimal, Field(ge=0, le=24, max_digits=4, decimal_places=2)] | None
+    ) = None
+    remarks: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+    @field_validator("check_in_at", "check_out_at")
+    @classmethod
+    def _require_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("Attendance timestamps must include a timezone.")
+        return value
+
+    @model_validator(mode="after")
+    def _has_changes(self) -> "SiteAttendanceUpdate":
+        if not (self.model_fields_set - {"reason"}):
+            raise ValueError("At least one attendance field must be provided.")
+        return self
+
+
+class SiteAttendanceChangeRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    field: str
+    previous_value: str | None
+    new_value: str | None
+    reason: str
+    changed_by: uuid.UUID
+    changed_at: datetime
+    correction_request_id: uuid.UUID | None
 
 
 class SiteAttendanceBulkCreate(BaseModel):
