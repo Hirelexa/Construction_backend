@@ -11,6 +11,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.auth_service import AuthContext
+from app.modules.hrms.attendance import today
 from app.modules.hrms.labour_safety_models import (
     AttendanceCorrectionRequest,
     ConstructionActivity,
@@ -27,9 +28,11 @@ from app.modules.hrms.labour_safety_models import (
 from app.modules.hrms.models import WorkSite
 from app.modules.hrms.ops_models import HrmsShift
 from app.modules.hrms.site_schemas import (
+    SiteActivityCreate,
     SiteAttendanceCorrectionCreate,
     SiteAttendanceCreate,
     SiteAttendanceUpdate,
+    SiteLocationCreate,
     SiteMusterPreviewLine,
     SiteMusterPreviewRead,
 )
@@ -64,6 +67,86 @@ class SiteService:
             )
         )
         return assignment_id is not None
+
+    async def create_site_location(
+        self, auth: AuthContext, data: SiteLocationCreate
+    ) -> SiteLocation:
+        site = await self.session.scalar(
+            select(WorkSite).where(
+                WorkSite.id == data.work_site_id,
+                WorkSite.organization_id == auth.organization.id,
+                WorkSite.is_active.is_(True),
+            )
+        )
+        if site is None or not await self.has_site_access(
+            auth,
+            project_id=site.project_id,
+            work_site_id=site.id,
+            on=today(),
+        ):
+            raise NotFoundError("The requested site is outside your active assignment.")
+        row = SiteLocation(
+            organization_id=auth.organization.id,
+            work_site_id=site.id,
+            tower=data.tower,
+            floor=data.floor,
+            zone=data.zone,
+        )
+        self.session.add(row)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("This tower, floor, and zone already exist at the site.") from exc
+        await self.session.refresh(row)
+        return row
+
+    async def create_site_activity(
+        self, auth: AuthContext, data: SiteActivityCreate
+    ) -> ConstructionActivity:
+        if auth.account is None:
+            raise ForbiddenError("A linked account is required for site access.")
+        assignment_id = await self.session.scalar(
+            select(SiteAssignment.id).where(
+                SiteAssignment.organization_id == auth.organization.id,
+                SiteAssignment.account_id == auth.account.id,
+                SiteAssignment.project_id == data.project_id,
+                SiteAssignment.status == "active",
+                SiteAssignment.valid_from <= today(),
+                or_(SiteAssignment.valid_to.is_(None), SiteAssignment.valid_to >= today()),
+            )
+        )
+        if assignment_id is None:
+            raise NotFoundError("The requested project is outside your active assignment.")
+        if data.parent_id is not None:
+            parent_id = await self.session.scalar(
+                select(ConstructionActivity.id).where(
+                    ConstructionActivity.id == data.parent_id,
+                    ConstructionActivity.organization_id == auth.organization.id,
+                    ConstructionActivity.project_id == data.project_id,
+                    ConstructionActivity.status == "active",
+                )
+            )
+            if parent_id is None:
+                raise NotFoundError("The parent activity is not active in this project.")
+        row = ConstructionActivity(
+            organization_id=auth.organization.id,
+            project_id=data.project_id,
+            code=data.code,
+            name=data.name,
+            wbs_ref=data.wbs_ref,
+            uom=data.uom,
+            parent_id=data.parent_id,
+            status="active",
+        )
+        self.session.add(row)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("This activity code already exists in the project.") from exc
+        await self.session.refresh(row)
+        return row
 
     async def record_attendance(
         self, auth: AuthContext, data: SiteAttendanceCreate
