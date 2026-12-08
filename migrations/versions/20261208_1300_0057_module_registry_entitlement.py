@@ -68,13 +68,17 @@ def upgrade() -> None:
         "USING (organization_id = app_org_id()) WITH CHECK (organization_id = app_org_id())"
     )
 
-    # Every organization has both built modules today. Row level security must not hide them.
+    # Migration-owner backfill must bypass forced tenant policies on both tables.
+    op.execute("ALTER TABLE organizations NO FORCE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE organization_modules NO FORCE ROW LEVEL SECURITY")
     op.execute("SET LOCAL row_security = off")
     op.execute(
         "INSERT INTO organization_modules (organization_id, module_id) "
         "SELECT o.id, m.module_id FROM organizations o "
         "CROSS JOIN (VALUES ('crm'), ('hrms')) AS m(module_id) ON CONFLICT DO NOTHING"
     )
+    op.execute("ALTER TABLE organizations FORCE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE organization_modules FORCE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:
