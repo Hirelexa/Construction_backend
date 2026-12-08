@@ -23,6 +23,7 @@ from app.modules.hrms.labour_safety_models import (
     Trade,
     WorkerAllocation,
     WorkerAttendance,
+    WorkerAttendanceChange,
 )
 from app.modules.hrms.models import WorkSite
 from app.modules.hrms.ops_models import HrmsShift
@@ -30,8 +31,10 @@ from app.modules.hrms.site_schemas import (
     SiteAttendanceBulkCreate,
     SiteAttendanceBulkRead,
     SiteAttendanceBulkResult,
+    SiteAttendanceChangeRead,
     SiteAttendanceCreate,
     SiteAttendanceRead,
+    SiteAttendanceUpdate,
 )
 from app.modules.hrms.site_service import SiteService
 from app.modules.projects.models import Project
@@ -532,3 +535,50 @@ async def get_site_attendance(
     if row is None:
         raise NotFoundError("Attendance record not found.")
     return _attendance_read(row, auth)
+
+
+@site_router.patch(
+    "/site-attendance/{attendance_id}",
+    response_model=SiteAttendanceRead,
+    response_model_exclude_none=True,
+    dependencies=[SiteRole],
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def update_site_attendance(
+    attendance_id: UUID,
+    data: SiteAttendanceUpdate,
+    session: SessionDep,
+    auth: CurrentAuth,
+) -> SiteAttendanceRead:
+    row = await SiteService(session).update_recorded_attendance(auth, attendance_id, data)
+    return _attendance_read(row, auth)
+
+
+@site_router.get(
+    "/site-attendance/{attendance_id}/changes",
+    response_model=list[SiteAttendanceChangeRead],
+    dependencies=[AttendanceReadAccess],
+    responses={404: {"model": ErrorResponse}},
+)
+async def list_site_attendance_changes(
+    attendance_id: UUID, session: SessionDep, auth: CurrentAuth
+) -> list[SiteAttendanceChangeRead]:
+    visible = await SiteService(session).visible_attendance_filter(auth)
+    exists = await session.scalar(
+        select(WorkerAttendance.id).where(
+            WorkerAttendance.id == attendance_id,
+            WorkerAttendance.organization_id == auth.organization.id,
+            visible,
+        )
+    )
+    if exists is None:
+        raise NotFoundError("Attendance record not found.")
+    rows = await session.scalars(
+        select(WorkerAttendanceChange)
+        .where(
+            WorkerAttendanceChange.attendance_id == attendance_id,
+            WorkerAttendanceChange.organization_id == auth.organization.id,
+        )
+        .order_by(WorkerAttendanceChange.changed_at, WorkerAttendanceChange.id)
+    )
+    return [SiteAttendanceChangeRead.model_validate(row) for row in rows]

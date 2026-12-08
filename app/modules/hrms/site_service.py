@@ -1,7 +1,7 @@
 """Site assignment checks and worker attendance transaction rules."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import or_, select
@@ -19,11 +19,12 @@ from app.modules.hrms.labour_safety_models import (
     SiteLocation,
     WorkerAllocation,
     WorkerAttendance,
+    WorkerAttendanceChange,
     WorkOrderRate,
 )
 from app.modules.hrms.models import WorkSite
 from app.modules.hrms.ops_models import HrmsShift
-from app.modules.hrms.site_schemas import SiteAttendanceCreate
+from app.modules.hrms.site_schemas import SiteAttendanceCreate, SiteAttendanceUpdate
 
 
 class SiteService:
@@ -300,6 +301,174 @@ class SiteService:
             ) from exc
         await self.session.refresh(row)
         return row, True
+
+    async def update_recorded_attendance(
+        self,
+        auth: AuthContext,
+        attendance_id: uuid.UUID,
+        data: SiteAttendanceUpdate,
+    ) -> WorkerAttendance:
+        visible = await self.visible_attendance_filter(auth)
+        row = await self.session.scalar(
+            select(WorkerAttendance).where(
+                WorkerAttendance.id == attendance_id,
+                WorkerAttendance.organization_id == auth.organization.id,
+                visible,
+            )
+        )
+        if row is None:
+            raise NotFoundError("Attendance record not found.")
+        if row.state != "recorded":
+            raise ConflictError(
+                "Submitted attendance must be changed through a correction request."
+            )
+
+        updates: dict[str, object] = {
+            field: getattr(data, field) for field in data.model_fields_set if field != "reason"
+        }
+        status_value = updates.get("status", row.status)
+        if not isinstance(status_value, str):
+            raise UnprocessableError("Attendance status cannot be empty.")
+        check_in = updates.get("check_in_at", row.check_in_at)
+        check_out = updates.get("check_out_at", row.check_out_at)
+        break_minutes = updates.get("break_minutes", row.break_minutes or 0)
+        overtime_hours = updates.get("overtime_hours", row.overtime_hours)
+        if not isinstance(break_minutes, int) or break_minutes < 0:
+            raise UnprocessableError("Break minutes must be zero or greater.")
+        if not isinstance(overtime_hours, Decimal):
+            overtime_hours = Decimal("0")
+
+        if status_value == "absent":
+            if updates.get("check_in_at") is not None or updates.get("check_out_at") is not None:
+                raise UnprocessableError("Absent attendance cannot include punch times.")
+            requested_overtime = updates.get("overtime_hours")
+            if isinstance(requested_overtime, Decimal) and requested_overtime > 0:
+                raise UnprocessableError("Absent attendance cannot include overtime.")
+            updates.update(
+                check_in_at=None,
+                check_out_at=None,
+                overtime_hours=Decimal("0"),
+                regular_hours=Decimal("0"),
+                payable_days=Decimal("0"),
+                daily_rate=None,
+                overtime_rate=None,
+                total_wage=None,
+                overtime_status="not_applicable",
+            )
+        else:
+            if not isinstance(check_in, datetime) or not isinstance(check_out, datetime):
+                raise UnprocessableError("Present attendance requires both punch timestamps.")
+            if check_out <= check_in:
+                raise UnprocessableError("Check-out must be later than check-in.")
+            worked_minutes = int((check_out - check_in).total_seconds() // 60) - break_minutes
+            if worked_minutes <= 0 or worked_minutes > 1440:
+                raise UnprocessableError(
+                    "Work time after break must be between 1 minute and 24 hours."
+                )
+            worked_hours = (Decimal(worked_minutes) / Decimal(60)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if overtime_hours > worked_hours:
+                raise UnprocessableError("Overtime cannot exceed the recorded working hours.")
+            work_order = await self.session.scalar(
+                select(ContractorWorkOrder).where(
+                    ContractorWorkOrder.id == row.work_order_id,
+                    ContractorWorkOrder.organization_id == auth.organization.id,
+                    ContractorWorkOrder.project_id == row.project_id,
+                )
+            )
+            worker = await self.session.scalar(
+                select(ContractorWorker).where(
+                    ContractorWorker.id == row.worker_id,
+                    ContractorWorker.organization_id == auth.organization.id,
+                )
+            )
+            if work_order is None or worker is None:
+                raise UnprocessableError(
+                    "The attendance work order or worker is no longer available."
+                )
+            daily_rate = row.daily_rate
+            overtime_rate = row.overtime_rate
+            if daily_rate is None or overtime_rate is None:
+                rate = await self.session.scalar(
+                    select(WorkOrderRate).where(
+                        WorkOrderRate.organization_id == auth.organization.id,
+                        WorkOrderRate.work_order_id == work_order.id,
+                        WorkOrderRate.trade_id == worker.trade_id,
+                        WorkOrderRate.skill_level == worker.skill_level,
+                        WorkOrderRate.effective_from <= row.work_date,
+                        or_(
+                            WorkOrderRate.effective_to.is_(None),
+                            WorkOrderRate.effective_to >= row.work_date,
+                        ),
+                    )
+                )
+                if rate is None:
+                    raise UnprocessableError(
+                        "No effective wage rate exists for this worker and work order."
+                    )
+                daily_rate = rate.daily_rate
+                overtime_rate = rate.overtime_rate
+            overtime_status = "not_applicable"
+            if overtime_hours > 0:
+                overtime_status = (
+                    "approved"
+                    if (
+                        overtime_hours <= work_order.max_overtime_hours_per_day
+                        and "hrms:overtime_approve" in auth.permissions
+                    )
+                    else "pending_hr"
+                )
+            payable_days = Decimal("0.5") if status_value == "half_day" else Decimal("1.0")
+            total_wage = payable_days * daily_rate
+            if overtime_status == "approved":
+                total_wage += overtime_hours * overtime_rate
+            updates.update(
+                check_in_at=check_in,
+                check_out_at=check_out,
+                break_minutes=break_minutes,
+                overtime_hours=overtime_hours,
+                regular_hours=worked_hours - overtime_hours,
+                payable_days=payable_days,
+                daily_rate=daily_rate,
+                overtime_rate=overtime_rate,
+                total_wage=total_wage,
+                overtime_status=overtime_status,
+            )
+
+        updates["status"] = status_value
+        for field, new_value in updates.items():
+            previous_value = getattr(row, field)
+            if previous_value == new_value:
+                continue
+            change = WorkerAttendanceChange(
+                organization_id=auth.organization.id,
+                attendance_id=row.id,
+                field=field,
+                previous_value=self._history_value(previous_value),
+                new_value=self._history_value(new_value),
+                reason=data.reason,
+                changed_by=auth.user.id,
+            )
+            self.session.add(change)
+            setattr(row, field, new_value)
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError(
+                "Attendance change conflicts with a worker shift or punch."
+            ) from exc
+        await self.session.refresh(row)
+        return row
+
+    @staticmethod
+    def _history_value(value: object) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return str(value)
 
     async def visible_attendance_filter(self, auth: AuthContext) -> ColumnElement[bool]:
         if auth.account is None:
