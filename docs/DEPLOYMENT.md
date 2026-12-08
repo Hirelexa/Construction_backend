@@ -1,8 +1,9 @@
 # Deployment: one EC2 server, Docker, CI/CD from `main`
 
 The backend and its database run on one EC2 host with Docker Compose: **Caddy** (automatic HTTPS), the
-**API** and **Postgres**. The frontend stays on Vercel. A push to `main` that passes CI is built into an
-image, pushed to GitHub's container registry (GHCR) and deployed to the server by GitHub Actions.
+**API** and **Postgres**. The frontend stays on Vercel. Pull requests run CI (lint, types and tests);
+each push to `main` builds an image, pushes it to GitHub's container registry (GHCR) and deploys it to
+the server by GitHub Actions.
 
 ```
 Vercel (frontend)  --HTTPS-->  api.yourdomain.com  -->  Caddy :443  -->  API :8000  -->  Postgres (private)
@@ -174,11 +175,13 @@ Backup) if the company's retention rules ask for a copy in a second place.
 
 ## Every deploy (automatic)
 
-1. CI passes on `main` (lint, types, tests with 90% coverage).
-2. The deploy workflow builds the image tagged with the commit and `latest`, and pushes it to GHCR.
-3. It copies `deploy/` to the server and runs `deploy.sh <commit>`: pull, start the database, run
+1. CI runs on pull requests (lint, types, tests with 90% coverage). Configure `main` branch protection
+   to require the CI check before merging, so tests remain a merge gate without running on pushes.
+2. A push to `main` starts the deploy workflow directly; it does not wait for or run tests.
+3. The workflow builds the image tagged with the commit and `latest`, and pushes it to GHCR.
+4. It copies `deploy/` to the server and runs `deploy.sh <commit>`: pull, start the database, run
    `alembic upgrade head`, restart the API, wait for `/health/ready`.
-4. If the API is not healthy within 90 seconds, the previous image is started again.
+5. If the API is not healthy within 90 seconds, the previous image is started again.
 
 Migrations only move forward. A rollback restores the code, not the schema, so keep a migration compatible
 with the previous release for one deploy, and use a backup restore for anything worse.

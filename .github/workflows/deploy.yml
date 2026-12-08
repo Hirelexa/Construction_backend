@@ -1,11 +1,9 @@
 name: Deploy
 
-# Runs only after CI succeeded on a push to main. Builds the image, pushes it to GHCR and deploys it to
-# the server over SSH. See docs/DEPLOYMENT.md for the one-time setup and the secrets this needs.
+# Builds the image, pushes it to GHCR and deploys it to the server over SSH on pushes to main.
+# See docs/DEPLOYMENT.md for the one-time setup and the secrets this needs.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
     branches: [main]
 
 # One deploy at a time; a newer one waits for the running one instead of cutting it off.
@@ -19,12 +17,11 @@ permissions:
 
 jobs:
   deploy:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     # Add required reviewers to this environment in the repository settings for a manual approval.
     environment: production
     env:
-      SHA: ${{ github.event.workflow_run.head_sha }}
+      SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
