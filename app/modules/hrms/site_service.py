@@ -11,11 +11,19 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
-from app.core.errors import AppError, ConflictError, NotFoundError, UnprocessableError
+from app.core.errors import (
+    AppError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    UnprocessableError,
+)
+from app.modules.auth.auth_service import AuthContext
 from app.modules.hrms.alerts import event_key, tell_hr, tell_site_managers
 from app.modules.hrms.audit import Audit
 from app.modules.hrms.billing_models import LabourCostEntry
@@ -62,6 +70,55 @@ class SiteService:
         self.session = session
         self.repo = SiteRepository(session)
         self.workforce = WorkforceRepository(session)
+
+    async def has_site_access(
+        self,
+        auth: AuthContext,
+        *,
+        project_id: uuid.UUID,
+        work_site_id: uuid.UUID,
+        on: date,
+    ) -> bool:
+        if auth.account is None:
+            return False
+        assignment_id = await self.session.scalar(
+            select(SiteAssignment.id).where(
+                SiteAssignment.organization_id == auth.organization.id,
+                SiteAssignment.account_id == auth.account.id,
+                SiteAssignment.project_id == project_id,
+                or_(
+                    SiteAssignment.work_site_id.is_(None),
+                    SiteAssignment.work_site_id == work_site_id,
+                ),
+                SiteAssignment.status == "active",
+                SiteAssignment.valid_from <= on,
+                or_(SiteAssignment.valid_to.is_(None), SiteAssignment.valid_to >= on),
+            )
+        )
+        return assignment_id is not None
+
+    async def visible_attendance_filter(self, auth: AuthContext) -> ColumnElement[bool]:
+        if auth.account is None:
+            raise ForbiddenError("A linked account is required for site access.")
+        return (
+            select(SiteAssignment.id)
+            .where(
+                SiteAssignment.organization_id == auth.organization.id,
+                SiteAssignment.account_id == auth.account.id,
+                SiteAssignment.project_id == WorkerAttendance.project_id,
+                or_(
+                    SiteAssignment.work_site_id.is_(None),
+                    SiteAssignment.work_site_id == WorkerAttendance.work_site_id,
+                ),
+                SiteAssignment.status == "active",
+                SiteAssignment.valid_from <= WorkerAttendance.work_date,
+                or_(
+                    SiteAssignment.valid_to.is_(None),
+                    SiteAssignment.valid_to >= WorkerAttendance.work_date,
+                ),
+            )
+            .exists()
+        )
 
     # ---- attendance ----------------------------------------------------------------------------
 

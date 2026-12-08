@@ -241,3 +241,50 @@ class AssignmentOptions(_Out):
     people: list[AssignmentPerson]
     projects: list[AssignmentProject]
     sites: list[AssignmentSite]
+
+
+class SiteMusterGenerate(_In):
+    project_id: uuid.UUID
+    work_site_id: uuid.UUID
+    work_date: date
+
+
+class SiteMusterRollLineRead(_Out):
+    id: uuid.UUID
+    attendance_id: uuid.UUID
+    worker_id: uuid.UUID
+    worker_code: str
+    worker_name: str
+    trade_name: str
+    status: str
+    payable_days: Decimal
+    regular_hours: Decimal
+    overtime_hours: Decimal
+    overtime_status: str
+    daily_rate: Decimal | None = None
+    total_wage: Decimal | None = None
+
+
+class SiteMusterRollRead(_Out):
+    id: uuid.UUID
+    project_id: uuid.UUID
+    work_site_id: uuid.UUID
+    contractor_id: uuid.UUID
+    contractor_name: str
+    work_order_id: uuid.UUID
+    work_order_no: str
+    shift_id: uuid.UUID
+    shift_name: str
+    work_date: date
+    attendance_count: int
+    present_count: int
+    absent_count: int
+    half_day_count: int
+    total_payable_days: Decimal
+    total_regular_hours: Decimal
+    total_overtime_hours: Decimal
+    total_wage: Decimal | None = None
+    status: str
+    return_reason: str | None
+    created_at: datetime
+    lines: list[SiteMusterRollLineRead]

@@ -258,6 +258,150 @@ class MusterRoll(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     version: Mapped[int] = mapped_column(SmallInteger, default=1, server_default=text("1"))
 
 
+class SiteMusterRoll(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """System-calculated muster for a site, contractor, work order, shift, and date."""
+
+    __tablename__ = "site_muster_rolls"
+    __table_args__ = (
+        UniqueConstraint("id", "organization_id", name="uq_site_muster_rolls_id_organization_id"),
+        UniqueConstraint(
+            "organization_id",
+            "project_id",
+            "work_site_id",
+            "contractor_id",
+            "work_order_id",
+            "shift_id",
+            "work_date",
+            name="uq_site_muster_rolls_scope_date",
+        ),
+        _project_fk("site_muster_rolls"),
+        ForeignKeyConstraint(
+            ["work_site_id", "project_id", "organization_id"],
+            ["work_sites.id", "work_sites.project_id", "work_sites.organization_id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["contractor_id", "organization_id"],
+            ["labour_contractors.id", "labour_contractors.organization_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["work_order_id", "project_id", "organization_id"],
+            [
+                "contractor_work_orders.id",
+                "contractor_work_orders.project_id",
+                "contractor_work_orders.organization_id",
+            ],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["shift_id", "organization_id"],
+            ["hrms_shifts.id", "hrms_shifts.organization_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(["created_by"], ["users.id"], ondelete="SET NULL"),
+        ForeignKeyConstraint(["submitted_by"], ["users.id"], ondelete="SET NULL"),
+        ForeignKeyConstraint(["verified_by"], ["users.id"], ondelete="SET NULL"),
+        ForeignKeyConstraint(["locked_by"], ["users.id"], ondelete="SET NULL"),
+        ForeignKeyConstraint(["returned_by"], ["users.id"], ondelete="SET NULL"),
+        CheckConstraint(
+            "status IN ('draft', 'submitted', 'hr_verified', 'returned', 'locked')",
+            name="status",
+        ),
+        CheckConstraint("attendance_count > 0", name="attendance_count_positive"),
+        CheckConstraint("total_payable_days >= 0", name="payable_days_nonnegative"),
+        CheckConstraint("total_regular_hours >= 0", name="regular_hours_nonnegative"),
+        CheckConstraint("total_overtime_hours >= 0", name="overtime_hours_nonnegative"),
+        CheckConstraint("total_wage >= 0", name="total_wage_nonnegative"),
+        Index("ix_site_muster_rolls_organization_id", "organization_id"),
+        Index("ix_site_muster_rolls_status_date", "organization_id", "status", "work_date"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    work_site_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    contractor_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    work_order_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    shift_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    work_date: Mapped[date] = mapped_column(Date, nullable=False)
+    attendance_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    present_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    absent_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    half_day_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_payable_days: Mapped[Decimal] = mapped_column(Numeric(10, 1), nullable=False)
+    total_regular_hours: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    total_overtime_hours: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    total_wage: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), server_default="draft", nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    submitted_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    locked_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    returned_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    return_reason: Mapped[str | None] = mapped_column(Text)
+
+
+class SiteMusterRollLine(UUIDPrimaryKeyMixin, Base):
+    """Immutable attendance and rate snapshot attached to a generated muster."""
+
+    __tablename__ = "site_muster_roll_lines"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["muster_roll_id", "organization_id"],
+            ["site_muster_rolls.id", "site_muster_rolls.organization_id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["attendance_id", "organization_id"],
+            ["worker_attendance.id", "worker_attendance.organization_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["worker_id", "organization_id"],
+            ["contractor_workers.id", "contractor_workers.organization_id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["trade_id", "organization_id"],
+            ["trades.id", "trades.organization_id"],
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("organization_id", "attendance_id", name="uq_site_muster_line_attendance"),
+        CheckConstraint("payable_days IN (0, 0.5, 1)", name="payable_days"),
+        CheckConstraint("regular_hours >= 0 AND overtime_hours >= 0", name="hours_nonnegative"),
+        CheckConstraint("total_wage >= 0", name="total_wage_nonnegative"),
+        Index("ix_site_muster_roll_lines_roll", "muster_roll_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    muster_roll_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    attendance_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    attendance_code: Mapped[str] = mapped_column(String(30), nullable=False)
+    worker_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    worker_code: Mapped[str] = mapped_column(String(30), nullable=False)
+    worker_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    trade_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    trade_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    contractor_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    work_order_no: Mapped[str] = mapped_column(String(60), nullable=False)
+    shift_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    check_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    check_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    break_minutes: Mapped[int | None] = mapped_column(SmallInteger)
+    payable_days: Mapped[Decimal] = mapped_column(Numeric(3, 1), nullable=False)
+    regular_hours: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    overtime_hours: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    overtime_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    daily_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    overtime_rate: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    total_wage: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+
+
 class SafetyPermit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Permit-to-Work (PTW) governing hazardous site work on a project."""
 
