@@ -166,8 +166,16 @@ def test_hrms_role_migration_seeds_entitlements_without_reassigning_memberships(
                         },
                     )
                 ).one()
+                deployment_work_order_id = await connection.scalar(
+                    text("""
+                        SELECT work_order_id FROM contractor_deployments
+                        WHERE id = :deployment_id
+                    """),
+                    {"deployment_id": deployment_id},
+                )
                 assert work_order.authorised_manpower == 13
                 assert work_order.status == "active"
+                assert deployment_work_order_id == work_order.id
                 rate = (
                     await connection.execute(
                         text("""

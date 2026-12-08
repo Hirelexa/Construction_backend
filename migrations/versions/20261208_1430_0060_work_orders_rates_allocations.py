@@ -15,8 +15,6 @@ Schema and one data step (docs/HRMS_SCHEMA_AND_STORIES.md section 4.4, decision 
   only, with ``work_order_id`` pointing at its work order. Nothing is deleted.
 """
 
-# ruff: noqa: E501, S608
-
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -270,6 +268,8 @@ def upgrade() -> None:
     op.create_index(
         "ix_worker_allocations_worker_id", "worker_allocations", ["worker_id"], unique=False
     )
+    # PostgreSQL validates the new foreign key by reading existing deployments.
+    op.execute("ALTER TABLE contractor_deployments NO FORCE ROW LEVEL SECURITY")
     op.create_foreign_key(
         "fk_contractor_deployments_work_order_id_contractor_work_orders",
         "contractor_deployments",
@@ -298,7 +298,13 @@ def upgrade() -> None:
         )
 
     # D9: convert each existing deployment to a work order plus one rate, keeping its headcount.
-    for table in ("contractor_deployments", "muster_rolls"):
+    for table in (
+        "contractor_deployments",
+        "muster_rolls",
+        "trades",
+        "contractor_work_orders",
+        "work_order_rates",
+    ):
         op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
     op.execute("""
         INSERT INTO trades (organization_id, code, name, skill_category, standard_unit)
@@ -337,6 +343,15 @@ def upgrade() -> None:
         FROM contractor_deployments AS d
     """)
     op.execute("""
+        UPDATE contractor_deployments AS d
+        SET work_order_id = wo.id
+        FROM contractor_work_orders AS wo
+        WHERE d.work_order_id IS NULL
+          AND wo.organization_id = d.organization_id
+          AND wo.work_order_no =
+              'LEGACY-' || upper(substr(replace(d.id::text, '-', ''), 1, 8))
+    """)
+    op.execute("""
         INSERT INTO work_order_rates (
           organization_id, work_order_id, trade_id, skill_level,
           daily_rate, overtime_rate, effective_from
@@ -360,9 +375,14 @@ def upgrade() -> None:
            md5(lower(coalesce(nullif(btrim(d.trade), ''), 'Unspecified'))), 1, 8
          ))
     """)
-    for table in ("contractor_deployments", "muster_rolls"):
+    for table in (
+        "contractor_deployments",
+        "muster_rolls",
+        "trades",
+        "contractor_work_orders",
+        "work_order_rates",
+    ):
         op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
-
 
 
 def downgrade() -> None:

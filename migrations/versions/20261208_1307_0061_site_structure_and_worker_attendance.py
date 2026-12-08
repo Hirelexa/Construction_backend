@@ -39,6 +39,9 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # Existing muster rolls are checked when the new foreign keys are validated.
+    for table in ("muster_rolls", "labour_contractors", "hrms_shifts", "contractor_work_orders"):
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
     op.create_unique_constraint(
         "uq_muster_rolls_id_organization_id", "muster_rolls", ["id", "organization_id"]
     )
@@ -830,6 +833,8 @@ def upgrade() -> None:
             f"CREATE POLICY {table}_tenant ON {table} "
             "USING (organization_id = app_org_id()) WITH CHECK (organization_id = app_org_id())"
         )
+    for table in ("muster_rolls", "labour_contractors", "hrms_shifts", "contractor_work_orders"):
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:
