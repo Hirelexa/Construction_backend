@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 Email = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=254)]
 OrganizationName = Annotated[
@@ -62,6 +62,7 @@ class UserOut(BaseModel):
     permissions: list[str]
     modules: list[Literal["crm", "hrms"]]
     module_permissions: dict[Literal["crm", "hrms"], list[str]]
+    module_role_names: dict[Literal["crm", "hrms"], str] = Field(default_factory=dict)
     last_login_at: datetime | None
 
 
