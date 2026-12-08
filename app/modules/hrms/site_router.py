@@ -6,15 +6,26 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Response, status
 from pydantic import BaseModel
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 
 from app.api.deps import SessionDep
 from app.core.errors import AppError, ErrorResponse, ForbiddenError, NotFoundError
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import CurrentAuth, require_module_permission
 from app.modules.hrms.attendance import today
-from app.modules.hrms.labour_safety_models import SiteAssignment, WorkerAttendance
+from app.modules.hrms.labour_safety_models import (
+    ConstructionActivity,
+    ContractorWorker,
+    ContractorWorkOrder,
+    LabourContractor,
+    SiteAssignment,
+    SiteLocation,
+    Trade,
+    WorkerAllocation,
+    WorkerAttendance,
+)
 from app.modules.hrms.models import WorkSite
+from app.modules.hrms.ops_models import HrmsShift
 from app.modules.hrms.site_schemas import (
     SiteAttendanceBulkCreate,
     SiteAttendanceBulkRead,
@@ -55,6 +66,63 @@ class SiteScopeAssignment(BaseModel):
 class SiteScopeRead(BaseModel):
     as_of: date
     assignments: list[SiteScopeAssignment]
+
+
+class SiteHomeSummary(BaseModel):
+    work_date: date
+    attendance_recorded: int
+    present: int
+    absent: int
+    half_day: int
+    overtime_pending_hr: int
+
+
+class SiteAttendanceSiteOption(BaseModel):
+    id: UUID
+    name: str
+
+
+class SiteAttendanceShiftOption(BaseModel):
+    id: UUID
+    name: str
+    start_time: str
+    end_time: str
+    break_minutes: int
+
+
+class SiteAttendanceWorkerOption(BaseModel):
+    worker_id: UUID
+    worker_code: str
+    full_name: str
+    trade_id: UUID
+    trade_name: str
+    skill_level: str
+    contractor_id: UUID
+    contractor_name: str
+    work_order_id: UUID
+    work_order_no: str
+    shift_id: UUID | None
+    shift_name: str | None
+
+
+class SiteAttendanceLocationOption(BaseModel):
+    id: UUID
+    label: str
+
+
+class SiteAttendanceActivityOption(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    uom: str
+
+
+class SiteAttendanceOptionsRead(BaseModel):
+    sites: list[SiteAttendanceSiteOption]
+    workers: list[SiteAttendanceWorkerOption]
+    shifts: list[SiteAttendanceShiftOption]
+    locations: list[SiteAttendanceLocationOption]
+    activities: list[SiteAttendanceActivityOption]
 
 
 @site_router.get(
@@ -108,6 +176,237 @@ async def my_site_scope(session: SessionDep, auth: CurrentAuth) -> SiteScopeRead
         for assignment, project, site in rows
     ]
     return SiteScopeRead(as_of=as_of, assignments=assignments)
+
+
+@site_router.get(
+    "/site/home/summary",
+    response_model=SiteHomeSummary,
+    dependencies=[SiteRole],
+)
+async def site_home_summary(
+    session: SessionDep, auth: CurrentAuth, work_date: date | None = None
+) -> SiteHomeSummary:
+    as_of = work_date or today()
+    visible = await SiteService(session).visible_attendance_filter(auth)
+    row = (
+        await session.execute(
+            select(
+                func.count(WorkerAttendance.id).label("attendance_recorded"),
+                func.count(WorkerAttendance.id)
+                .filter(WorkerAttendance.status == "present")
+                .label("present"),
+                func.count(WorkerAttendance.id)
+                .filter(WorkerAttendance.status == "absent")
+                .label("absent"),
+                func.count(WorkerAttendance.id)
+                .filter(WorkerAttendance.status == "half_day")
+                .label("half_day"),
+                func.count(WorkerAttendance.id)
+                .filter(WorkerAttendance.overtime_status == "pending_hr")
+                .label("overtime_pending_hr"),
+            ).where(
+                WorkerAttendance.organization_id == auth.organization.id,
+                WorkerAttendance.work_date == as_of,
+                visible,
+            )
+        )
+    ).one()
+    return SiteHomeSummary(
+        work_date=as_of,
+        attendance_recorded=row.attendance_recorded or 0,
+        present=row.present or 0,
+        absent=row.absent or 0,
+        half_day=row.half_day or 0,
+        overtime_pending_hr=row.overtime_pending_hr or 0,
+    )
+
+
+@site_router.get(
+    "/site/attendance-options",
+    response_model=SiteAttendanceOptionsRead,
+    dependencies=[SiteRole],
+)
+async def site_attendance_options(
+    session: SessionDep,
+    auth: CurrentAuth,
+    project_id: UUID,
+    work_date: date,
+    work_site_id: UUID | None = None,
+) -> SiteAttendanceOptionsRead:
+    if auth.account is None:
+        raise ForbiddenError("A linked account is required for site access.")
+
+    assigned_site_ids = await session.scalars(
+        select(SiteAssignment.work_site_id).where(
+            SiteAssignment.organization_id == auth.organization.id,
+            SiteAssignment.account_id == auth.account.id,
+            SiteAssignment.project_id == project_id,
+            SiteAssignment.status == "active",
+            SiteAssignment.valid_from <= work_date,
+            or_(SiteAssignment.valid_to.is_(None), SiteAssignment.valid_to >= work_date),
+        )
+    )
+    site_ids = list(assigned_site_ids)
+    if not site_ids:
+        raise NotFoundError("The requested project is outside your active assignment.")
+
+    sites_query = select(WorkSite).where(
+        WorkSite.organization_id == auth.organization.id,
+        WorkSite.project_id == project_id,
+        WorkSite.is_active.is_(True),
+    )
+    if None not in site_ids:
+        sites_query = sites_query.where(WorkSite.id.in_(site_ids))
+    site_rows = await session.scalars(sites_query.order_by(WorkSite.name))
+    sites = list(site_rows)
+    if work_site_id is not None and not any(site.id == work_site_id for site in sites):
+        raise NotFoundError("The requested site is outside your active assignment.")
+
+    shift_rows = await session.scalars(
+        select(HrmsShift)
+        .where(
+            HrmsShift.organization_id == auth.organization.id,
+            HrmsShift.status == "active",
+        )
+        .order_by(HrmsShift.name)
+    )
+    shifts = [
+        SiteAttendanceShiftOption(
+            id=shift.id,
+            name=shift.name,
+            start_time=shift.start_time,
+            end_time=shift.end_time,
+            break_minutes=shift.break_minutes,
+        )
+        for shift in shift_rows
+    ]
+
+    workers: list[SiteAttendanceWorkerOption] = []
+    locations: list[SiteAttendanceLocationOption] = []
+    activities: list[SiteAttendanceActivityOption] = []
+    if work_site_id is not None:
+        worker_rows = await session.execute(
+            select(ContractorWorker, Trade, LabourContractor, ContractorWorkOrder, HrmsShift)
+            .join(
+                WorkerAllocation,
+                and_(
+                    WorkerAllocation.worker_id == ContractorWorker.id,
+                    WorkerAllocation.organization_id == ContractorWorker.organization_id,
+                ),
+            )
+            .join(
+                Trade,
+                and_(
+                    Trade.id == ContractorWorker.trade_id,
+                    Trade.organization_id == ContractorWorker.organization_id,
+                ),
+            )
+            .join(
+                LabourContractor,
+                and_(
+                    LabourContractor.id == ContractorWorker.contractor_id,
+                    LabourContractor.organization_id == ContractorWorker.organization_id,
+                ),
+            )
+            .join(
+                ContractorWorkOrder,
+                and_(
+                    ContractorWorkOrder.id == WorkerAllocation.work_order_id,
+                    ContractorWorkOrder.organization_id == WorkerAllocation.organization_id,
+                ),
+            )
+            .outerjoin(
+                HrmsShift,
+                and_(
+                    HrmsShift.id == WorkerAllocation.shift_id,
+                    HrmsShift.organization_id == WorkerAllocation.organization_id,
+                    HrmsShift.status == "active",
+                ),
+            )
+            .where(
+                WorkerAllocation.organization_id == auth.organization.id,
+                WorkerAllocation.project_id == project_id,
+                or_(
+                    WorkerAllocation.work_site_id.is_(None),
+                    WorkerAllocation.work_site_id == work_site_id,
+                ),
+                WorkerAllocation.status == "active",
+                WorkerAllocation.start_date <= work_date,
+                or_(
+                    WorkerAllocation.end_date.is_(None),
+                    WorkerAllocation.end_date >= work_date,
+                ),
+                or_(WorkerAllocation.shift_id.is_(None), HrmsShift.id.is_not(None)),
+                ContractorWorker.status == "active",
+                LabourContractor.status == "active",
+                ContractorWorkOrder.status == "active",
+                ContractorWorkOrder.start_date <= work_date,
+                or_(
+                    ContractorWorkOrder.end_date.is_(None),
+                    ContractorWorkOrder.end_date >= work_date,
+                ),
+            )
+            .order_by(ContractorWorker.full_name)
+        )
+        workers = [
+            SiteAttendanceWorkerOption(
+                worker_id=worker.id,
+                worker_code=worker.worker_code,
+                full_name=worker.full_name,
+                trade_id=trade.id,
+                trade_name=trade.name,
+                skill_level=worker.skill_level,
+                contractor_id=contractor.id,
+                contractor_name=contractor.name,
+                work_order_id=work_order.id,
+                work_order_no=work_order.work_order_no,
+                shift_id=shift.id if shift is not None else None,
+                shift_name=shift.name if shift is not None else None,
+            )
+            for worker, trade, contractor, work_order, shift in worker_rows
+        ]
+        location_rows = await session.scalars(
+            select(SiteLocation)
+            .where(
+                SiteLocation.organization_id == auth.organization.id,
+                SiteLocation.work_site_id == work_site_id,
+            )
+            .order_by(SiteLocation.tower, SiteLocation.floor, SiteLocation.zone)
+        )
+        locations = [
+            SiteAttendanceLocationOption(
+                id=location.id,
+                label=" / ".join(
+                    part for part in (location.tower, location.floor, location.zone) if part
+                ),
+            )
+            for location in location_rows
+        ]
+        activity_rows = await session.scalars(
+            select(ConstructionActivity)
+            .where(
+                ConstructionActivity.organization_id == auth.organization.id,
+                ConstructionActivity.project_id == project_id,
+                ConstructionActivity.status == "active",
+            )
+            .order_by(ConstructionActivity.code)
+        )
+        activities = [
+            SiteAttendanceActivityOption(
+                id=activity.id,
+                code=activity.code,
+                name=activity.name,
+                uom=activity.uom,
+            )
+            for activity in activity_rows
+        ]
+    return SiteAttendanceOptionsRead(
+        sites=[SiteAttendanceSiteOption(id=site.id, name=site.name) for site in sites],
+        workers=workers,
+        shifts=shifts,
+        locations=locations,
+        activities=activities,
+    )
 
 
 @site_router.post(
