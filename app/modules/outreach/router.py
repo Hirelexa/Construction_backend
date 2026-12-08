@@ -26,7 +26,12 @@ from app.core.errors import ErrorResponse, NotFoundError
 from app.core.file_links import FileLinkOut
 from app.core.pagination import Page, PageParams, PageQuery
 from app.core.storage import document_storage
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    SettingsDep,
+    require_module_permission,
+)
 from app.modules.outreach.assets import AssetService, LinkService
 from app.modules.outreach.consents import BulkConsentService, ConsentService, UnsubscribeService
 from app.modules.outreach.rendering import LINK_PATTERN
@@ -71,10 +76,10 @@ ERRORS: dict[int | str, dict[str, Any]] = {
 }
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 
-SalesViewer = require_permission("sales:view")
-SalesEditor = require_permission("sales:edit")
-Viewer = require_permission("marketing:view")
-Manager = require_permission("marketing:campaign")
+SalesViewer = require_module_permission("crm", "sales:view")
+SalesEditor = require_module_permission("crm", "sales:edit")
+Viewer = require_module_permission("crm", "marketing:view")
+Manager = require_module_permission("crm", "marketing:campaign")
 
 
 def consent_service(session: SessionDep) -> ConsentService:

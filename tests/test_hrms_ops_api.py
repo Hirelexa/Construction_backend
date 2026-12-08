@@ -461,6 +461,73 @@ async def test_leave_policy_quota_and_overlap(client: AsyncClient) -> None:
     assert over_quota.status_code == 422
 
 
+async def test_viewer_can_apply_for_and_only_read_own_leave(client: AsyncClient) -> None:
+    policy = await client.post(
+        f"{BASE}/leave/policies",
+        json={"name": "Casual Leave", "code": "CL", "annual_quota_days": "12.0"},
+    )
+    assert policy.status_code == 201, policy.text
+
+    viewer_headers = await sign_in(client, "viewer@acme.test")
+    viewer = await client.get("/api/v1/auth/me", headers=viewer_headers)
+    assert viewer.status_code == 200, viewer.text
+    employee = await client.post(
+        f"{BASE}/employees",
+        json={
+            "full_name": "Suraz Employee",
+            "email": "viewer@acme.test",
+            "user_id": viewer.json()["id"],
+            "joined_on": "2026-01-01",
+        },
+    )
+    assert employee.status_code == 201, employee.text
+
+    own_request = await client.post(
+        f"{BASE}/leave/my-requests",
+        headers=viewer_headers,
+        json={
+            "policy_id": policy.json()["id"],
+            "start_date": "2026-12-10",
+            "end_date": "2026-12-11",
+            "reason": "Personal leave",
+        },
+    )
+    assert own_request.status_code == 201, own_request.text
+    assert own_request.json()["employee_code"] == employee.json()["employee_code"]
+    assert own_request.json()["employee_name"] == "Suraz Employee"
+
+    other_request = await client.post(
+        f"{BASE}/leave/requests",
+        json={
+            "policy_id": policy.json()["id"],
+            "employee_code": "EMP-OTHER",
+            "employee_name": "Another Employee",
+            "start_date": "2026-12-15",
+            "end_date": "2026-12-15",
+        },
+    )
+    assert other_request.status_code == 201, other_request.text
+
+    viewer_requests = await client.get(f"{BASE}/leave/requests?limit=100", headers=viewer_headers)
+    assert viewer_requests.status_code == 200, viewer_requests.text
+    assert [row["employee_code"] for row in viewer_requests.json()["items"]] == [
+        employee.json()["employee_code"]
+    ]
+    assert (
+        await client.post(
+            f"{BASE}/leave/requests",
+            headers=viewer_headers,
+            json={
+                "policy_id": policy.json()["id"],
+                "employee_code": "EMP-OTHER",
+                "employee_name": "Another Employee",
+                "start_date": "2026-12-20",
+                "end_date": "2026-12-20",
+            },
+        )
+    ).status_code == 403
+
+
 async def test_payroll_auto_calc_and_appraisals(client: AsyncClient) -> None:
     project = await create_project(client)
 

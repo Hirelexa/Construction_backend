@@ -34,7 +34,7 @@ from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
     SettingsDep,
-    require_permission,
+    require_module_permission,
 )
 from app.modules.owners.booking_service import BookingOwnersService
 from app.modules.owners.communications import router as communications_router
@@ -86,11 +86,11 @@ router = APIRouter(
     },
 )
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
-Reader = require_permission("owners:view")
-Editor = require_permission("owners:edit")
-DetailsEditor = require_permission("owners:edit", "owners:view_extended")
-Contractor = require_permission("owners:contracts")
-TemplateManager = require_permission("owners:manage_templates")
+Reader = require_module_permission("crm", "owners:view")
+Editor = require_module_permission("crm", "owners:edit")
+DetailsEditor = require_module_permission("crm", "owners:edit", "owners:view_extended")
+Contractor = require_module_permission("crm", "owners:contracts")
+TemplateManager = require_module_permission("crm", "owners:manage_templates")
 
 
 # --- dependencies ---------------------------------------------------------------------------
@@ -555,8 +555,8 @@ async def delete_document(
 # Brochures, cost sheets, plans and agreements. They belong to the project, so they are under it and
 # follow the Sales permissions rather than the Owners ones.
 
-ProjectFilesReader = require_permission("sales:view")
-ProjectFilesEditor = require_permission("sales:edit")
+ProjectFilesReader = require_module_permission("crm", "sales:view")
+ProjectFilesEditor = require_module_permission("crm", "sales:edit")
 
 
 @router.get(
@@ -656,8 +656,8 @@ async def delete_project_document(
 # The same project files, kept apart from the sales team's: they follow the Inventory permissions.
 
 MediaKind = Literal["drawing", "site_layout", "parking_layout", "media_other"]
-MediaReader = require_permission("inventory:view")
-MediaEditor = require_permission("inventory:open")
+MediaReader = require_module_permission("crm", "inventory:view")
+MediaEditor = require_module_permission("crm", "inventory:open")
 
 
 @router.get(

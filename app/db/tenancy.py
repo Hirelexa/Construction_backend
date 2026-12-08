@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, SessionTransaction
 
 _ORG = "app.org_id"
 _LOGIN_EMAIL = "app.login_email"
+_ACCOUNT = "app.account_id"
 _INVITE_HASH = "app.invite_hash"
 _INTAKE_HASH = "app.intake_hash"
 _FORM_TOKEN = "app.form_token"  # noqa: S105
@@ -30,6 +31,7 @@ def _reapply(session: Session, _transaction: SessionTransaction, connection: Con
     for name, key in (
         (_ORG, "tenant_org"),
         (_LOGIN_EMAIL, "login_email"),
+        (_ACCOUNT, "account_id"),
         (_INVITE_HASH, "invite_hash"),
         (_INTAKE_HASH, "intake_hash"),
         (_FORM_TOKEN, "form_token"),
@@ -48,6 +50,11 @@ async def bind_tenant(session: AsyncSession, organization_id: uuid.UUID) -> None
 async def bind_login_email(session: AsyncSession, email: str) -> None:
     session.sync_session.info["login_email"] = email
     await session.execute(_SET, {"name": _LOGIN_EMAIL, "value": email})
+
+
+async def bind_account(session: AsyncSession, account_id: uuid.UUID) -> None:
+    session.sync_session.info["account_id"] = str(account_id)
+    await session.execute(_SET, {"name": _ACCOUNT, "value": str(account_id)})
 
 
 async def bind_invite_hash(session: AsyncSession, token_hash: str) -> None:
@@ -77,11 +84,20 @@ async def clear_bindings(session: AsyncSession) -> None:
     for key in (
         "tenant_org",
         "login_email",
+        "account_id",
         "invite_hash",
         "intake_hash",
         "form_token",
         "device_hash",
     ):
         session.sync_session.info.pop(key, None)
-    for name in (_ORG, _LOGIN_EMAIL, _INVITE_HASH, _INTAKE_HASH, _FORM_TOKEN, _DEVICE_HASH):
+    for name in (
+        _ORG,
+        _LOGIN_EMAIL,
+        _ACCOUNT,
+        _INVITE_HASH,
+        _INTAKE_HASH,
+        _FORM_TOKEN,
+        _DEVICE_HASH,
+    ):
         await session.execute(_SET, {"name": name, "value": ""})

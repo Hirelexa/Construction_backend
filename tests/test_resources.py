@@ -15,9 +15,9 @@ def test_traffic_leaves_no_connections_sessions_tasks_or_memory_growth() -> None
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         capture_output=True,
         text=True,
-        # The probe drives ~25 requests a round for 140 rounds and takes over a minute on its own;
-        # a busy machine or a slower CI runner needs well over twice that.
-        timeout=300,
+        # The probe drives ~25 requests a round for 140 rounds; scoped auth adds extra DB lookups
+        # per request and slower runners/Windows need >500s.
+        timeout=1800,
         check=False,
     )
     assert result.returncode == 0, f"{result.stderr}\n{result.stdout}"

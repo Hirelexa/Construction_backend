@@ -23,7 +23,7 @@ from app.modules.auth.dependencies import (
     CurrentAuth,
     SettingsDep,
     require_any_permission,
-    require_permission,
+    require_module_permission,
 )
 from app.modules.leads.importer import MAX_BYTES
 from app.modules.leads.repository import STAT_GROUPS, LeadFilters
@@ -76,18 +76,18 @@ ERRORS: dict[int | str, dict[str, Any]] = {
 }
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 
-Viewer = require_permission("sales:view")
-Editor = require_permission("sales:edit")
-ViewAll = require_permission("sales:view_all")
-Exporter = require_permission("sales:export")
-Importer = require_permission("sales:import")
-SourceManager = require_permission("sales:sources")
+Viewer = require_module_permission("crm", "sales:view")
+Editor = require_module_permission("crm", "sales:edit")
+ViewAll = require_module_permission("crm", "sales:view_all")
+Exporter = require_module_permission("crm", "sales:export")
+Importer = require_module_permission("crm", "sales:import")
+SourceManager = require_module_permission("crm", "sales:sources")
 ChannelConnector = require_any_permission("sales:sources", "marketing:connect")
 FormViewer = require_any_permission(
     "sales:view", "marketing:view", "sales:sources", "marketing:connect"
 )
 # Merge moves ownership, so it needs both.
-Merger = require_permission("sales:edit", "sales:assign")
+Merger = require_module_permission("crm", "sales:edit", "sales:assign")
 
 
 class UnsupportedMediaTypeError(AppError):

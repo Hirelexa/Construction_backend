@@ -21,8 +21,8 @@ from app.core.errors import UnauthorizedError
 from app.core.rate_limit import Rule, consume, rate_key
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import InvalidTokenError, TokenService, hash_token, new_opaque_token
-from app.db.tenancy import bind_login_email, bind_tenant
-from app.modules.auth.models import Organization, RefreshToken, Role, User
+from app.db.tenancy import bind_account, bind_login_email, bind_tenant
+from app.modules.auth.models import Account, Organization, RefreshToken, Role, User
 from app.modules.auth.permissions import ALL_PERMISSIONS
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext, IdentityService
@@ -66,6 +66,7 @@ class AuthContext:
     organization: Organization
     permissions: frozenset[str]
     session_id: uuid.UUID
+    account: Account | None = None
 
     def audit(self, *, ip: str | None = None, request_id: str | None = None) -> AuditContext:
         return AuditContext(
@@ -114,7 +115,13 @@ class AuthService:
     # --- login ---------------------------------------------------------------------------------
 
     async def login(
-        self, email: str, password: str, client: ClientInfo, *, remember: bool = False
+        self,
+        email: str,
+        password: str,
+        client: ClientInfo,
+        *,
+        remember: bool = False,
+        organization_id: uuid.UUID | None = None,
     ) -> IssuedSession:
         email = email.strip().lower()
         ip = client.ip or "unknown"
@@ -122,25 +129,39 @@ class AuthService:
         await consume(self.session, rate_key("login:account", email, ip), LOGIN_ACCOUNT_RULES)
 
         await bind_login_email(self.session, email)
-        user = await self.repo.find_user_for_login(email)
-        if user is None:
+        account = await self.repo.find_account_for_login(email)
+        if account is None:
             await self.passwords.verify_missing_account_async(password)
             await self._fail(None, "anonymous", client, "unknown account")
 
+        await bind_account(self.session, account.id)
+        if organization_id is not None:
+            user = await self.repo.get_user_by_account(organization_id, account.id)
+        else:
+            user = await self.repo.find_user_for_login(email)
+        if user is None:
+            await self.passwords.verify_async(password, account.password_hash)
+            await self._fail(None, "anonymous", client, "unknown organization user")
         await bind_tenant(self.session, user.organization_id)
         await self.repo.load_role(user)
         organization = await self.repo.get_organization(user.organization_id)
         # Always verify first, so a suspended account costs the same time as a wrong password.
-        password_ok = await self.passwords.verify_async(password, user.password_hash)
+        password_ok = await self.passwords.verify_async(password, account.password_hash)
         if not password_ok:
             await self._fail(user, user.name, client, "wrong password")
+        if account.status != "active":
+            await self._fail(user, user.name, client, "account suspended")
         if user.status != "active":
             await self._fail(user, user.name, client, "user suspended")
         if organization is None or organization.status != "active":
             await self._fail(user, user.name, client, "organization suspended")
+        membership = await self.repo.get_organization_membership(account.id, organization.id)
+        if membership is None or membership.status != "active":
+            await self._fail(user, user.name, client, "organization membership inactive")
 
-        if self.passwords.needs_rehash(user.password_hash):
-            user.password_hash = await self.passwords.hash_async(password)
+        if self.passwords.needs_rehash(account.password_hash):
+            account.password_hash = await self.passwords.hash_async(password)
+        user.password_hash = account.password_hash
         user.last_login_at = _now()
         issued = await self._issue(
             user,
@@ -212,6 +233,8 @@ class AuthService:
             raise InvalidRefreshTokenError
 
         await bind_tenant(self.session, row.organization_id)
+        if row.account_id is not None:
+            await bind_account(self.session, row.account_id)
         context = AuditContext(actor_label="session", actor_id=row.user_id, ip=client.ip)
         if row.replaced_by is not None:
             successor = await self.session.get(RefreshToken, row.replaced_by)
@@ -232,11 +255,23 @@ class AuthService:
 
         user = await self.repo.get_user(row.organization_id, row.user_id)
         organization = await self.repo.get_organization(row.organization_id)
+        account = (
+            await self.repo.get_account(row.account_id) if row.account_id is not None else None
+        )
+        membership = (
+            await self.repo.get_organization_membership(account.id, organization.id)
+            if account is not None and organization is not None
+            else None
+        )
         if (
             user is None
+            or account is None
+            or account.status != "active"
             or user.status != "active"
             or organization is None
             or organization.status != "active"
+            or membership is None
+            or membership.status != "active"
         ):
             await self._revoke_family(row.family_id, now)
             await self.session.commit()
@@ -293,12 +328,20 @@ class AuthService:
         await bind_tenant(self.session, claims.organization_id)
         user = await self.repo.get_user(claims.organization_id, claims.user_id)
         organization = await self.repo.get_organization(claims.organization_id)
+        if user is not None:
+            await bind_account(self.session, user.account_id)
+        account = await self.repo.get_account(user.account_id) if user is not None else None
         if (
             user is None
+            or account is None
+            or account.status != "active"
             or user.status != "active"
             or organization is None
             or organization.status != "active"
         ):
+            raise InvalidTokenError
+        membership = await self.repo.get_organization_membership(account.id, organization.id)
+        if membership is None or membership.status != "active":
             raise InvalidTokenError
         live = await self.session.scalar(
             select(RefreshToken.id)
@@ -315,8 +358,9 @@ class AuthService:
         return AuthContext(
             user=user,
             organization=organization,
-            permissions=resolve_permissions(user.role),
+            permissions=resolve_permissions(user.role) if user.role is not None else frozenset(),
             session_id=claims.session_id,
+            account=account,
         )
 
     # --- internals -----------------------------------------------------------------------------
@@ -355,6 +399,7 @@ class AuthService:
             RefreshToken(
                 id=token_id,
                 user_id=user.id,
+                account_id=user.account_id,
                 organization_id=user.organization_id,
                 family_id=family_id,
                 token_hash=digest,
@@ -370,6 +415,7 @@ class AuthService:
         access = self.tokens.create_access_token(
             user_id=user.id, organization_id=user.organization_id, session_id=family_id
         )
+        account = await self.repo.get_account(user.account_id)
         return IssuedSession(
             token_id=token_id,
             access_token=access,
@@ -380,7 +426,10 @@ class AuthService:
             context=AuthContext(
                 user=user,
                 organization=organization,
-                permissions=resolve_permissions(user.role),
+                permissions=resolve_permissions(user.role)
+                if user.role is not None
+                else frozenset(),
                 session_id=family_id,
+                account=account,
             ),
         )

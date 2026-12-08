@@ -1,11 +1,13 @@
+import uuid
+
 import pytest
 from sqlalchemy import select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError
 from app.core.security.passwords import PasswordPolicyError, PasswordService
-from app.modules.auth.models import AuditLog, Role, User
+from app.modules.auth.models import Account, AuditLog, Role, User
 from app.modules.auth.permissions import ADMINISTRATOR, DEFAULT_ROLES
 from app.modules.auth.service import IdentityService, slugify
 from tests.support import GOOD_PASSWORD, SYSTEM
@@ -90,13 +92,27 @@ async def test_create_user_rejects_a_weak_password_without_creating_anything(
 
 
 async def test_emails_are_unique_ignoring_case_across_all_organizations(
-    identity: IdentityService,
+    identity: IdentityService, session: AsyncSession
 ) -> None:
     first = await identity.create_organization("Acme Builders", SYSTEM)
     second = await identity.create_organization("Other Builders", SYSTEM)
-    await make_user(identity, first.id, "dup@example.com")
-    with pytest.raises(ConflictError):
-        await make_user(identity, second.id, "DUP@example.com")
+    first_user = await make_user(identity, first.id, "dup@example.com")
+    second_user = await make_user(identity, second.id, "DUP@example.com")
+    assert first_user.account_id == second_user.account_id
+    assert first_user.email == "dup@example.com"
+    assert second_user.email == "dup@example.com"
+    session.add(
+        Account(
+            id=uuid.uuid4(),
+            email="DUP@example.com",
+            name="Dup Account",
+            password_hash=first_user.password_hash,
+            status="active",
+        )
+    )
+    with pytest.raises(IntegrityError):
+        await session.flush()
+    await session.rollback()
 
 
 async def test_create_user_with_an_unknown_role_is_not_found(identity: IdentityService) -> None:

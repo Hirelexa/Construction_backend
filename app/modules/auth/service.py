@@ -9,9 +9,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError
 from app.core.security.passwords import PasswordService, check_password_policy
-from app.db.tenancy import bind_tenant
-from app.modules.auth.models import Organization, Role, RolePermission, User
-from app.modules.auth.permissions import DEFAULT_ROLES
+from app.db.tenancy import bind_account, bind_login_email, bind_tenant
+from app.modules.auth.models import (
+    Account,
+    ModuleMembership,
+    ModuleRole,
+    ModuleRolePermission,
+    Organization,
+    OrganizationMembership,
+    Role,
+    RolePermission,
+    User,
+)
+from app.modules.auth.permissions import ALL_PERMISSIONS, DEFAULT_ROLES
 from app.modules.auth.repository import AuthRepository
 
 _SLUG_INVALID = re.compile(r"[^a-z0-9]+")
@@ -37,6 +47,28 @@ class IdentityService:
         self.session = session
         self.repo = AuthRepository(session)
         self.passwords = passwords
+
+    @staticmethod
+    def _module_permissions(
+        module_id: str, role_permissions: frozenset[str], is_system: bool
+    ) -> frozenset[str]:
+        if is_system:
+            if module_id == "hrms":
+                return frozenset(p for p in ALL_PERMISSIONS if p.startswith("hrms:"))
+            return frozenset(
+                p
+                for p in ALL_PERMISSIONS
+                if not p.startswith("hrms:")
+                and p not in {"users:invite", "users:manage", "roles:manage", "audit:view"}
+            )
+        if module_id == "hrms":
+            return frozenset(p for p in role_permissions if p.startswith("hrms:"))
+        return frozenset(
+            p
+            for p in role_permissions
+            if not p.startswith("hrms:")
+            and p not in {"users:invite", "users:manage", "roles:manage", "audit:view"}
+        )
 
     async def record_audit(
         self,
@@ -86,6 +118,25 @@ class IdentityService:
                     permissions=[RolePermission(permission=p) for p in sorted(default.permissions)],
                 )
             )
+        for default in DEFAULT_ROLES:
+            role = await self.repo.get_role_by_name(organization.id, default.name)
+            if role is None:
+                continue
+            for module_id in ("crm", "hrms"):
+                permissions = self._module_permissions(
+                    module_id, default.permissions, default.is_system
+                )
+                module_role = ModuleRole(
+                    organization_id=organization.id,
+                    module_id=module_id,
+                    name=default.name,
+                    description=default.description,
+                )
+                await self.repo.add_module_role(module_role)
+                for permission in sorted(permissions):
+                    await self.repo.add_module_role_permission(
+                        ModuleRolePermission(role_id=module_role.id, permission=permission)
+                    )
         await self.record_audit(
             context,
             organization_id=organization.id,
@@ -126,12 +177,72 @@ class IdentityService:
             raise ValueError("create_user needs a role_name or a role_id")
         if role is None:
             raise NotFoundError("Role not found.")
+        await bind_login_email(self.session, email)
+        account = await self.repo.find_account_for_login(email)
+        password_hash = await self.passwords.hash_async(password)
+        if account is None:
+            account = Account(
+                id=uuid.uuid4(),
+                email=email,
+                name=name.strip(),
+                password_hash=password_hash,
+                status="active",
+            )
+            self.session.add(account)
+            await self.session.flush()
+        await bind_account(self.session, account.id)
+        await bind_tenant(self.session, organization_id)
+        membership = await self.repo.get_organization_membership(account.id, organization_id)
+        if membership is None:
+            await self.repo.add_organization_membership(
+                OrganizationMembership(
+                    account_id=account.id,
+                    organization_id=organization_id,
+                    role_id=role.id,
+                    status="active",
+                )
+            )
+        existing = await self.repo.get_user_by_account(organization_id, account.id)
+        if existing is not None:
+            existing.name = name.strip()
+            existing.password_hash = password_hash
+            existing.status = "active"
+            existing.role = role
+            existing.role_id = role.id
+            if commit:
+                await self.record_audit(
+                    context,
+                    organization_id=organization_id,
+                    category="Users",
+                    action="Updated existing user for invitation",
+                    target_type="user",
+                    target_id=existing.id,
+                    detail=existing.email,
+                )
+                await self.session.commit()
+            return existing
+        for module_id in ("crm", "hrms"):
+            module_role = await self.repo.get_module_role(organization_id, module_id, role.name)
+            if module_role is None:
+                continue
+            if await self.repo.module_role_permission_count(module_role.id) == 0:
+                continue
+            await self.repo.add_module_membership(
+                ModuleMembership(
+                    account_id=account.id,
+                    organization_id=organization_id,
+                    module_id=module_id,
+                    role_id=module_role.id,
+                    status="active",
+                )
+            )
         user = User(
             organization_id=organization_id,
+            account_id=account.id,
             role=role,
             email=email,
             name=name.strip(),
-            password_hash=await self.passwords.hash_async(password),
+            password_hash=password_hash,
         )
         try:
             await self.repo.add_user(user)
