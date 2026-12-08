@@ -180,6 +180,23 @@ class AuthRepository:
             permissions.setdefault(module_id, set()).add(permission)
         return {module_id: frozenset(values) for module_id, values in permissions.items()}
 
+    async def module_role_names_by_module(
+        self, account_id: uuid.UUID, organization_id: uuid.UUID
+    ) -> dict[str, str]:
+        result = await self.session.execute(
+            select(ModuleMembership.module_id, ModuleRole.name)
+            .join(ModuleRole, ModuleRole.id == ModuleMembership.role_id)
+            .where(
+                ModuleMembership.account_id == account_id,
+                ModuleMembership.organization_id == organization_id,
+                ModuleMembership.status == "active",
+                ModuleMembership.module_id.in_(("crm", "hrms")),
+                ModuleRole.organization_id == organization_id,
+                ModuleRole.module_id == ModuleMembership.module_id,
+            )
+        )
+        return {module_id: role_name for module_id, role_name in result}
+
     async def add_module_membership(self, membership: ModuleMembership) -> ModuleMembership:
         self.session.add(membership)
         await self.session.flush()
