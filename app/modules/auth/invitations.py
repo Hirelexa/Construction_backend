@@ -15,6 +15,8 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from sqlalchemy import select
+
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.core.mailer import Email
 from app.core.rate_limit import Rule, consume, rate_key
@@ -107,6 +109,31 @@ class InvitationService:
         await bind_tenant(self.session, organization_id)
         if target_type not in {"organization", "module", "project"}:
             raise UnprocessableError("Unknown invitation target type.")
+        if role_id is None:
+            role = await self.repo.get_role_by_name(organization_id, "Viewer")
+        else:
+            if target_type not in {"organization", "module", "project"}:
+            raise UnprocessableError("Unknown invitation target type.")
+        if target_type == "module":
+            if target_module_id is None or module_role_id is None:
+                raise UnprocessableError(
+                    "A module invitation requires target_module_id and module_role_id."
+                )
+            module_role = await self.repo.get_module_role_by_id(
+                organization_id, target_module_id, module_role_id
+            )
+            if module_role is None:
+                raise NotFoundError("Module role not found.")
+        elif target_type == "project":
+            if target_project_id is None or project_role_id is None:
+                raise UnprocessableError(
+                    "A project invitation requires target_project_id and project_role_id."
+                )
+            project_role = await self.repo.get_project_role(
+                organization_id, target_project_id, project_role_id
+            )
+            if project_role is None:
+                raise NotFoundError("Project role not found.")
         if role_id is None:
             role = await self.repo.get_role_by_name(organization_id, "Viewer")
         else:

@@ -91,28 +91,27 @@ async def test_create_user_rejects_a_weak_password_without_creating_anything(
     assert await session.scalar(select(User).where(User.email == "a@b.test")) is None
 
 
-async def test_emails_are_unique_ignoring_case_across_all_organizations(
+async def test_the_same_email_in_another_organization_joins_one_account_ignoring_case(
     identity: IdentityService, session: AsyncSession
 ) -> None:
+    """Scoped access: an email is one global account that can belong to many organizations."""
     first = await identity.create_organization("Acme Builders", SYSTEM)
     second = await identity.create_organization("Other Builders", SYSTEM)
-    first_user = await make_user(identity, first.id, "dup@example.com")
-    second_user = await make_user(identity, second.id, "DUP@example.com")
-    assert first_user.account_id == second_user.account_id
-    assert first_user.email == "dup@example.com"
-    assert second_user.email == "dup@example.com"
-    session.add(
-        Account(
-            id=uuid.uuid4(),
-            email="DUP@example.com",
-            name="Dup Account",
-            password_hash=first_user.password_hash,
-            status="active",
-        )
-    )
-    with pytest.raises(IntegrityError):
-        await session.flush()
-    await session.rollback()
+    original = await make_user(identity, first.id, "dup@example.com")
+    joined = await make_user(identity, second.id, "DUP@example.com")
+    assert joined.email == "dup@example.com"
+    assert joined.account_id == original.account_id
+    assert joined.organization_id == second.id
+    assert joined.id != original.id
+
+
+async def test_the_same_email_cannot_be_added_twice_to_one_organization_as_a_new_user(
+    identity: IdentityService,
+) -> None:
+    org = await identity.create_organization("Acme Builders", SYSTEM)
+    first = await make_user(identity, org.id, "dup@example.com")
+    again = await make_user(identity, org.id, "DUP@example.com")
+    assert again.id == first.id  # the existing member is updated, never duplicated
 
 
 async def test_create_user_with_an_unknown_role_is_not_found(identity: IdentityService) -> None:
