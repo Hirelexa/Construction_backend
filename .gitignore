@@ -32,3 +32,10 @@ deploy/.env.prod
 
 # Local Graphify output (an optional AI code map each person may build for themselves); never committed
 graphify-out/
+
+# Local planning and HRMS documentation
+docs/HRMS_PORTAL_STORIES.md
+docs/HRMS_SCHEMA_AND_STORIES 1.md
+docs/scoped-authorization-final-implementation-plan.md
+docs/scoped-authorization-implementation-tasks.md
+docs/scoped-authorization-product-approval.md

@@ -17,10 +17,12 @@ from app.modules.auth.models import (
     ModuleRolePermission,
     Organization,
     OrganizationMembership,
+    OrganizationModule,
     Role,
     RolePermission,
     User,
 )
+from app.modules.auth.modules import HRMS_DEFAULT_ROLES
 from app.modules.auth.permissions import ALL_PERMISSIONS, DEFAULT_ROLES
 from app.modules.auth.repository import AuthRepository
 
@@ -108,6 +110,14 @@ class IdentityService:
         except IntegrityError as exc:
             await self.session.rollback()
             raise ConflictError("An organization with this name already exists.") from exc
+        for module_id in ("crm", "hrms"):
+            self.session.add(
+                OrganizationModule(
+                    organization_id=organization.id,
+                    module_id=module_id,
+                    status="active",
+                )
+            )
         for default in DEFAULT_ROLES:
             await self.repo.add_role(
                 Role(
@@ -137,6 +147,20 @@ class IdentityService:
                     await self.repo.add_module_role_permission(
                         ModuleRolePermission(role_id=module_role.id, permission=permission)
                     )
+        for hrms_default in HRMS_DEFAULT_ROLES:
+            module_role = ModuleRole(
+                organization_id=organization.id,
+                module_id="hrms",
+                name=hrms_default.name,
+                description=hrms_default.description,
+                key=hrms_default.key,
+                is_default=True,
+            )
+            await self.repo.add_module_role(module_role)
+            for permission in sorted(hrms_default.permissions):
+                await self.repo.add_module_role_permission(
+                    ModuleRolePermission(role_id=module_role.id, permission=permission)
+                )
         await self.record_audit(
             context,
             organization_id=organization.id,

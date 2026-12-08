@@ -10,6 +10,7 @@ from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import CurrentAuth, require_module_permission
+from app.modules.hrms.contractor_portal_router import contractor_router
 from app.modules.hrms.labour_safety_schemas import (
     ContractorCreate,
     ContractorRead,
@@ -34,7 +35,9 @@ from app.modules.hrms.labour_safety_schemas import (
     ToolboxTalkRead,
 )
 from app.modules.hrms.labour_safety_service import HrmsService
+from app.modules.hrms.me_router import me_router
 from app.modules.hrms.ops_router import ops_router
+from app.modules.hrms.site_router import site_router
 
 router = APIRouter(
     prefix="/hrms",
@@ -328,3 +331,6 @@ async def update_incident(
 
 
 router.include_router(ops_router)
+router.include_router(site_router)
+router.include_router(me_router)
+router.include_router(contractor_router)
