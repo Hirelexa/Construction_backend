@@ -15,8 +15,6 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from sqlalchemy import select
-
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.core.mailer import Email
 from app.core.rate_limit import Rule, consume, rate_key
@@ -108,11 +106,6 @@ class InvitationService:
             await consume(self.session, rate_key("invite:create", str(actor.user.id)), CREATE_RULES)
         await bind_tenant(self.session, organization_id)
         if target_type not in {"organization", "module", "project"}:
-            raise UnprocessableError("Unknown invitation target type.")
-        if role_id is None:
-            role = await self.repo.get_role_by_name(organization_id, "Viewer")
-        else:
-            if target_type not in {"organization", "module", "project"}:
             raise UnprocessableError("Unknown invitation target type.")
         if target_type == "module":
             if target_module_id is None or module_role_id is None:
