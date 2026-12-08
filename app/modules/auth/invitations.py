@@ -236,17 +236,43 @@ class InvitationService:
             raise InvalidInvitationError
         await bind_tenant(self.session, invitation.organization_id)
         organization = await self.repo.get_organization(invitation.organization_id)
-        role = (
-            await self.repo.get_role(invitation.organization_id, invitation.role_id)
-            if invitation.role_id is not None
-            else await self.repo.get_role_by_name(invitation.organization_id, "Viewer")
-        )
-        if organization is None or role is None or organization.status != "active":
+        if invitation.target_type == "module":
+            module_role = (
+                await self.repo.get_module_role_by_id(
+                    invitation.organization_id,
+                    invitation.target_module_id,
+                    invitation.module_role_id,
+                )
+                if invitation.target_module_id is not None
+                and invitation.module_role_id is not None
+                else None
+            )
+            role_name = module_role.name if module_role is not None else None
+        elif invitation.target_type == "project":
+            project_role = (
+                await self.repo.get_project_role(
+                    invitation.organization_id,
+                    invitation.target_project_id,
+                    invitation.project_role_id,
+                )
+                if invitation.target_project_id is not None
+                and invitation.project_role_id is not None
+                else None
+            )
+            role_name = project_role.name if project_role is not None else None
+        else:
+            organization_role = (
+                await self.repo.get_role(invitation.organization_id, invitation.role_id)
+                if invitation.role_id is not None
+                else await self.repo.get_role_by_name(invitation.organization_id, "Viewer")
+            )
+            role_name = organization_role.name if organization_role is not None else None
+        if organization is None or role_name is None or organization.status != "active":
             raise InvalidInvitationError
         return InviteInfo(
             organization=organization.name,
             email=invitation.email,
-            role=role.name,
+            role=role_name,
             name=invitation.name,
         )
 
