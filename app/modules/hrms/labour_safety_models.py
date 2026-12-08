@@ -276,8 +276,8 @@ class SiteMusterRoll(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         _project_fk("site_muster_rolls"),
         ForeignKeyConstraint(
-            ["work_site_id", "project_id", "organization_id"],
-            ["work_sites.id", "work_sites.project_id", "work_sites.organization_id"],
+            ["work_site_id", "organization_id"],
+            ["work_sites.id", "work_sites.organization_id"],
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
@@ -286,12 +286,8 @@ class SiteMusterRoll(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             ondelete="RESTRICT",
         ),
         ForeignKeyConstraint(
-            ["work_order_id", "project_id", "organization_id"],
-            [
-                "contractor_work_orders.id",
-                "contractor_work_orders.project_id",
-                "contractor_work_orders.organization_id",
-            ],
+            ["work_order_id", "organization_id"],
+            ["contractor_work_orders.id", "contractor_work_orders.organization_id"],
             ondelete="RESTRICT",
         ),
         ForeignKeyConstraint(

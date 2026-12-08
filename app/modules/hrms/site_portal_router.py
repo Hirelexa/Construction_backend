@@ -204,7 +204,7 @@ async def record(
 @router.post(
     "/site-attendance/bulk", response_model=BulkResult, status_code=status.HTTP_207_MULTI_STATUS
 )
-async def record_bulk(
+async def record_site_attendance_bulk(
     body: PortalAttendanceBulk, caller: BulkRecorder, session: SessionDep, service: ServiceDep
 ) -> BulkResult:
     scope = await site_scope(session, caller)
@@ -235,7 +235,7 @@ async def record_bulk(
 
 
 @router.get("/site-attendance", response_model=Page[PortalAttendanceRead])
-async def list_attendance(
+async def list_site_attendance(
     caller: Reader,
     session: SessionDep,
     page: PageQuery,

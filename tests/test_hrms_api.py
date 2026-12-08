@@ -10,21 +10,77 @@ from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.tenancy import clear_bindings
+from app.modules.auth.models import ModuleMembership, ModuleRole, ModuleRolePermission, User
 from app.modules.hrms.attendance import WORK_TZ, distance_m, summarise
 from app.modules.hrms.schemas import DailyRow
 from tests import test_inventory_api as inv
 from tests.conftest import AppRole
 
 world = inv.world
-api = inv.api
 ADMIN, PM, SALES, VIEWER, BETA = inv.ADMIN, inv.PM, inv.SALES, inv.VIEWER, inv.BETA
 call, ok = inv.call, inv.ok
 
 SITE_LAT, SITE_LON = "12.971600", "77.594600"
+
+
+@pytest.fixture(params=["superuser", "restricted"])
+async def api(
+    request: pytest.FixtureRequest,
+    client: AsyncClient,
+    session: AsyncSession,
+    app_role: AppRole,
+    world: None,
+) -> AsyncClient:
+    """Grant HRMS module roles explicitly; organization roles do not grant HRMS access."""
+    inv._TOKENS.clear()
+    for email, role_key, permissions in (
+        (PM, "hr_manager", None),
+        (VIEWER, None, ("hrms:view",)),
+    ):
+        person = await session.scalar(select(User).where(User.email == email))
+        assert person is not None
+        if role_key:
+            module_role = await session.scalar(
+                select(ModuleRole).where(
+                    ModuleRole.organization_id == person.organization_id,
+                    ModuleRole.module_id == "hrms",
+                    ModuleRole.key == role_key,
+                )
+            )
+            assert module_role is not None
+        else:
+            module_role = ModuleRole(
+                organization_id=person.organization_id,
+                module_id="hrms",
+                name="Test HRMS viewer",
+                description="Read-only HRMS test role",
+            )
+            session.add(module_role)
+            await session.flush()
+            session.add_all(
+                ModuleRolePermission(role_id=module_role.id, permission=permission)
+                for permission in permissions or ()
+            )
+        session.add(
+            ModuleMembership(
+                account_id=person.account_id,
+                organization_id=person.organization_id,
+                module_id="hrms",
+                role_id=module_role.id,
+                status="active",
+            )
+        )
+    await session.flush()
+    await clear_bindings(session)
+    if request.param == "restricted":
+        await app_role.on()
+    return client
 
 
 def yesterday() -> Any:

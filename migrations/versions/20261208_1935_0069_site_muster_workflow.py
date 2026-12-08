@@ -1,8 +1,8 @@
 """persist generated site muster rolls and their attendance snapshots
 
-Revision ID: 0064
-Revises: 0063
-Create Date: 2026-12-08 19:00:00
+Revision ID: 0069
+Revises: 0068
+Create Date: 2026-12-08 19:35:00
 """
 
 from collections.abc import Sequence
@@ -10,8 +10,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0064"
-down_revision: str | None = "0063"
+revision: str = "0069"
+down_revision: str | None = "0068"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -90,8 +90,8 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
-            ["work_site_id", "project_id", "organization_id"],
-            ["work_sites.id", "work_sites.project_id", "work_sites.organization_id"],
+            ["work_site_id", "organization_id"],
+            ["work_sites.id", "work_sites.organization_id"],
             name=op.f("fk_site_muster_rolls_work_site_id_work_sites"),
             ondelete="CASCADE",
         ),
@@ -102,12 +102,8 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
-            ["work_order_id", "project_id", "organization_id"],
-            [
-                "contractor_work_orders.id",
-                "contractor_work_orders.project_id",
-                "contractor_work_orders.organization_id",
-            ],
+            ["work_order_id", "organization_id"],
+            ["contractor_work_orders.id", "contractor_work_orders.organization_id"],
             name=op.f("fk_site_muster_rolls_work_order_id_contractor_work_orders"),
             ondelete="RESTRICT",
         ),
