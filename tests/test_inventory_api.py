@@ -6,6 +6,7 @@ Each test runs as the superuser and as a plain role, where row level security re
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.db.tenancy import clear_bindings
 from app.modules.auth.service import IdentityService
+from app.modules.inventory import floor_plans
 from app.modules.inventory.service import sweep_expired_holds
 from tests.conftest import AppRole
 from tests.support import GOOD_PASSWORD, SYSTEM
@@ -1593,3 +1595,81 @@ def test_the_default_hold_settings() -> None:
     settings = get_settings()
     assert settings.inventory_hold_hours == 48
     assert settings.inventory_max_active_holds_per_user == 5
+
+
+# --- floor plan parameters -------------------------------------------------------------------
+
+
+def _use_parameters(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: str) -> None:
+    path = tmp_path / "floor_plans.json"
+    path.write_text(content)
+    monkeypatch.setattr(floor_plans, "PARAMETERS_FILE", path)
+    monkeypatch.setattr(floor_plans, "_cached", None)
+
+
+def test_the_shipped_floor_plan_parameters_are_valid() -> None:
+    parameters = floor_plans.read_parameters(floor_plans.PARAMETERS_FILE)
+    assert {"2 BHK", "3 BHK"} <= set(parameters.unit_types)
+
+
+async def test_a_flat_gets_its_types_rooms_from_the_parameter_file(
+    api: AsyncClient, site: Site
+) -> None:
+    plan = await ok(
+        await call(api, "GET", site.path(f"/units/{site.units['A-0101']}/floor-plan"), VIEWER)
+    )
+    expected = floor_plans.read_parameters(floor_plans.PARAMETERS_FILE).unit_types["2 BHK"]
+    assert plan["unit_number"] == "A-0101"
+    assert plan["unit_type_name"] == "2 BHK"
+    assert plan["source"] == "unit_type"
+    assert plan["carpet_area"] == "800.00"
+    assert plan["rooms"] == [r.model_dump() for r in expected]
+    assert plan["total_sqft"] == sum(r.sqft for r in expected)
+
+
+async def test_a_flats_own_entry_wins_over_its_type(
+    api: AsyncClient, site: Site, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use_parameters(
+        monkeypatch,
+        tmp_path,
+        '{"version": 1, "unit_types": {"3 BHK": [{"name": "Hall", "kind": "living", "sqft": 99}]},'
+        ' "flats": {"A-0102": [{"name": "Big hall", "kind": "living", "sqft": 400},'
+        ' {"name": "Bedroom", "kind": "bedroom", "sqft": 150}]}}',
+    )
+    own = await ok(await call(api, "GET", site.path(f"/units/{site.units['A-0102']}/floor-plan")))
+    assert own["source"] == "flat"
+    assert [r["name"] for r in own["rooms"]] == ["Big hall", "Bedroom"]
+    assert own["total_sqft"] == 550
+    typed = await ok(await call(api, "GET", site.path(f"/units/{site.units['A-0202']}/floor-plan")))
+    assert typed["source"] == "unit_type"
+    assert typed["rooms"] == [{"name": "Hall", "kind": "living", "sqft": 99}]
+
+
+async def test_a_flat_without_parameters_has_no_floor_plan(
+    api: AsyncClient, site: Site, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use_parameters(monkeypatch, tmp_path, '{"version": 1}')
+    response = await call(api, "GET", site.path(f"/units/{site.units['A-0101']}/floor-plan"))
+    assert response.status_code == 404
+    assert "A-0101" in response.json()["error"]["message"]
+
+
+async def test_a_broken_parameter_file_says_where(
+    api: AsyncClient, site: Site, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _use_parameters(
+        monkeypatch,
+        tmp_path,
+        '{"version": 1, "unit_types": {"2 BHK": [{"name": "Hall", "kind": "garage", "sqft": 99}]}}',
+    )
+    response = await call(api, "GET", site.path(f"/units/{site.units['A-0101']}/floor-plan"))
+    assert response.status_code == 500
+    assert response.json()["error"]["message"].startswith(
+        "floor_plans.json is not valid at unit_types.2 BHK.0.kind"
+    )
+
+
+async def test_another_organizations_flat_has_no_floor_plan(api: AsyncClient, site: Site) -> None:
+    response = await call(api, "GET", site.path(f"/units/{site.units['A-0101']}/floor-plan"), BETA)
+    assert response.status_code == 404

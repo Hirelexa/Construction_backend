@@ -27,6 +27,11 @@ from app.modules.auth.schemas_admin import (
     InvitationOut,
     MemberOut,
     MemberUpdate,
+    ModuleId,
+    ModuleMemberOut,
+    ModuleMembershipUpdate,
+    ModuleRoleAssign,
+    ModuleRoleOut,
     ScopedMemberOut,
     ScopedMembershipUpdate,
     ScopedRoleAssign,
@@ -239,6 +244,12 @@ async def create_invitation(
         module_roles={str(k): v for k, v in data.module_roles.items()},
         name=data.name,
         context=context.audit(ip=client.ip, request_id=client.request_id),
+        target_type=data.target_type,
+        target_module_id=data.target_module_id,
+        module_role_key=data.module_role_id,
+        target_project_id=data.target_project_id,
+        project_role_id=data.project_role_id,
+        organization_role_id=data.role_id,
     )
     background.add_task(send_quietly, sender, email)
     return invitation_out(invitation)
@@ -273,6 +284,98 @@ async def revoke_invitation(
 
 
 # --- project access ------------------------------------------------------------------------
+
+
+# --- module access (one module's members) -------------------------------------------------------
+
+
+@router.get("/module-roles", response_model=list[ModuleRoleOut])
+async def list_module_roles(
+    module_id: ModuleId,
+    context: Annotated[AuthContext, ReadRoles],
+    service: CustomRolesDep,
+) -> list[ModuleRoleOut]:
+    """The roles a member of the module can hold (pre-defined, then custom); ``id`` is the key."""
+    catalogue = await service.catalogue(context)
+    module = next((m for m in catalogue.modules if m.id == module_id), None)
+    if module is None:
+        raise NotFoundError("Module not found.")
+    return [
+        ModuleRoleOut(id=r.key, name=r.label, description=r.description, permissions=r.permissions)
+        for r in module.roles
+    ]
+
+
+@router.get("/modules/{module_id}/members", response_model=Page[ModuleMemberOut])
+async def list_module_members(
+    module_id: ModuleId,
+    context: Annotated[AuthContext, ReadUsers],
+    session: SessionDep,
+    service: CustomRolesDep,
+    page: PageQuery,
+) -> Page[ModuleMemberOut]:
+    catalogue = await service.catalogue(context)
+    labels = {r.key: r.label for m in catalogue.modules if m.id == module_id for r in m.roles}
+    rows, total = await AuthRepository(session).list_module_members(
+        context.organization.id, module_id, limit=page.limit, offset=page.offset
+    )
+    return Page(
+        items=[
+            ModuleMemberOut(
+                user_id=row[0],
+                name=row[1],
+                email=row[2],
+                role_id=row[3],
+                role_name=labels.get(row[3], row[3]) if row[3] else "Unassigned",
+                status=row[4],
+            )
+            for row in rows
+        ],
+        total=total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@router.put("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def assign_module_role(
+    module_id: ModuleId,
+    user_id: uuid.UUID,
+    data: ModuleRoleAssign,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    await admin.set_module_member_role(context, module_id, user_id, data.role_id, client)
+
+
+@router.patch("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def update_module_membership(
+    module_id: ModuleId,
+    user_id: uuid.UUID,
+    data: ModuleMembershipUpdate,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    if data.role_id is not None:
+        await admin.set_module_member_role(context, module_id, user_id, data.role_id, client)
+    if data.status is not None:
+        await admin.set_module_member_status(context, module_id, user_id, data.status, client)
+
+
+@router.delete("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_module_member(
+    module_id: ModuleId,
+    user_id: uuid.UUID,
+    context: Annotated[AuthContext, ManageUsers],
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    await admin.remove_module_member(context, module_id, user_id, client)
+
+
+# --- project access ------------------------------------------------------------------------------
 
 
 @router.get("/projects/{project_id}/roles", response_model=list[ScopedRoleOut])

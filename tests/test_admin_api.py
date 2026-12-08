@@ -121,9 +121,9 @@ async def test_an_administrator_can_use_all_of_it(api: AsyncClient) -> None:
         assert (await call(api, "GET", path, "admin@acme.test")).status_code == 200
 
 
-@pytest.mark.parametrize(
-    "path", ["/roles", "/permissions", "/module-roles?module_id=crm", "/modules/crm/members"]
-)
+# The module access endpoints (/module-roles, /modules/{id}/members) came back with the merge of
+# development: they work on module role keys now (see tests/test_scoped_access_api.py).
+@pytest.mark.parametrize("path", ["/roles", "/permissions"])
 async def test_custom_role_endpoints_are_gone(api: AsyncClient, path: str) -> None:
     assert (await call(api, "GET", path, "admin@acme.test")).status_code == 404
 
@@ -411,13 +411,15 @@ async def test_inviting_an_existing_user_or_a_bad_role_fails(
         {"module_roles": {}},
         {"module_roles": {"crm": "hr_admin"}},
         {"module_roles": {"payroll": "x"}},
-        {"role_id": str(uuid.uuid4())},
     ]
     for body in bodies:
         bad = await call(
             api, "POST", "/invitations", "admin@acme.test", json={"email": "z@acme.test", **body}
         )
         assert bad.status_code == 422, body
+    unknown_role = await call(api, "POST", "/invitations", "admin@acme.test",
+                              json={"email": "z@acme.test", "role_id": str(uuid.uuid4())})  # fmt: skip
+    assert unknown_role.status_code == 404
     await disable_module(session, world["acme"], "hrms")
     disabled = await call(api, "POST", "/invitations", "admin@acme.test",
                         json={"email": "z@acme.test", "module_roles": {"hrms": "employee"}})  # fmt: skip

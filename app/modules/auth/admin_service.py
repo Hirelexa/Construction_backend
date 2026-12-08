@@ -202,6 +202,70 @@ class AdminService:
         target.status = "removed"
         await self.session.commit()
 
+    # --- module access (one module's members) ---------------------------------------------------
+
+    async def set_module_member_role(
+        self,
+        actor: AuthContext,
+        module_id: str,
+        user_id: uuid.UUID,
+        role_key: str,
+        client: ClientInfo,
+    ) -> None:
+        """Give the user this role in the module (or change it), through the same checks and audit
+        as editing the user. A suspended module membership stays suspended."""
+        target = await self._target(actor, user_id)
+        self._guard_target(actor, target)
+        org = actor.organization.id
+        before = await self.repo.get_module_membership(target.account_id, org, module_id)
+        was_suspended = before is not None and before.status == "suspended"
+        await self._set_module_roles(actor, target, {module_id: role_key}, client)
+        if was_suspended:
+            membership = await self.repo.get_module_membership(target.account_id, org, module_id)
+            if membership is not None:
+                membership.status = "suspended"
+        await self.session.commit()
+
+    async def set_module_member_status(
+        self,
+        actor: AuthContext,
+        module_id: str,
+        user_id: uuid.UUID,
+        status: str,
+        client: ClientInfo,
+    ) -> None:
+        """Pause (``suspended``) or restore (``active``) the user's access to one module."""
+        target = await self._target(actor, user_id)
+        self._guard_target(actor, target)
+        org = actor.organization.id
+        membership = await self.repo.get_module_membership(target.account_id, org, module_id)
+        if membership is None:
+            raise NotFoundError("Module member not found.")
+        if membership.status == status:
+            return
+        membership.status = status
+        await self.identity.record_audit(
+            self._audit(actor, client),
+            organization_id=org,
+            category="Users",
+            action=(
+                "Suspended module access" if status == "suspended" else "Reactivated module access"
+            ),
+            target_type="user",
+            target_id=target.id,
+            detail=f"{target.email} {module_id}",
+        )
+        await self.session.commit()
+
+    async def remove_module_member(
+        self, actor: AuthContext, module_id: str, user_id: uuid.UUID, client: ClientInfo
+    ) -> None:
+        """Take the module away from the user (as editing the user with no role there)."""
+        target = await self._target(actor, user_id)
+        self._guard_target(actor, target)
+        await self._set_module_roles(actor, target, {module_id: None}, client)
+        await self.session.commit()
+
     # --- project access ------------------------------------------------------------------------
 
     async def _active_organization_user(self, actor: AuthContext, target: User) -> None:

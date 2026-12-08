@@ -94,11 +94,21 @@ class InvitationService:
         name: str | None,
         context: AuditContext,
         commit: bool = True,
+        target_type: str = "organization",
+        target_module_id: str | None = None,
+        module_role_key: str | None = None,
+        target_project_id: uuid.UUID | None = None,
+        project_role_id: uuid.UUID | None = None,
+        organization_role_id: uuid.UUID | None = None,
     ) -> tuple[Invitation, Email]:
         """Invite ``email`` with module roles, revoking an earlier open invitation ("resend" too).
 
         ``actor`` is None for support. The returned email is for the caller to send AFTER the
         commit; the token is only ever inside that email.
+
+        A scoped invitation names one target: a module and a role key there (added to the module
+        roles), or a project and one of its roles (the person gets that role on the project when
+        they accept; it needs no module role).
         """
         email = email.strip().lower()
         if actor is not None:
@@ -106,7 +116,36 @@ class InvitationService:
             if is_org_admin and not actor.is_org_admin:
                 raise ForbiddenError("Only an organization admin can invite an organization admin.")
         await bind_tenant(self.session, organization_id)
-        if not module_roles and not is_org_admin:
+        if organization_role_id is not None:
+            # An organization role by id: the Administrator role means an organization admin.
+            org_role = await self.repo.get_role(organization_id, organization_role_id)
+            if org_role is None:
+                raise NotFoundError("Role not found.")
+            if org_role.is_system:
+                if actor is not None and not actor.is_org_admin:
+                    raise ForbiddenError(
+                        "Only an organization admin can invite an organization admin."
+                    )
+                is_org_admin = True
+        if target_type not in {"organization", "module", "project"}:
+            raise UnprocessableError("Unknown invitation target type.")
+        if target_type == "module":
+            if target_module_id is None or module_role_key is None:
+                raise UnprocessableError(
+                    "A module invitation requires target_module_id and module_role_id."
+                )
+            module_roles = {**module_roles, target_module_id: module_role_key}
+        elif target_type == "project":
+            if target_project_id is None or project_role_id is None:
+                raise UnprocessableError(
+                    "A project invitation requires target_project_id and project_role_id."
+                )
+            project_role = await self.repo.get_project_role(
+                organization_id, target_project_id, project_role_id
+            )
+            if project_role is None:
+                raise NotFoundError("Project role not found.")
+        if not module_roles and not is_org_admin and target_type != "project":
             raise UnprocessableError(
                 "Give at least one module role.",
                 details=[{"field": "module_roles", "message": "Give at least one module role."}],
@@ -139,6 +178,10 @@ class InvitationService:
             expires_at=now + INVITE_LIFETIME,
             created_at=now,
             module_roles=dict(module_roles),
+            target_type=target_type,
+            target_module_id=target_module_id if target_type == "module" else None,
+            target_project_id=target_project_id if target_type == "project" else None,
+            project_role_id=project_role_id if target_type == "project" else None,
         )
         invitation.role = role
         await self.repo.add_invitation(invitation)
@@ -180,6 +223,15 @@ class InvitationService:
             module_roles=dict(existing.module_roles or {}),
             name=existing.name,
             context=context,
+            target_type=existing.target_type or "organization",
+            target_module_id=existing.target_module_id,
+            module_role_key=(
+                (existing.module_roles or {}).get(existing.target_module_id)
+                if existing.target_module_id
+                else None
+            ),
+            target_project_id=existing.target_project_id,
+            project_role_id=existing.project_role_id,
         )
 
     async def revoke(
@@ -250,6 +302,13 @@ class InvitationService:
             invitation.invited_by,
         )
         module_roles = dict(invitation.module_roles or {})
+        project_target = (
+            (invitation.target_project_id, invitation.project_role_id)
+            if invitation.target_type == "project"
+            and invitation.target_project_id is not None
+            and invitation.project_role_id is not None
+            else None
+        )
         await bind_tenant(self.session, organization_id)
         organization = await self.repo.get_organization(organization_id)
         if organization is None or organization.status != "active":
@@ -280,6 +339,8 @@ class InvitationService:
         except ConflictError as exc:  # the email became a user another way; nothing was used up
             raise InvalidInvitationError from exc
         user.last_login_at = now
+        if project_target is not None and user.account_id is not None:
+            await self.repo.set_project_role(user.account_id, organization_id, *project_target)
         await link_invited_user(self.session, organization_id, email, user.id)
         await self.identity.record_audit(
             AuditContext(

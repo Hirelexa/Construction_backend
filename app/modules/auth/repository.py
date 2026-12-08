@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy import (
     DateTime,
+    String,
     Uuid,
     cast,
     delete,
@@ -262,6 +263,45 @@ class AuthRepository:
         await self.session.delete(membership)
         await self.session.flush()
 
+    async def list_module_members(
+        self, organization_id: uuid.UUID, module_id: str, *, limit: int, offset: int
+    ) -> tuple[Sequence[Any], int]:
+        """The organization's users with a role in the module: (user id, name, email, role key,
+        membership status), by name."""
+        membership_join = (ModuleMembership.account_id == User.account_id) & (
+            ModuleMembership.organization_id == User.organization_id
+        )
+        filters = (
+            User.organization_id == organization_id,
+            User.status != "removed",
+            ModuleMembership.organization_id == organization_id,
+            ModuleMembership.module_id == module_id,
+        )
+        total = (
+            await self.session.scalar(
+                select(func.count())
+                .select_from(User)
+                .join(ModuleMembership, membership_join)
+                .where(*filters)
+            )
+            or 0
+        )
+        rows = await self.session.execute(
+            select(
+                User.id,
+                User.name,
+                User.email,
+                ModuleMembership.role_key,
+                ModuleMembership.status,
+            )
+            .join(ModuleMembership, membership_join)
+            .where(*filters)
+            .order_by(User.name, User.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        return rows.all(), total
+
     # --- enabled modules ------------------------------------------------------------------------
 
     # --- custom roles ----------------------------------------------------------------------------
@@ -500,6 +540,30 @@ class AuthRepository:
         await self.session.flush()
         return membership
 
+    async def set_project_role(
+        self,
+        account_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        role_id: uuid.UUID,
+    ) -> None:
+        """Make the account an active member of the project with this role (or change its role)."""
+        membership = await self.get_project_membership(account_id, organization_id, project_id)
+        if membership is None:
+            await self.add_project_membership(
+                ProjectMembership(
+                    account_id=account_id,
+                    organization_id=organization_id,
+                    project_id=project_id,
+                    role_id=role_id,
+                    status="active",
+                )
+            )
+        else:
+            membership.role_id = role_id
+            membership.status = "active"
+            await self.session.flush()
+
     async def delete_project_membership(self, membership: ProjectMembership) -> None:
         await self.session.delete(membership)
         await self.session.flush()
@@ -634,10 +698,22 @@ class AuthRepository:
         role is not loaded here (row level security hides it until the organization is bound); the
         caller loads it with ``load_role`` once it has bound the organization.
         """
+        # An account can belong to several organizations, so the same email can match several
+        # users. Pick one deterministically: an active user first, then the organization signed in
+        # to most recently, then the oldest membership. The caller can switch organization after.
         result = await self.session.execute(
-            select(User).where(User.email == email).options(lazyload(User.role))
+            select(User)
+            .where(User.email == email)
+            .options(lazyload(User.role))
+            .order_by(
+                (User.status == "active").desc(),
+                User.last_login_at.desc().nulls_last(),
+                User.created_at,
+                User.id,
+            )
+            .limit(1)
         )
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def load_role(self, user: User) -> None:
         """(Re)load ``user.role``. Call after the organization is bound."""
@@ -678,6 +754,8 @@ class AuthRepository:
                 User.last_login_at.label("last_login_at"),
                 cast(null(), DateTime(timezone=True)).label("expires_at"),
                 User.created_at.label("created_at"),
+                cast(null(), String).label("target_type"),
+                cast(null(), String).label("target_module_id"),
             )
             .join(Role, Role.id == User.role_id)
             .where(User.organization_id == organization_id, User.status != "removed")
@@ -695,6 +773,9 @@ class AuthRepository:
                 cast(null(), DateTime(timezone=True)).label("last_login_at"),
                 Invitation.expires_at.label("expires_at"),
                 Invitation.created_at.label("created_at"),
+                # Only a scoped invitation (one module or one project) says what it is for.
+                func.nullif(Invitation.target_type, "organization").label("target_type"),
+                Invitation.target_module_id.label("target_module_id"),
             )
             .join(Role, Role.id == Invitation.role_id)
             .where(

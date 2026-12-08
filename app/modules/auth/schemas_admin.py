@@ -87,6 +87,10 @@ class MemberOut(BaseModel):
     module_roles: dict[str, str]
     last_login_at: datetime | None
     expires_at: datetime | None
+    # For an invitation to one module or one project: what it is for ("module" or "project", and
+    # the module). None for users and for organization invitations.
+    target_type: str | None = None
+    target_module_id: str | None = None
 
 
 class MemberUpdate(Strict):
@@ -108,6 +112,16 @@ class InvitationCreate(Strict):
     name: PersonName | None = None
     is_org_admin: bool = False
     module_roles: dict[ModuleId, RoleKey] = Field(default_factory=dict)
+    # Scoped invitations (the module access and project members screens): to one module with a
+    # role key there, or to one project with one of its roles. "organization" is the usual invite.
+    target_type: Literal["organization", "module", "project"] = "organization"
+    target_module_id: ModuleId | None = None
+    module_role_id: RoleKey | None = None
+    target_project_id: uuid.UUID | None = None
+    project_role_id: uuid.UUID | None = None
+    # An organization role by id (the Administrator role makes an organization admin): another way
+    # to say ``is_org_admin``.
+    role_id: uuid.UUID | None = None
 
 
 class InvitationOut(BaseModel):
@@ -137,6 +151,39 @@ class ScopedMemberOut(BaseModel):
 
 class ScopedRoleAssign(Strict):
     role_id: uuid.UUID
+
+
+class ModuleRoleOut(BaseModel):
+    """A role a module membership can hold; ``id`` is the role key (pre-defined or ``custom:``)."""
+
+    id: str
+    name: str
+    description: str
+    permissions: list[str]
+
+
+class ModuleMemberOut(BaseModel):
+    user_id: uuid.UUID
+    name: str
+    email: str
+    role_id: str | None
+    role_name: str
+    status: Literal["active", "suspended"]
+
+
+class ModuleRoleAssign(Strict):
+    role_id: RoleKey
+
+
+class ModuleMembershipUpdate(Strict):
+    role_id: RoleKey | None = None
+    status: Literal["active", "suspended"] | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> Self:
+        if (self.role_id is None) == (self.status is None):
+            raise ValueError("Give exactly one role_id or status.")
+        return self
 
 
 class ScopedMembershipUpdate(Strict):
