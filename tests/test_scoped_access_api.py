@@ -241,3 +241,100 @@ async def test_scoped_invitations_reject_a_target_that_does_not_match(
             f"{ADMIN}/invitations", json={"email": "bad@scoped.test", **case}, headers=headers
         )
         assert response.status_code in {404, 409, 422}, (case, response.text)
+
+
+async def test_scoped_member_errors_are_reported_not_hidden(
+    client: AsyncClient, world: dict[str, uuid.UUID]
+) -> None:
+    headers = await sign_in(client, "boss@scoped.test", world["alpha"])
+    staff = await member_id(client, headers, "staff@scoped.test")
+    module = f"{ADMIN}/modules/hrms/members/{staff}"
+    unknown_role = {"role_id": str(uuid.uuid4())}
+
+    assert (await client.put(module, json=unknown_role, headers=headers)).status_code == 404
+    ok(await client.delete(module, headers=headers), 204)  # staff starts with HRMS access
+    gone = await client.patch(module, json={"status": "suspended"}, headers=headers)
+    assert gone.status_code == 404
+    assert (
+        await client.patch(module, json={"status": "active"}, headers=headers)
+    ).status_code == 404
+    assert (await client.delete(module, headers=headers)).status_code == 404
+
+    project = ok(
+        await client.post("/api/v1/projects", json={"name": "Error Tower"}, headers=headers), 201
+    ).json()
+    scope = f"{ADMIN}/projects/{project['id']}/members/{staff}"
+    assert (await client.put(scope, json=unknown_role, headers=headers)).status_code == 404
+    await client.delete(scope, headers=headers)  # a new project may already include staff
+    assert (
+        await client.patch(scope, json={"status": "active"}, headers=headers)
+    ).status_code == 404
+    assert (await client.delete(scope, headers=headers)).status_code == 404
+
+    roles = ok(await client.get(f"{ADMIN}/projects/{project['id']}/roles", headers=headers)).json()
+    ok(await client.put(scope, json={"role_id": roles[0]["id"]}, headers=headers), 204)
+    ok(await client.patch(scope, json={"status": "suspended"}, headers=headers), 204)
+    ok(await client.patch(scope, json={"status": "suspended"}, headers=headers), 204)
+    ok(await client.patch(scope, json={"status": "active"}, headers=headers), 204)
+
+    ok(await client.patch(f"{ADMIN}/users/{staff}", json={"status": "suspended"}, headers=headers))
+    refused = await client.put(scope, json={"role_id": roles[0]["id"]}, headers=headers)
+    assert refused.status_code == 403
+    crm_roles = ok(
+        await client.get(f"{ADMIN}/module-roles", params={"module_id": "crm"}, headers=headers)
+    ).json()
+    crm = f"{ADMIN}/modules/crm/members/{staff}"
+    refused = await client.put(crm, json={"role_id": crm_roles[0]["id"]}, headers=headers)
+    assert refused.status_code == 403
+
+
+async def test_module_and_project_permission_dependencies_follow_membership(
+    client: AsyncClient, world: dict[str, uuid.UUID]
+) -> None:
+    from app.modules.auth.dependencies import (
+        require_module_permission,
+        require_project_permission,
+    )
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    assert isinstance(app, FastAPI)
+
+    async def probe() -> dict[str, bool]:
+        return {"ok": True}
+
+    headers = await sign_in(client, "boss@scoped.test", world["alpha"])
+    project = ok(
+        await client.post("/api/v1/projects", json={"name": "Probe Tower"}, headers=headers), 201
+    ).json()
+    roles = ok(await client.get(f"{ADMIN}/projects/{project['id']}/roles", headers=headers)).json()
+    role = next(r for r in roles if r["permissions"])
+    needed = role["permissions"][0]
+    app.add_api_route(
+        "/probe/projects/{project_id}",
+        probe,
+        dependencies=[require_project_permission("project_id", needed)],
+    )
+    app.add_api_route(
+        "/probe/crm", probe, dependencies=[require_module_permission("crm", "marketing:view")]
+    )
+
+    staff = await member_id(client, headers, "staff@scoped.test")
+    staff_headers = await sign_in(client, "staff@scoped.test")
+    url = f"/probe/projects/{project['id']}"
+    assert (await client.get(url, headers=staff_headers)).status_code in {200, 403}
+    base = f"{ADMIN}/projects/{project['id']}/members/{staff}"
+    ok(await client.put(base, json={"role_id": role["id"]}, headers=headers), 204)
+    assert (await client.get(url, headers=staff_headers)).status_code == 200
+    ok(await client.patch(base, json={"status": "suspended"}, headers=headers), 204)
+    assert (await client.get(url, headers=staff_headers)).status_code == 403
+    assert (
+        await client.get("/probe/projects/not-a-uuid", headers=staff_headers)
+    ).status_code == 403
+
+    crm = f"{ADMIN}/modules/crm/members/{staff}"
+    first = (await client.get("/probe/crm", headers=staff_headers)).status_code
+    assert first in {200, 403}
+    ok(await client.patch(crm, json={"status": "suspended"}, headers=headers), 204)
+    assert (await client.get("/probe/crm", headers=staff_headers)).status_code == 403
+    ok(await client.delete(crm, headers=headers), 204)
+    assert (await client.get("/probe/crm", headers=staff_headers)).status_code == 403

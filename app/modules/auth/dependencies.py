@@ -6,6 +6,7 @@ no dependency is public, so every new route declares who may call it.
 """
 
 import uuid
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -16,6 +17,8 @@ from app.api.deps import PasswordServiceDep, SessionDep, TokenServiceDep
 from app.core.config import Settings
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.modules.auth.auth_service import AuthContext, AuthService, ClientInfo
+from app.modules.auth.errors import ModuleNotEnabledError
+from app.modules.auth.modules import MODULE_HEAD_PERMISSIONS, module_of_permissions
 from app.modules.auth.permissions import unknown_permissions
 from app.modules.auth.repository import AuthRepository
 
@@ -112,9 +115,13 @@ def require_permission(*needed: str) -> Any:
     if bad := unknown_permissions(set(needed)):
         raise ValueError(f"unknown permission(s): {sorted(bad)}")
 
-    async def check(context: CurrentAuth) -> AuthContext:
+    module = module_of_permissions(frozenset(needed), require_all=True)
+
+    async def check(context: CurrentAuth, session: SessionDep) -> AuthContext:
         if not set(needed) <= context.permissions:
             raise ForbiddenError
+        if module is not None:
+            await require_module_enabled(session, context.organization.id, module)
         return context
 
     return Depends(check)
@@ -127,12 +134,23 @@ def require_any_permission(*options: str) -> Any:
     if bad := unknown_permissions(set(options)):
         raise ValueError(f"unknown permission(s): {sorted(bad)}")
 
-    async def check(context: CurrentAuth) -> AuthContext:
+    module = module_of_permissions(frozenset(options), require_all=False)
+
+    async def check(context: CurrentAuth, session: SessionDep) -> AuthContext:
         if not set(options) & context.permissions:
             raise ForbiddenError
+        if module is not None:
+            await require_module_enabled(session, context.organization.id, module)
         return context
 
     return Depends(check)
+
+
+async def require_module_enabled(
+    session: AsyncSession, organization_id: uuid.UUID, module_id: str
+) -> None:
+    if not await AuthRepository(session).is_module_enabled(organization_id, module_id):
+        raise ModuleNotEnabledError
 
 
 def require_module_permission(module_id: str, *needed: str) -> Any:
@@ -143,6 +161,7 @@ def require_module_permission(module_id: str, *needed: str) -> Any:
     async def check(context: CurrentAuth, session: SessionDep) -> AuthContext:
         if context.account is None:
             raise ForbiddenError
+        await require_module_enabled(session, context.organization.id, module_id)
         membership = await AuthRepository(session).get_module_membership(
             context.account.id, context.organization.id, module_id
         )
@@ -153,6 +172,88 @@ def require_module_permission(module_id: str, *needed: str) -> Any:
         )
         if not set(needed) <= held:
             raise ForbiddenError
+        return context
+
+    return Depends(check)
+
+
+@dataclass(frozen=True)
+class ModuleCaller:
+    """An authenticated caller together with the permissions their module role grants."""
+
+    context: AuthContext
+    account_id: uuid.UUID
+    permissions: frozenset[str]
+    client: ClientInfo
+
+    @property
+    def organization_id(self) -> uuid.UUID:
+        return self.context.organization.id
+
+    def can(self, permission: str) -> bool:
+        return permission in self.permissions
+
+
+def require_module_caller(module_id: str, *needed: str, any_of: bool = False) -> Any:
+    """Like ``require_module_permission`` but hands the route the caller's module permissions, so a
+    service can scope data by what the caller may do. ``any_of`` accepts any one permission."""
+    if not needed:
+        raise ValueError("require_module_caller needs at least one permission")
+
+    async def check(context: CurrentAuth, session: SessionDep, client: ClientDep) -> ModuleCaller:
+        if context.account is None:
+            raise ForbiddenError
+        await require_module_enabled(session, context.organization.id, module_id)
+        held = await AuthRepository(session).module_permissions(
+            context.account.id, context.organization.id, module_id
+        )
+        wanted = set(needed)
+        if not (wanted & held if any_of else wanted <= held):
+            raise ForbiddenError
+        return ModuleCaller(
+            context=context, account_id=context.account.id, permissions=held, client=client
+        )
+
+    return Depends(check)
+
+
+async def ensure_org_or_module_head(
+    session: AsyncSession,
+    context: AuthContext,
+    options: frozenset[str],
+    module_id: str | None,
+) -> None:
+    """Pass for a holder of any listed organization permission, or for the head of ``module_id``.
+
+    The head of a module (for example the HR Manager for HRMS) manages that module's people and
+    nothing else, so a request that names no module, or another one, still needs the organization
+    permission.
+    """
+    if options & context.permissions:
+        return
+    head = MODULE_HEAD_PERMISSIONS.get(module_id or "")
+    if module_id is None or head is None or context.account is None:
+        raise ForbiddenError
+    await require_module_enabled(session, context.organization.id, module_id)
+    held = await AuthRepository(session).module_permissions(
+        context.account.id, context.organization.id, module_id
+    )
+    if head not in held:
+        raise ForbiddenError
+
+
+def require_org_or_module_head(*options: str) -> Any:
+    """Like ``require_any_permission`` for the organization permissions in ``options``, but the head
+    of the module named by the route's ``module_id`` (path or query) is let through as well."""
+    if not options:
+        raise ValueError("require_org_or_module_head needs at least one permission")
+    if bad := unknown_permissions(set(options)):
+        raise ValueError(f"unknown permission(s): {sorted(bad)}")
+    wanted = frozenset(options)
+
+    async def check(context: CurrentAuth, session: SessionDep, request: Request) -> AuthContext:
+        module_id = request.path_params.get("module_id") or request.query_params.get("module_id")
+        await ensure_org_or_module_head(session, context, wanted, module_id)
         return context
 
     return Depends(check)
@@ -170,6 +271,7 @@ def require_project_permission(project_id_param: str, *needed: str) -> Any:
     ) -> AuthContext:
         if context.account is None:
             raise ForbiddenError
+        await require_module_enabled(session, context.organization.id, "crm")
         project_id = request.path_params.get(project_id_param)
         if project_id is None:
             raise ForbiddenError
@@ -194,10 +296,12 @@ __all__ = [
     "ClientInfo",
     "CurrentAuth",
     "SettingsDep",
+    "ensure_org_or_module_head",
     "record_audit",
     "record_system_audit",
     "require_any_permission",
     "require_module_permission",
+    "require_org_or_module_head",
     "require_permission",
     "require_project_permission",
 ]

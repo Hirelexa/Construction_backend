@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo
+from app.modules.auth.interface import module_permissions
 from app.modules.hrms.base import HrmsBase
 from app.modules.hrms.models import AttendanceRecord, WorkSite
 from app.modules.hrms.repository import Row
@@ -83,6 +84,13 @@ def daily_row(r: Row) -> DailyRow:
 class AttendanceService(HrmsBase):
     # --- work sites ------------------------------------------------------------------------
 
+    async def _manages_hrms(self, ctx: AuthContext) -> bool:
+        """Whether the caller's HRMS role (not their organization role) lets them manage HRMS."""
+        if ctx.account is None:
+            return False
+        held = await module_permissions(self.session, ctx.organization.id, ctx.account.id, "hrms")
+        return "hrms:manage" in held
+
     @staticmethod
     def _site_out(row: Row, *, show_token: bool) -> WorkSiteOut:
         data = dict(row)
@@ -94,14 +102,14 @@ class AttendanceService(HrmsBase):
         self, ctx: AuthContext, *, project_id: uuid.UUID | None
     ) -> list[WorkSiteOut]:
         rows = await self.repo.sites(ctx.organization.id, project_id=project_id)
-        show = "hrms:manage" in ctx.permissions
+        show = await self._manages_hrms(ctx)
         return [self._site_out(r, show_token=show) for r in rows]
 
     async def _site_response(self, ctx: AuthContext, site_id: uuid.UUID) -> WorkSiteOut:
         row = await self.repo.site_row(ctx.organization.id, site_id)
         if row is None:
             raise NotFoundError("Site not found.")
-        return self._site_out(row, show_token="hrms:manage" in ctx.permissions)
+        return self._site_out(row, show_token=await self._manages_hrms(ctx))
 
     async def create_site(
         self, ctx: AuthContext, client: ClientInfo, data: WorkSiteCreate

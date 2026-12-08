@@ -49,14 +49,16 @@ SELECT e.id, e.employee_code, e.full_name, e.email, e.phone, e.designation,
               ORDER BY lower(p.name), p.id) AS project_names,
        e.employment_type, e.worker_kind, e.status, e.joined_on, e.exited_on,
        (e.user_id IS NOT NULL) AS has_login,
-       e.user_id, u.email AS user_email, u.role_id AS user_role_id, r.name AS user_role_name,
+       e.user_id, u.email AS user_email, mm.role_id AS user_role_id, mr.name AS user_role_name,
        e.address, e.emergency_contact_name,
        e.emergency_contact_phone, e.notes, e.created_at
   FROM employees e
   LEFT JOIN departments d ON d.id = e.department_id AND d.organization_id = e.organization_id
   LEFT JOIN employees m ON m.id = e.manager_id AND m.organization_id = e.organization_id
   LEFT JOIN users u ON u.id = e.user_id AND u.organization_id = e.organization_id
-  LEFT JOIN roles r ON r.id = u.role_id AND r.organization_id = u.organization_id
+  LEFT JOIN module_memberships mm ON mm.account_id = u.account_id
+         AND mm.organization_id = u.organization_id AND mm.module_id = 'hrms'
+  LEFT JOIN module_roles mr ON mr.id = mm.role_id AND mr.organization_id = mm.organization_id
 """
 
 ATTENDANCE_SELECT = """

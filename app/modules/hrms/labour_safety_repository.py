@@ -136,7 +136,12 @@ class HrmsRepository:
         limit: int,
         offset: int,
     ) -> tuple[Sequence[MusterRoll], int]:
-        filters: list[ColumnElement[bool]] = [MusterRoll.organization_id == organization_id]
+        # This is the daily headcount log. Muster rolls generated from worker attendance have no
+        # deployment or headcount and are listed by the site muster endpoints instead.
+        filters: list[ColumnElement[bool]] = [
+            MusterRoll.organization_id == organization_id,
+            MusterRoll.source == "legacy_manual",
+        ]
         if project_id is not None:
             filters.append(MusterRoll.project_id == project_id)
         if work_date is not None:

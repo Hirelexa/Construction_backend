@@ -10,8 +10,15 @@ import uuid
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.auth.models import Role, RolePermission, User
+from app.modules.auth.models import (
+    ModuleMembership,
+    ModuleRolePermission,
+    Role,
+    RolePermission,
+    User,
+)
 from app.modules.auth.permissions import is_valid_permission
+from app.modules.auth.repository import AuthRepository
 
 # A guard against a huge organization: nobody is told about an event more than this many times.
 MAX_RECIPIENTS = 500
@@ -49,6 +56,52 @@ async def active_user_ids_with_permission(
     return list((await session.scalars(statement)).all())
 
 
+async def active_user_ids_with_module_permission(
+    session: AsyncSession, organization_id: uuid.UUID, module_id: str, permission: str
+) -> list[uuid.UUID]:
+    """Active users whose role in ``module_id`` holds ``permission``, and the Administrator."""
+    statement = (
+        select(User.id)
+        .join(Role, Role.id == User.role_id)
+        .where(
+            User.organization_id == organization_id,
+            User.status == "active",
+            or_(
+                Role.is_system.is_(True),
+                exists().where(
+                    ModuleMembership.account_id == User.account_id,
+                    ModuleMembership.organization_id == organization_id,
+                    ModuleMembership.module_id == module_id,
+                    ModuleMembership.status == "active",
+                    ModuleRolePermission.role_id == ModuleMembership.role_id,
+                    ModuleRolePermission.permission == permission,
+                ),
+            ),
+        )
+        .order_by(User.id)
+        .limit(MAX_RECIPIENTS)
+    )
+    return list((await session.scalars(statement)).all())
+
+
+async def active_user_ids_for_accounts(
+    session: AsyncSession, organization_id: uuid.UUID, account_ids: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The active users of the organization behind these accounts (a person may hold several)."""
+    if not account_ids:
+        return []
+    statement = (
+        select(User.id)
+        .where(
+            User.organization_id == organization_id,
+            User.account_id.in_(account_ids),
+            User.status == "active",
+        )
+        .limit(MAX_RECIPIENTS)
+    )
+    return list((await session.scalars(statement)).all())
+
+
 async def is_active_user(
     session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID
 ) -> bool:
@@ -59,3 +112,10 @@ async def is_active_user(
         )
     )
     return found is not None
+
+
+async def module_permissions(
+    session: AsyncSession, organization_id: uuid.UUID, account_id: uuid.UUID, module_id: str
+) -> frozenset[str]:
+    """What the person's role in ``module_id`` lets them do (empty when they have none)."""
+    return await AuthRepository(session).module_permissions(account_id, organization_id, module_id)

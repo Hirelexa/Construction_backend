@@ -62,6 +62,8 @@ class UserOut(BaseModel):
     permissions: list[str]
     modules: list[Literal["crm", "hrms"]]
     module_permissions: dict[Literal["crm", "hrms"], list[str]]
+    # The name of the person's role in each module ("HR Manager" in hrms), for the account menu.
+    module_roles: dict[Literal["crm", "hrms"], str] = {}
     last_login_at: datetime | None
 
 
