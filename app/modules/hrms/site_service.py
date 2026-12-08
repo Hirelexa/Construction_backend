@@ -76,9 +76,22 @@ class SiteService:
         )
         if duplicate is not None:
             if (
-                duplicate.worker_id != data.worker_id
+                duplicate.project_id != data.project_id
+                or duplicate.work_site_id != data.work_site_id
+                or duplicate.location_id != data.location_id
+                or duplicate.activity_id != data.activity_id
+                or duplicate.contractor_id != data.contractor_id
+                or duplicate.work_order_id != data.work_order_id
+                or duplicate.worker_id != data.worker_id
                 or duplicate.work_date != data.work_date
                 or duplicate.shift_id != data.shift_id
+                or duplicate.status != data.status
+                or duplicate.check_in_at != data.check_in_at
+                or duplicate.check_out_at != data.check_out_at
+                or duplicate.break_minutes != data.break_minutes
+                or duplicate.overtime_hours != data.overtime_hours
+                or duplicate.remarks != data.remarks
+                or duplicate.evidence_key != data.evidence_key
             ):
                 raise ConflictError("This client_ref was already used for a different attendance.")
             return duplicate, False
