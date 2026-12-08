@@ -17,22 +17,26 @@ from app.core.errors import (
 )
 from app.modules.auth.auth_service import AuthContext
 from app.modules.hrms.labour_safety_models import (
-    ContractorWorker,
-    ContractorWorkOrder,
     LabourContractor,
-    SiteAssignment,
     SiteMusterRoll,
     SiteMusterRollLine,
-    Trade,
-    WorkerAttendance,
 )
 from app.modules.hrms.ops_models import HrmsShift
+from app.modules.hrms.site_models import (
+    SiteAssignment,
+    WorkerAttendance,
+)
 from app.modules.hrms.site_schemas import (
     SiteMusterGenerate,
     SiteMusterRollLineRead,
     SiteMusterRollRead,
 )
 from app.modules.hrms.site_service import SiteService
+from app.modules.hrms.workforce_models import (
+    ContractorWorker,
+    ContractorWorkOrder,
+    Trade,
+)
 
 type MusterRecord = tuple[WorkerAttendance, str, str, str, str, str, str]
 
@@ -131,7 +135,7 @@ class SiteMusterService:
                 row.status in ("present", "half_day")
                 and (row.check_in_at is None or row.check_out_at is None)
             )
-            or row.overtime_status == "pending_hr"
+            or row.overtime_state == "pending_hr"
             for row, *_ in records
         ):
             raise UnprocessableError(
@@ -248,7 +252,7 @@ class SiteMusterService:
                         payable_days=attendance.payable_days,
                         regular_hours=attendance.regular_hours,
                         overtime_hours=attendance.overtime_hours,
-                        overtime_status=attendance.overtime_status,
+                        overtime_status=attendance.overtime_state,
                         daily_rate=attendance.daily_rate,
                         overtime_rate=attendance.overtime_rate,
                         total_wage=attendance.total_wage or Decimal("0"),
