@@ -126,7 +126,9 @@ def _q(text: str) -> str:
 
 
 def upgrade() -> None:
-    # Row level security must not hide organizations or roles from this data step.
+    # Data seeding must bypass forced tenant policies on both source and destination tables.
+    for table in ("organization_modules", "module_roles", "module_role_permissions"):
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
     op.execute("SET LOCAL row_security = off")
     for key, name, description, actions in ROLES:
         op.execute(
@@ -145,12 +147,16 @@ def upgrade() -> None:
             f"AS p(permission) WHERE r.module_id = 'hrms' AND r.key = {_q(key)} "
             "ON CONFLICT DO NOTHING"
         )
+    for table in ("organization_modules", "module_roles", "module_role_permissions"):
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:
     """Removes the default roles; memberships on them fall back to no role (ON DELETE SET NULL)."""
+    op.execute("ALTER TABLE module_roles NO FORCE ROW LEVEL SECURITY")
     op.execute("SET LOCAL row_security = off")
     keys = ", ".join(_q(k) for k, *_ in ROLES)
     op.execute(
         f"DELETE FROM module_roles WHERE module_id = 'hrms' AND is_default AND key IN ({keys})"
     )
+    op.execute("ALTER TABLE module_roles FORCE ROW LEVEL SECURITY")

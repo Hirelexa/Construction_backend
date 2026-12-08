@@ -77,6 +77,16 @@ MEMBER_DESCRIPTION = (
 
 def upgrade() -> None:
     # Row level security must not hide organizations or roles from this data step.
+    for table in (
+        "organizations",
+        "roles",
+        "users",
+        "invitations",
+        "module_roles",
+        "module_role_permissions",
+        "module_memberships",
+    ):
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
     op.execute("SET LOCAL row_security = off")
     op.execute(
         "INSERT INTO module_role_permissions (role_id, permission) "
@@ -122,14 +132,28 @@ def upgrade() -> None:
         "WHERE NOT EXISTS ("
         "  SELECT 1 FROM roles r WHERE r.organization_id = o.id AND r.name = 'Member')"
     )
+    for table in (
+        "organizations",
+        "roles",
+        "users",
+        "invitations",
+        "module_roles",
+        "module_role_permissions",
+        "module_memberships",
+    ):
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:
     """Removes the head permission and the Member role (when nobody holds it). The generic roles
     that were removed are not brought back."""
+    for table in ("module_role_permissions", "module_roles", "roles", "users"):
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
     op.execute("SET LOCAL row_security = off")
     op.execute("DELETE FROM module_role_permissions WHERE permission = 'hrms:access_manage'")
     op.execute(
         "DELETE FROM roles r WHERE r.name = 'Member' AND NOT EXISTS ("
         "  SELECT 1 FROM users u WHERE u.role_id = r.id)"
     )
+    for table in ("module_role_permissions", "module_roles", "roles", "users"):
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")

@@ -29,6 +29,8 @@ SITE_MANAGER_DESCRIPTION = "Records daily labour attendance, adds workers, submi
 
 def upgrade() -> None:
     # Row level security must not hide roles or memberships from this data step.
+    for table in ("module_memberships", "invitations", "module_roles"):
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
     op.execute("SET LOCAL row_security = off")
     for table, column in (("module_memberships", "role_id"), ("invitations", "module_role_id")):
         op.execute(
@@ -39,7 +41,7 @@ def upgrade() -> None:
             "AND sm.key = 'site_manager'"
         )
     op.execute(
-        "UPDATE module_roles SET description = "
+        "UPDATE module_roles SET description = "  # noqa: S608
         f"'{SITE_MANAGER_DESCRIPTION}' WHERE module_id = 'hrms' AND key = 'site_manager'"
     )
     # Used or revoked invitations only remember which role they offered.
@@ -63,6 +65,8 @@ def upgrade() -> None:
         "UPDATE module_roles SET key = NULL, is_default = false "
         "WHERE module_id = 'hrms' AND key = 'payroll_officer'"
     )
+    for table in ("module_memberships", "invitations", "module_roles"):
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:

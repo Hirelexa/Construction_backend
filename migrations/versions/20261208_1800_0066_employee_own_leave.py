@@ -21,6 +21,8 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     # Row level security must not hide roles from this data step.
+    for table in ("module_role_permissions", "module_roles"):
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
     op.execute("SET LOCAL row_security = off")
     op.execute(
         "INSERT INTO module_role_permissions (role_id, permission) "
@@ -28,8 +30,14 @@ def upgrade() -> None:
         "WHERE module_id = 'hrms' AND key = 'employee' "
         "ON CONFLICT DO NOTHING"
     )
+    for table in ("module_role_permissions", "module_roles"):
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:
+    for table in ("module_role_permissions", "module_roles"):
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
     op.execute("SET LOCAL row_security = off")
     op.execute("DELETE FROM module_role_permissions WHERE permission = 'hrms:leave_own'")
+    for table in ("module_role_permissions", "module_roles"):
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
