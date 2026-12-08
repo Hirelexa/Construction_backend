@@ -28,6 +28,8 @@ from app.modules.hrms.labour_safety_models import (
 from app.modules.hrms.models import WorkSite
 from app.modules.hrms.ops_models import HrmsShift
 from app.modules.hrms.site_schemas import (
+    SiteActivityCreate,
+    SiteActivityRead,
     SiteAttendanceBulkCreate,
     SiteAttendanceBulkRead,
     SiteAttendanceBulkResult,
@@ -38,6 +40,8 @@ from app.modules.hrms.site_schemas import (
     SiteAttendanceExceptionRead,
     SiteAttendanceRead,
     SiteAttendanceUpdate,
+    SiteLocationCreate,
+    SiteLocationRead,
     SiteMusterPreviewRead,
 )
 from app.modules.hrms.site_service import SiteService
@@ -50,6 +54,7 @@ BulkAttendanceRole = require_module_permission("hrms", "hrms:attendance_bulk")
 AttendanceReadAccess = require_module_permission("hrms", "hrms:attendance_record")
 MusterGenerateRole = require_module_permission("hrms", "hrms:muster_generate")
 CorrectionInitiateRole = require_module_permission("hrms", "hrms:correction_initiate")
+SiteSetupRole = require_module_permission("hrms", "hrms:allocation_manage")
 
 
 def _attendance_read(row: WorkerAttendance, auth: CurrentAuth) -> SiteAttendanceRead:
@@ -433,6 +438,34 @@ async def site_attendance_options(
         locations=locations,
         activities=activities,
     )
+
+
+@site_router.post(
+    "/site/locations",
+    response_model=SiteLocationRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[SiteSetupRole],
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def create_site_location(
+    data: SiteLocationCreate, session: SessionDep, auth: CurrentAuth
+) -> SiteLocationRead:
+    row = await SiteService(session).create_site_location(auth, data)
+    return SiteLocationRead.model_validate(row)
+
+
+@site_router.post(
+    "/site/activities",
+    response_model=SiteActivityRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[SiteSetupRole],
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def create_site_activity(
+    data: SiteActivityCreate, session: SessionDep, auth: CurrentAuth
+) -> SiteActivityRead:
+    row = await SiteService(session).create_site_activity(auth, data)
+    return SiteActivityRead.model_validate(row)
 
 
 @site_router.post(

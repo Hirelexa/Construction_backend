@@ -14,6 +14,59 @@ from pydantic import (
     model_validator,
 )
 
+SiteLocationPart = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
+]
+
+
+class SiteLocationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    work_site_id: uuid.UUID
+    tower: SiteLocationPart | None = None
+    floor: SiteLocationPart | None = None
+    zone: SiteLocationPart | None = None
+
+    @model_validator(mode="after")
+    def _has_a_location_component(self) -> "SiteLocationCreate":
+        if not any((self.tower, self.floor, self.zone)):
+            raise ValueError("Provide a tower, floor, or zone.")
+        return self
+
+
+class SiteLocationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    work_site_id: uuid.UUID
+    tower: str | None
+    floor: str | None
+    zone: str | None
+
+
+class SiteActivityCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: uuid.UUID
+    code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+    wbs_ref: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] | None = None
+    uom: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
+    parent_id: uuid.UUID | None = None
+
+
+class SiteActivityRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    project_id: uuid.UUID
+    code: str
+    name: str
+    wbs_ref: str | None
+    uom: str
+    parent_id: uuid.UUID | None
+    status: str
+
 
 class SiteAttendanceCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
