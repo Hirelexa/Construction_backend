@@ -574,3 +574,57 @@ async def test_contractor_invitation_links_the_account_to_its_contractor(
     workers = (await client.get(f"{WF}/workers")).json()
     assert [w["full_name"] for w in workers["items"]] == ["Ravi Kumar"]
     client.headers.update(admin_headers)
+    # A contractor's staff work for the contractor: they are not the organization's employees.
+    staff = (await client.get(f"{BASE}/employees", params={"q": "foreman@apex.test"})).json()
+    assert staff["items"] == []
+
+
+async def test_joining_hrms_as_hr_makes_the_person_an_employee(client: AsyncClient) -> None:
+    await build_world(client, allocate=False)
+    roles = (await client.get("/api/v1/admin/module-roles", params={"module_id": "hrms"})).json()
+    hr_role = next(r["id"] for r in roles if r["name"] == "HR Manager")
+    outbox = Outbox()
+    client._transport.app.state.email_sender = outbox  # type: ignore[attr-defined]
+    invited = await client.post(
+        "/api/v1/admin/invitations",
+        json={
+            "email": "Neha.HR@acme.test",
+            "name": "Neha",
+            "target_type": "module",
+            "target_module_id": "hrms",
+            "module_role_id": hr_role,
+        },
+    )
+    assert invited.status_code == 201, invited.text
+    admin_headers = dict(client.headers)
+    accepted = await client.post(
+        "/api/v1/auth/accept-invite",
+        json={"token": outbox.token(), "password": "Str0ng-Passw0rd-123"},
+    )
+    assert accepted.status_code == 200, accepted.text
+    client.headers.update(admin_headers)
+
+    # No employee record existed for them, so joining created one, linked to their login.
+    found = (await client.get(f"{BASE}/employees", params={"q": "neha.hr@acme.test"})).json()
+    assert [(e["full_name"], e["status"], e["has_login"]) for e in found["items"]] == [
+        ("Neha", "active", True)
+    ]
+    assert found["items"][0]["employee_code"].startswith("EMP-")
+
+
+async def test_giving_someone_an_hrms_role_makes_them_an_employee(client: AsyncClient) -> None:
+    await build_world(client, allocate=False)
+    roles = (await client.get("/api/v1/admin/module-roles", params={"module_id": "hrms"})).json()
+    by_name = {r["name"]: r["id"] for r in roles}
+    users = (await client.get("/api/v1/admin/users", params={"limit": 100})).json()["items"]
+    viewer = next(u["id"] for u in users if u["email"] == "viewer@acme.test")
+    url = f"/api/v1/admin/modules/hrms/members/{viewer}"
+
+    given = await client.put(url, json={"role_id": by_name["HR Manager"]})
+    assert given.status_code == 204, given.text
+    # A second change of role neither fails nor adds a second record.
+    again = await client.put(url, json={"role_id": by_name["Site Manager"]})
+    assert again.status_code == 204, again.text
+
+    found = (await client.get(f"{BASE}/employees", params={"q": "viewer@acme.test"})).json()
+    assert [(e["status"], e["has_login"]) for e in found["items"]] == [("active", True)]

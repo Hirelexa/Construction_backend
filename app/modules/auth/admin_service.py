@@ -36,6 +36,7 @@ from app.modules.auth.modules import MODULE_HEAD_PERMISSIONS
 from app.modules.auth.permissions import ADMINISTRATOR, unknown_permissions
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import IdentityService
+from app.modules.hrms.interface import ensure_hrms_employee
 from app.modules.projects.models import ProjectMembership
 from app.modules.projects.repository import ProjectRepository
 
@@ -536,6 +537,10 @@ class AdminService:
         else:
             membership.role_id = role.id
             await self.session.flush()
+        if module_id == "hrms" and role.key != "contractor":
+            # Whoever works in HRMS for the organization is also one of its employees (a
+            # contractor's staff work for the contractor). Links or creates their record once.
+            await ensure_hrms_employee(self.session, org, target.email, target.name, target.id)
         await self.identity.record_audit(
             self._audit(actor, client),
             organization_id=org,
