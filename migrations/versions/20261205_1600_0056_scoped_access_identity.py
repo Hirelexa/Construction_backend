@@ -16,12 +16,19 @@ down_revision: str | None = "0055"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+RLS_BACKFILL_TABLES = ("users", "roles", "role_permissions", "projects")
+
 
 def upgrade() -> None:
     op.execute(
         "CREATE FUNCTION app_account_id() RETURNS uuid LANGUAGE sql STABLE AS "
         "$$ SELECT NULLIF(current_setting('app.account_id', true), '')::uuid $$"
     )
+
+    # These compatibility copies span tenants; the migration table owner must see rows without
+    # request-scoped RLS settings. Restore FORCE before the transaction commits.
+    for table in RLS_BACKFILL_TABLES:
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
 
     op.create_table(
         "accounts",
@@ -523,6 +530,9 @@ def upgrade() -> None:
         "UPDATE password_reset_tokens prt SET account_id=u.account_id "
         "FROM users u WHERE u.id=prt.user_id"
     )
+
+    for table in RLS_BACKFILL_TABLES:
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
 
     op.add_column(
         "invitations",
