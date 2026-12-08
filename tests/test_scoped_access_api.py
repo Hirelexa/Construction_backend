@@ -252,7 +252,13 @@ async def test_scoped_member_errors_are_reported_not_hidden(
     unknown_role = {"role_id": str(uuid.uuid4())}
 
     assert (await client.put(module, json=unknown_role, headers=headers)).status_code == 404
-    ok(await client.delete(module, headers=headers), 204)  # staff starts with HRMS access
+    # An organization role gives no HRMS access (docs A-8): give staff an HRMS role first.
+    hrms_roles = ok(
+        await client.get(f"{ADMIN}/module-roles", params={"module_id": "hrms"}, headers=headers)
+    ).json()
+    employee = next(r["id"] for r in hrms_roles if r["name"] == "Employee")
+    ok(await client.put(module, json={"role_id": employee}, headers=headers), 204)
+    ok(await client.delete(module, headers=headers), 204)
     gone = await client.patch(module, json={"status": "suspended"}, headers=headers)
     assert gone.status_code == 404
     assert (

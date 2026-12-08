@@ -537,9 +537,11 @@ class AdminService:
         else:
             membership.role_id = role.id
             await self.session.flush()
-        if module_id == "hrms" and role.key != "contractor":
+        owner = target.role is not None and target.role.is_system
+        if module_id == "hrms" and role.key != "contractor" and not owner:
             # Whoever works in HRMS for the organization is also one of its employees (a
-            # contractor's staff work for the contractor). Links or creates their record once.
+            # contractor's staff work for the contractor; the organization's Administrators run
+            # it). Links or creates their record once.
             await ensure_hrms_employee(self.session, org, target.email, target.name, target.id)
         await self.identity.record_audit(
             self._audit(actor, client),

@@ -253,6 +253,24 @@ async def test_site_manager_is_limited_to_assigned_projects(
 async def test_permissions_and_tenancy(client: AsyncClient) -> None:
     world = await build_world(client, allocate=False)
     admin_headers = dict(client.headers)
+    # HRMS access comes from an HRMS role, never from the organization role (docs A-8): give the
+    # viewer a read-only one.
+    read_only = await post(
+        client,
+        "/api/v1/admin/module-roles",
+        {
+            "module_id": "hrms",
+            "name": "Read only",
+            "description": "View HRMS",
+            "permissions": ["hrms:view"],
+        },
+    )
+    users = (await client.get("/api/v1/admin/users", params={"limit": 100})).json()["items"]
+    viewer = next(u["id"] for u in users if u["email"] == "viewer@acme.test")
+    given = await client.put(
+        f"/api/v1/admin/modules/hrms/members/{viewer}", json={"role_id": read_only["id"]}
+    )
+    assert given.status_code == 204, given.text
 
     client.headers.clear()
     client.headers.update(await sign_in(client, "viewer@acme.test"))
