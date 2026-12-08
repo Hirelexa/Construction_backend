@@ -12,8 +12,8 @@ from app.api.deps import SessionDep
 from app.core.errors import ConflictError, ErrorResponse, NotFoundError
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import CurrentAuth, require_module_permission
+from app.modules.hrms.alerts import event_key, tell_hr
 from app.modules.hrms.attendance import AttendanceService
-from app.modules.hrms.labour_safety_models import AttendanceCorrectionRequest
 from app.modules.hrms.models import AttendanceRecord, Employee
 from app.modules.hrms.ops_models import HrmsPayRun, HrmsPayslip
 from app.modules.hrms.ops_schemas import (
@@ -24,6 +24,7 @@ from app.modules.hrms.ops_schemas import (
 )
 from app.modules.hrms.ops_service import HrmsOpsService
 from app.modules.hrms.schemas import MyAttendance
+from app.modules.hrms.site_models import AttendanceCorrectionRequest
 
 me_router = APIRouter(
     responses={
@@ -67,9 +68,9 @@ class RegularisationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target_record_id: uuid.UUID
-    proposed_changes: dict[
-        Literal["check_in_at", "check_out_at"], datetime
-    ] = Field(min_length=1, max_length=2)
+    proposed_changes: dict[Literal["check_in_at", "check_out_at"], datetime] = Field(
+        min_length=1, max_length=2
+    )
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     evidence_key: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None
@@ -158,9 +159,7 @@ async def request_leave(
 
 
 @me_router.get("/me/payslips", response_model=Page[PayslipRead], dependencies=[EmployeeAccess])
-async def my_payslips(
-    page: PageQuery, session: SessionDep, auth: CurrentAuth
-) -> Page[PayslipRead]:
+async def my_payslips(page: PageQuery, session: SessionDep, auth: CurrentAuth) -> Page[PayslipRead]:
     employee = await session.scalar(
         select(Employee).where(
             Employee.organization_id == auth.organization.id,
@@ -284,13 +283,23 @@ async def request_regularisation(
         target_record_id=record.id,
         raised_by=auth.user.id,
         raised_as="employee",
-        proposed_changes={
-            key: value.isoformat() for key, value in data.proposed_changes.items()
-        },
+        proposed_changes={key: value.isoformat() for key, value in data.proposed_changes.items()},
         reason=data.reason,
         evidence_key=data.evidence_key,
     )
     session.add(row)
+    await session.flush()
+    await tell_hr(
+        session,
+        auth.organization.id,
+        "hrms:muster_verify",
+        kind="correction_requested",
+        title=f"{employee.full_name} asked for an attendance regularisation",
+        body=data.reason,
+        link="/hrms/attendance",
+        key=event_key("regularisation", row.id),
+        actor=auth.user.id,
+    )
     await session.commit()
     await session.refresh(row)
     return RegularisationRead.model_validate(row)

@@ -9,7 +9,13 @@ from fastapi import APIRouter, Depends, Query, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import CurrentAuth, require_module_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    SettingsDep,
+    record_audit,
+    require_module_permission,
+)
 from app.modules.hrms.contractor_portal_router import contractor_router
 from app.modules.hrms.labour_safety_schemas import (
     ContractorCreate,
@@ -28,6 +34,8 @@ from app.modules.hrms.labour_safety_schemas import (
     PermitRead,
     PermitStatus,
     PermitUpdate,
+    RevealRequest,
+    RevealResponse,
     SafetyIncidentCreate,
     SafetyIncidentRead,
     SafetyIncidentUpdate,
@@ -37,7 +45,7 @@ from app.modules.hrms.labour_safety_schemas import (
 from app.modules.hrms.labour_safety_service import HrmsService
 from app.modules.hrms.me_router import me_router
 from app.modules.hrms.ops_router import ops_router
-from app.modules.hrms.site_router import site_router
+from app.modules.hrms.sealed import FieldVault
 
 router = APIRouter(
     prefix="/hrms",
@@ -55,8 +63,15 @@ SafetyWriter = require_module_permission("hrms", "hrms:safety")
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
 
 
-def get_service(session: SessionDep) -> HrmsService:
-    return HrmsService(session)
+def get_vault(settings: SettingsDep) -> FieldVault:
+    return FieldVault(settings.pan_keys, settings.owners_pan_hash_key.get_secret_value().encode())
+
+
+VaultDep = Annotated[FieldVault, Depends(get_vault)]
+
+
+def get_service(session: SessionDep, vault: VaultDep) -> HrmsService:
+    return HrmsService(session, vault)
 
 
 ServiceDep = Annotated[HrmsService, Depends(get_service)]
@@ -125,6 +140,40 @@ async def update_contractor(
     return ContractorRead.model_validate(
         await service.update_contractor(auth.organization.id, contractor_id, data)
     )
+
+
+Revealer = require_module_permission("hrms", "hrms:sensitive_reveal")
+
+
+@router.post(
+    "/labour/contractors/{contractor_id}/reveal",
+    response_model=RevealResponse,
+    dependencies=[Revealer],
+    responses=NOT_FOUND,
+)
+async def reveal_contractor_field(
+    contractor_id: uuid.UUID,
+    data: RevealRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    session: SessionDep,
+    client: ClientDep,
+) -> RevealResponse:
+    """Show a contractor's PAN or bank account number. Every reveal is written to the audit log
+    (the value itself never is)."""
+    value = await service.reveal_contractor_field(auth.organization.id, contractor_id, data.field)
+    await record_audit(
+        session,
+        auth,
+        client,
+        category="HRMS",
+        action="Contractor sensitive field revealed",
+        detail=data.field,
+        target_type="contractor",
+        target_id=contractor_id,
+    )
+    await session.commit()
+    return RevealResponse(field=data.field, value=value)
 
 
 @router.post(
@@ -331,6 +380,5 @@ async def update_incident(
 
 
 router.include_router(ops_router)
-router.include_router(site_router)
 router.include_router(me_router)
 router.include_router(contractor_router)

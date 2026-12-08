@@ -54,7 +54,71 @@ IncidentSeverity = Literal["low", "medium", "high", "critical"]
 IncidentStatus = Literal["open", "investigating", "resolved"]
 
 
-class ContractorCreate(BaseModel):
+Email = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
+    | None,
+    BeforeValidator(_blank_is_none),
+]
+Gstin = Annotated[
+    Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            to_upper=True,
+            pattern=r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$",
+        ),
+    ]
+    | None,
+    BeforeValidator(_blank_is_none),
+]
+Ifsc = Annotated[
+    Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Z]{4}0[A-Z0-9]{6}$"),
+    ]
+    | None,
+    BeforeValidator(_blank_is_none),
+]
+OptText100 = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=150)] | None,
+    BeforeValidator(_blank_is_none),
+]
+OptAddress = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None,
+    BeforeValidator(_blank_is_none),
+]
+OptCode = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=30)] | None,
+    BeforeValidator(_blank_is_none),
+]
+SecretText = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None,
+    BeforeValidator(_blank_is_none),
+]
+ContractorType = Literal["contractor", "subcontractor", "supplier", "labour_supplier"]
+
+
+class ContractorExtras(BaseModel):
+    """The expanded contractor master (docs/HRMS_SCHEMA_AND_STORIES.md section 4.3). ``pan`` and
+    ``bank_account`` are accepted on write and never returned: reads carry the last four only."""
+
+    contractor_code: OptCode = None
+    company_name: OptText100 = None
+    contractor_type: ContractorType | None = None
+    email: Email = None
+    address: OptAddress = None
+    pan: SecretText = None
+    gstin: Gstin = None
+    registration_valid_to: date | None = None
+    bank_beneficiary: OptText100 = None
+    bank_name: OptText100 = None
+    bank_ifsc: Ifsc = None
+    bank_account: SecretText = None
+    authorised_representative: OptContact = None
+    escalation_contact: OptContact = None
+
+
+class ContractorCreate(ContractorExtras):
     model_config = ConfigDict(extra="forbid")
 
     name: Name
@@ -65,7 +129,7 @@ class ContractorCreate(BaseModel):
     status: ContractorStatus = "active"
 
 
-class ContractorUpdate(BaseModel):
+class ContractorUpdate(ContractorExtras):
     model_config = ConfigDict(extra="forbid")
 
     name: Name | None = None
@@ -96,6 +160,31 @@ class ContractorRead(BaseModel):
     registration_no: str | None
     status: str
     created_at: datetime
+    contractor_code: str | None = None
+    company_name: str | None = None
+    contractor_type: str | None = None
+    email: str | None = None
+    address: str | None = None
+    pan_last4: str | None = None
+    gstin: str | None = None
+    registration_valid_to: date | None = None
+    bank_beneficiary: str | None = None
+    bank_name: str | None = None
+    bank_ifsc: str | None = None
+    bank_account_last4: str | None = None
+    authorised_representative: str | None = None
+    escalation_contact: str | None = None
+
+
+class RevealRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    field: Literal["pan", "bank_account"]
+
+
+class RevealResponse(BaseModel):
+    field: str
+    value: str
 
 
 class DeploymentCreate(BaseModel):

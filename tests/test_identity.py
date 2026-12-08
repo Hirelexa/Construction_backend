@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError
 from app.core.security.passwords import PasswordPolicyError, PasswordService
+from app.modules.auth.hrms_roles import HRMS_DEFAULT_ROLES
 from app.modules.auth.models import (
     AuditLog,
     ModuleRole,
@@ -13,7 +14,6 @@ from app.modules.auth.models import (
     Role,
     User,
 )
-from app.modules.auth.modules import HRMS_DEFAULT_ROLES
 from app.modules.auth.permissions import ADMINISTRATOR, DEFAULT_ROLES
 from app.modules.auth.service import IdentityService, slugify
 from tests.support import GOOD_PASSWORD, SYSTEM

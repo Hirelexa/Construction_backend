@@ -1,126 +1,54 @@
-"""Default module roles and their permissions.
+"""The catalogue of product modules (docs/HRMS_PORTAL_STORIES.md A-1).
 
-The role catalog is code so the permission sets stay reviewable and migrations can seed them
-without changing existing memberships.
+The list lives in code; which modules a company has is data (``organization_modules``). Adding a
+module means adding a line here, not a migration.
 """
 
 from dataclasses import dataclass
 
+from app.core.errors import NotFoundError
+
 
 @dataclass(frozen=True)
-class ModuleRoleDef:
-    key: str
+class ModuleDef:
+    id: str
     name: str
-    description: str
-    permissions: frozenset[str]
+    built: bool = True
 
 
-HRMS_DEFAULT_ROLES: tuple[ModuleRoleDef, ...] = (
-    ModuleRoleDef(
-        key="hr_manager",
-        name="HR Manager",
-        description="Manages HRMS workforce, attendance, muster, wages, and contractor records.",
-        permissions=frozenset(
-            {
-                "hrms:view",
-                "hrms:manage",
-                "hrms:recruit",
-                "hrms:attendance",
-                "hrms:biometrics",
-                "hrms:labour",
-                "hrms:safety",
-                "hrms:shifts",
-                "hrms:leave",
-                "hrms:payroll",
-                "hrms:worker_verify",
-                "hrms:allocation_manage",
-                "hrms:attendance_audit",
-                "hrms:overtime_verify",
-                "hrms:correction_approve",
-                "hrms:muster_view",
-                "hrms:muster_verify",
-                "hrms:muster_lock",
-                "hrms:wage_view",
-                "hrms:wage_rate_view",
-                "hrms:wage_manage",
-                "hrms:invoice_verify_records",
-                "hrms:payment_track",
-                "hrms:payment_coordinate",
-                "hrms:sensitive_view",
-                "hrms:sensitive_reveal",
-            }
-        ),
-    ),
-    ModuleRoleDef(
-        key="payroll_officer",
-        name="Payroll Officer",
-        description="Manages wage calculations, payroll records, and payment coordination.",
-        permissions=frozenset(
-            {
-                "hrms:view",
-                "hrms:labour",
-                "hrms:payroll",
-                "hrms:muster_view",
-                "hrms:wage_view",
-                "hrms:wage_rate_view",
-                "hrms:wage_manage",
-                "hrms:invoice_verify_records",
-                "hrms:payment_coordinate",
-                "hrms:sensitive_view",
-                "hrms:sensitive_reveal",
-            }
-        ),
-    ),
-    ModuleRoleDef(
-        key="site_manager",
-        name="Site Manager",
-        description="Records site attendance and submits muster rolls for assigned sites.",
-        permissions=frozenset(
-            {
-                "hrms:worker_initiate",
-                "hrms:allocation_manage",
-                "hrms:attendance_record",
-                "hrms:attendance_bulk",
-                "hrms:overtime_approve",
-                "hrms:correction_initiate",
-                "hrms:muster_generate",
-                "hrms:muster_view",
-                "hrms:invoice_verify_manpower",
-            }
-        ),
-    ),
-    ModuleRoleDef(
-        key="site_supervisor",
-        name="Site Supervisor",
-        description="Records attendance and raises corrections within delegated site scope.",
-        permissions=frozenset(
-            {
-                "hrms:attendance_record",
-                "hrms:attendance_bulk",
-                "hrms:correction_initiate",
-                "hrms:muster_view",
-            }
-        ),
-    ),
-    ModuleRoleDef(
-        key="contractor",
-        name="Contractor",
-        description="Submits worker details, invoices, and disputes for their own workforce.",
-        permissions=frozenset(
-            {
-                "hrms:worker_submit",
-                "hrms:correction_dispute",
-                "hrms:muster_view",
-                "hrms:wage_view",
-                "hrms:invoice_submit",
-                "hrms:payment_track",
-            }
-        ),
-    ),
-    ModuleRoleDef(
-        key="employee",
-        name="Employee",
-        description="Views own attendance and uses employee self-service.",
-        permissions=frozenset({"hrms:attendance_view_own"}),
-    ),
+MODULES: tuple[ModuleDef, ...] = (
+    ModuleDef("crm", "CRM"),
+    ModuleDef("hrms", "HRMS"),
 )
+MODULE_IDS: tuple[str, ...] = tuple(m.id for m in MODULES)
+
+
+# Permissions that belong to running the organization, not to a product module. Everything else
+# held through an organization or project role (leads, sales, finance, ...) is a CRM permission.
+ORGANIZATION_PERMISSIONS = frozenset({"users:invite", "users:manage", "roles:manage", "audit:view"})
+
+
+# The permission that makes someone the head of a module: they manage that module's people and
+# nothing else. CRM has no such permission yet; its people are still managed by the Administrator.
+MODULE_HEAD_PERMISSIONS: dict[str, str] = {"hrms": "hrms:access_manage"}
+
+
+def module_of_permissions(permissions: frozenset[str], *, require_all: bool) -> str | None:
+    """The module an organization-role route belongs to, or None when it is organization admin.
+
+    A route that accepts any of several permissions counts as organization admin as soon as one of
+    them is an organization permission, because those holders are not blocked by a missing module.
+    """
+    crm = [p for p in permissions if p not in ORGANIZATION_PERMISSIONS]
+    if not crm:
+        return None
+    if not require_all and len(crm) != len(permissions):
+        return None
+    return "crm"
+
+
+def module_id_or_404(module_id: str) -> str:
+    """Return the id if the module exists, else 404 (the module is not part of the product)."""
+    if module_id not in MODULE_IDS:
+        raise NotFoundError("Module not found.")
+    return module_id

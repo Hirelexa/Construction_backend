@@ -29,7 +29,11 @@ from app.modules.auth.flows_router import InvitationsDep
 from app.modules.auth.logo_router import LogoServiceDep
 from app.modules.auth.mail import send_quietly
 from app.modules.auth.schemas import LogoVersionOut
-from app.modules.auth.schemas_flows import OrganizationRegistered, OrganizationRegistration
+from app.modules.auth.schemas_flows import (
+    ModuleSwitch,
+    OrganizationRegistered,
+    OrganizationRegistration,
+)
 from app.modules.auth.schemas_requests import AccessRequestOut, AccessRequestReject
 from app.modules.auth.service import AuditContext
 from app.modules.auth.support import SupportService, verify_support_key
@@ -90,12 +94,34 @@ async def register_organization(
         key_id=key_id,
         ip=client.ip,
         request_id=client.request_id,
+        modules=data.modules,
     )
     response.status_code = code
     background.add_task(send_quietly, sender, email)
     return OrganizationRegistered(
         organization_id=uuid.UUID(body["organization_id"]), admin_email=body["admin_email"]
     )
+
+
+@router.put("/organizations/{organization_id}/modules/{module_id}")
+async def set_organization_module(
+    organization_id: uuid.UUID,
+    module_id: str,
+    data: ModuleSwitch,
+    support: SupportDep,
+    key_id: SupportKeyDep,
+    client: ClientDep,
+) -> dict[str, list[str]]:
+    """Switch a module on or off for a company. Idempotent; audited."""
+    modules = await support.set_module_status(
+        organization_id,
+        module_id,
+        enabled=data.status == "active",
+        key_id=key_id,
+        ip=client.ip,
+        request_id=client.request_id,
+    )
+    return {"modules": modules}
 
 
 @router.post("/organizations/{organization_id}/admin-invite", status_code=status.HTTP_202_ACCEPTED)

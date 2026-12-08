@@ -14,15 +14,15 @@ from app.api.deps import SessionDep
 from app.core.errors import ConflictError, ErrorResponse, ForbiddenError, NotFoundError
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import CurrentAuth, require_module_permission
+from app.modules.hrms.alerts import event_key, tell_hr
 from app.modules.hrms.attendance import today
-from app.modules.hrms.labour_safety_models import (
-    AttendanceCorrectionRequest,
+from app.modules.hrms.labour_safety_models import LabourContractor
+from app.modules.hrms.site_models import AttendanceCorrectionRequest, WorkerAttendance
+from app.modules.hrms.workforce_models import (
     ContractorUser,
     ContractorWorker,
-    LabourContractor,
     Trade,
     WorkerAllocation,
-    WorkerAttendance,
 )
 
 contractor_router = APIRouter(
@@ -105,13 +105,14 @@ class ContractorWorkerCreate(BaseModel):
 class ContractorWorkerUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    full_name: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)
-    ] | None = None
+    full_name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
+        | None
+    ) = None
     trade_id: uuid.UUID | None = None
-    skill_level: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)
-    ] | None = None
+    skill_level: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)] | None
+    ) = None
     mobile: Annotated[str, StringConstraints(strip_whitespace=True, max_length=20)] | None = None
     date_of_birth: date | None = None
     gender: Annotated[str, StringConstraints(strip_whitespace=True, max_length=30)] | None = None
@@ -165,9 +166,7 @@ class ContractorDisputeCreate(BaseModel):
 
     target_attendance_id: uuid.UUID
     proposed_changes: dict[str, datetime] = Field(min_length=1, max_length=2)
-    reason: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
-    ]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     evidence_key: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None
     ) = None
@@ -196,9 +195,7 @@ class ContractorDisputeRead(BaseModel):
     created_at: datetime
 
 
-async def _linked_contractors(
-    session: SessionDep, auth: CurrentAuth
-) -> list[uuid.UUID]:
+async def _linked_contractors(session: SessionDep, auth: CurrentAuth) -> list[uuid.UUID]:
     if auth.account is None:
         raise ForbiddenError("A linked contractor account is required.")
     rows = await session.scalars(
@@ -297,9 +294,7 @@ async def contractor_profiles(
     response_model=list[ContractorTradeRead],
     dependencies=[ContractorAccess],
 )
-async def contractor_trades(
-    session: SessionDep, auth: CurrentAuth
-) -> list[ContractorTradeRead]:
+async def contractor_trades(session: SessionDep, auth: CurrentAuth) -> list[ContractorTradeRead]:
     await _linked_contractors(session, auth)
     rows = await session.scalars(
         select(Trade)
@@ -355,9 +350,7 @@ async def contractor_workers(
         ContractorWorker.organization_id == auth.organization.id,
         ContractorWorker.contractor_id.in_([contractor_id] if contractor_id else contractor_ids),
     ]
-    total = await session.scalar(
-        select(func.count()).select_from(ContractorWorker).where(*filters)
-    )
+    total = await session.scalar(select(func.count()).select_from(ContractorWorker).where(*filters))
     rows = await session.execute(
         select(ContractorWorker, Trade.name)
         .join(
@@ -536,9 +529,7 @@ async def contractor_attendance(
         WorkerAttendance.contractor_id.in_(contractor_ids),
         WorkerAttendance.state.in_(("submitted", "hr_verified", "locked")),
     ]
-    total = await session.scalar(
-        select(func.count()).select_from(WorkerAttendance).where(*filters)
-    )
+    total = await session.scalar(select(func.count()).select_from(WorkerAttendance).where(*filters))
     rows = await session.scalars(
         select(WorkerAttendance)
         .where(*filters)
@@ -639,11 +630,24 @@ async def raise_contractor_dispute(
         target_attendance_id=attendance.id,
         raised_by=auth.user.id,
         raised_as="contractor_dispute",
-        proposed_changes=data.proposed_changes,
+        proposed_changes={key: value.isoformat() for key, value in data.proposed_changes.items()},
         reason=data.reason,
         evidence_key=data.evidence_key,
     )
     session.add(row)
+    await session.flush()
+    await tell_hr(
+        session,
+        auth.organization.id,
+        "hrms:muster_verify",
+        kind="correction_requested",
+        title="Contractor raised an attendance dispute",
+        body=data.reason,
+        link="/hrms/attendance",
+        key=event_key("dispute", row.id),
+        project_id=attendance.project_id,
+        actor=auth.user.id,
+    )
     await session.commit()
     await session.refresh(row)
     return ContractorDisputeRead.model_validate(row)

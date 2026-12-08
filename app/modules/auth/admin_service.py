@@ -18,15 +18,22 @@ from typing import Any
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.auth_service import AuthContext, ClientInfo, resolve_permissions
-from app.modules.auth.errors import LastAdministratorError, SystemRoleLockedError
+from app.modules.auth.errors import (
+    LastAdministratorError,
+    ModuleNotEnabledError,
+    SystemRoleLockedError,
+)
 from app.modules.auth.models import (
     AuditLog,
     ModuleMembership,
+    ModuleRole,
     Role,
     RolePermission,
     User,
 )
-from app.modules.auth.permissions import unknown_permissions
+from app.modules.auth.module_access import ensure_may_grant_module_role
+from app.modules.auth.modules import MODULE_HEAD_PERMISSIONS
+from app.modules.auth.permissions import ADMINISTRATOR, unknown_permissions
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import IdentityService
 from app.modules.projects.models import ProjectMembership
@@ -286,6 +293,173 @@ class AdminService:
         await self.repo.delete_role(role)
         await self.session.commit()
 
+    # --- module roles: custom roles made by an Administrator or the head of the module ------------
+
+    async def _module_role_ceiling(
+        self, actor: AuthContext, module_id: str
+    ) -> frozenset[str] | None:
+        """The permissions the actor may put in a module role; None for an Administrator (any)."""
+        actor_role = actor.user.role
+        if actor_role is None:
+            raise ForbiddenError
+        if actor_role.is_system:
+            return None
+        if actor.account is None:
+            raise ForbiddenError
+        return await self.repo.module_permissions(
+            actor.account.id, actor.organization.id, module_id
+        )
+
+    async def _module_role_for_change(
+        self, actor: AuthContext, role_id: uuid.UUID
+    ) -> tuple[ModuleRole, frozenset[str], frozenset[str] | None]:
+        """Load a custom role the actor may change, with its permissions and the actor's ceiling."""
+        org = actor.organization.id
+        role = await self.repo.get_module_role_in_org(org, role_id)
+        if role is None:
+            raise NotFoundError("Role not found.")
+        self._custom_roles_available(role.module_id)
+        if role.is_default or role.key is not None or role.name == ADMINISTRATOR:
+            raise ForbiddenError("A built-in role cannot be changed or deleted.")
+        if not await self.repo.is_module_enabled(org, role.module_id):
+            raise ModuleNotEnabledError
+        ceiling = await self._module_role_ceiling(actor, role.module_id)
+        current = await self.repo.module_role_permissions(role.id)
+        if ceiling is not None and not current <= ceiling:
+            raise ForbiddenError("You cannot change a role with permissions you do not hold.")
+        if ceiling is not None and actor.account is not None:
+            own = await self.repo.get_module_membership(actor.account.id, org, role.module_id)
+            if own is not None and own.role_id == role.id:
+                raise ForbiddenError("You cannot change your own role.")
+        return role, current, ceiling
+
+    @staticmethod
+    def _custom_roles_available(module_id: str) -> None:
+        if module_id not in MODULE_HEAD_PERMISSIONS:
+            raise UnprocessableError("Custom roles are not available for this module yet.")
+
+    @staticmethod
+    def _check_module_role_permissions(
+        module_id: str, permissions: frozenset[str], ceiling: frozenset[str] | None
+    ) -> None:
+        if not permissions:
+            raise UnprocessableError(
+                "Choose at least one permission.",
+                details=[{"field": "permissions", "message": "Choose at least one permission."}],
+            )
+        if bad := unknown_permissions(set(permissions)):
+            raise UnprocessableError(
+                "Unknown permission.",
+                details=[
+                    {"field": "permissions", "message": f"Unknown permission: {p}"}
+                    for p in sorted(bad)
+                ],
+            )
+        if not all(p.startswith(f"{module_id}:") for p in permissions):
+            raise UnprocessableError(
+                "A role can only hold permissions of its own module.",
+                details=[{"field": "permissions"}],
+            )
+        if ceiling is not None and not permissions <= ceiling:
+            raise ForbiddenError("You cannot give a role permissions you do not hold.")
+        if ceiling is not None and MODULE_HEAD_PERMISSIONS[module_id] in permissions:
+            raise ForbiddenError("Only an Administrator can make a role that manages access.")
+
+    async def create_module_role(
+        self,
+        actor: AuthContext,
+        module_id: str,
+        *,
+        name: str,
+        description: str,
+        permissions: frozenset[str],
+        client: ClientInfo,
+    ) -> ModuleRole:
+        org = actor.organization.id
+        self._custom_roles_available(module_id)
+        if not await self.repo.is_module_enabled(org, module_id):
+            raise ModuleNotEnabledError
+        ceiling = await self._module_role_ceiling(actor, module_id)
+        self._check_module_role_permissions(module_id, permissions, ceiling)
+        if await self.repo.get_module_role(org, module_id, name):
+            raise ConflictError("A role with this name already exists.")
+        role = await self.repo.add_module_role(
+            ModuleRole(organization_id=org, module_id=module_id, name=name, description=description)
+        )
+        await self.repo.replace_module_role_permissions(role.id, permissions)
+        await self.identity.record_audit(
+            self._audit(actor, client),
+            organization_id=org,
+            category="Roles",
+            action="Created module role",
+            target_type="module_role",
+            target_id=role.id,
+            detail=f"{module_id}: {name}, {len(permissions)} permissions",
+        )
+        await self.session.commit()
+        return role
+
+    async def update_module_role(
+        self,
+        actor: AuthContext,
+        role_id: uuid.UUID,
+        *,
+        name: str | None,
+        description: str | None,
+        permissions: frozenset[str] | None,
+        client: ClientInfo,
+    ) -> tuple[ModuleRole, frozenset[str]]:
+        org = actor.organization.id
+        role, current, ceiling = await self._module_role_for_change(actor, role_id)
+        changes: list[str] = []
+        if name is not None and name != role.name:
+            if await self.repo.get_module_role(org, role.module_id, name):
+                raise ConflictError("A role with this name already exists.")
+            changes.append(f"renamed from {role.name}")
+            role.name = name
+        if description is not None:
+            role.description = description
+        result = current
+        if permissions is not None:
+            self._check_module_role_permissions(role.module_id, permissions, ceiling)
+            changes += [f"+{p}" for p in sorted(permissions - current)]
+            changes += [f"-{p}" for p in sorted(current - permissions)]
+            await self.repo.replace_module_role_permissions(role.id, permissions)
+            result = permissions
+        await self.identity.record_audit(
+            self._audit(actor, client),
+            organization_id=org,
+            category="Roles",
+            action="Updated module role",
+            target_type="module_role",
+            target_id=role.id,
+            detail=f"{role.module_id}: {role.name} {' '.join(changes) or 'no permission changes'}",
+        )
+        await self.session.commit()
+        return role, result
+
+    async def delete_module_role(
+        self, actor: AuthContext, role_id: uuid.UUID, client: ClientInfo
+    ) -> None:
+        org = actor.organization.id
+        role, _, _ = await self._module_role_for_change(actor, role_id)
+        members, invites = await self.repo.module_role_usage(org, role.id)
+        if members or invites:
+            raise ConflictError(
+                f"This role is in use by {members} person(s) and {invites} pending invitation(s)."
+            )
+        await self.identity.record_audit(
+            self._audit(actor, client),
+            organization_id=org,
+            category="Roles",
+            action="Deleted module role",
+            target_type="module_role",
+            target_id=role.id,
+            detail=f"{role.module_id}: {role.name}",
+        )
+        await self.repo.delete_module_role(role)
+        await self.session.commit()
+
     # --- scoped module and project access -------------------------------------------------------
 
     async def _active_organization_user(self, actor: AuthContext, target: User) -> None:
@@ -336,14 +510,15 @@ class AdminService:
         client: ClientInfo,
     ) -> None:
         org = actor.organization.id
+        if not await self.repo.is_module_enabled(org, module_id):
+            raise ModuleNotEnabledError
         target = await self._target(actor, user_id)
         self._guard_target(actor, target)
         await self._active_organization_user(actor, target)
         role = await self.repo.get_module_role_by_id(org, module_id, role_id)
         if role is None:
             raise NotFoundError("Module role not found.")
-        permissions = await self.repo.module_role_permissions(role.id)
-        await self._check_scoped_role_permissions(actor, permissions, module_id=module_id)
+        await ensure_may_grant_module_role(self.repo, actor, module_id, role)
 
         membership = await self.repo.get_module_membership(target.account_id, org, module_id)
         action = "Changed module role" if membership else "Granted module access"
@@ -389,8 +564,11 @@ class AdminService:
         if status == "active":
             await self._active_organization_user(actor, target)
             if membership.role_id is not None:
-                permissions = await self.repo.module_role_permissions(membership.role_id)
-                await self._check_scoped_role_permissions(actor, permissions, module_id=module_id)
+                held_role = await self.repo.get_module_role_by_id(
+                    org, module_id, membership.role_id
+                )
+                if held_role is not None:
+                    await ensure_may_grant_module_role(self.repo, actor, module_id, held_role)
         if membership.status != status:
             membership.status = status
             await self.identity.record_audit(

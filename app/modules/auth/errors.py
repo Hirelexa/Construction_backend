@@ -46,3 +46,10 @@ class IdempotencyKeyReusedError(UnprocessableError):
 class InvalidSupportKeyError(UnauthorizedError):
     code = "invalid_support_key"
     message = "A valid support key is required."
+
+
+class ModuleNotEnabledError(ForbiddenError):
+    """The company does not have this module, or it is suspended. No role overrides that."""
+
+    code = "module_not_enabled"
+    message = "This module is not enabled for your organization."

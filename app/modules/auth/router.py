@@ -14,6 +14,7 @@ from app.modules.auth.dependencies import (
     CurrentAuth,
     SettingsDep,
 )
+from app.modules.auth.modules import MODULE_IDS
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas import (
     LoginRequest,
@@ -92,12 +93,13 @@ async def user_out(context: AuthContext, repository: AuthRepository) -> UserOut:
         if context.account is not None
         else {}
     )
-    module_role_names = (
-        await repository.module_role_names_by_module(context.account.id, organization.id)
+    module_roles = (
+        await repository.module_role_names(context.account.id, organization.id)
         if context.account is not None
         else {}
     )
-    module_ids = ("crm", "hrms")
+    module_ids = MODULE_IDS
+    enabled = set(await repository.list_enabled_modules(organization.id))
     return UserOut(
         id=user.id,
         name=user.name,
@@ -111,14 +113,18 @@ async def user_out(context: AuthContext, repository: AuthRepository) -> UserOut:
             logo_version=organization.logo_version if organization.logo_key else None,
         ),
         permissions=sorted(context.permissions),
-        modules=[module_id for module_id in module_ids if scoped_permissions.get(module_id)],
+        modules=[
+            module_id
+            for module_id in module_ids
+            if module_id in enabled and scoped_permissions.get(module_id)
+        ],
         module_permissions={
             module_id: sorted(scoped_permissions.get(module_id, ())) for module_id in module_ids
         },
-        module_role_names={
-            module_id: module_role_names[module_id]
+        module_roles={
+            module_id: module_roles[module_id]
             for module_id in module_ids
-            if module_id in module_role_names
+            if module_id in module_roles
         },
         last_login_at=user.last_login_at,
     )

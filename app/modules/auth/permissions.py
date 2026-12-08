@@ -65,6 +65,7 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "shifts",
         "leave",
         "payroll",
+        # Contract labour, daily attendance and billing (docs/HRMS_SCHEMA_AND_STORIES.md section 6).
         "worker_initiate",
         "worker_submit",
         "worker_verify",
@@ -73,6 +74,7 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "attendance_bulk",
         "attendance_audit",
         "attendance_view_own",
+        "leave_own",
         "overtime_approve",
         "overtime_verify",
         "correction_initiate",
@@ -92,6 +94,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "payment_coordinate",
         "sensitive_view",
         "sensitive_reveal",
+        # The module head: invites people into HRMS and gives them HRMS roles.
+        "access_manage",
     ),
 }
 # Paying partners and seeing their bank details stay with the Administrator unless granted.
@@ -107,6 +111,7 @@ ADMIN_PERMISSIONS: frozenset[str] = frozenset(_ADMIN_PERMISSIONS)
 ALL_PERMISSIONS: frozenset[str] = MODULE_PERMISSIONS | ADMIN_PERMISSIONS
 
 ADMINISTRATOR = "Administrator"
+MEMBER = "Member"
 
 
 def is_valid_permission(key: str) -> bool:
@@ -166,6 +171,14 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
         description="Invoices, payments and reconciliation.",
         permissions=frozenset(k for k in MODULE_PERMISSIONS if k.startswith("finance:"))
         | {"dashboard:view", "owners:view"},
+    ),
+    DefaultRole(
+        name=MEMBER,
+        description=(
+            "No organization-wide access. For people invited into a single module such as HRMS: "
+            "they see only what their module role allows."
+        ),
+        permissions=frozenset(),
     ),
     DefaultRole(
         name="Viewer",

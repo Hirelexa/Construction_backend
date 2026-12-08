@@ -66,10 +66,7 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class OrganizationModule(Base):
     __tablename__ = "organization_modules"
-    __table_args__ = (
-        CheckConstraint("status in ('active', 'suspended')", name="status"),
-        Index("ix_organization_modules_module_id", "module_id"),
-    )
+    __table_args__ = (CheckConstraint("status in ('active', 'suspended')", name="status"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
@@ -154,7 +151,7 @@ class ModuleRole(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "organization_id", "module_id", "name", name="uq_module_role_org_module_name"
         ),
         Index(
-            "uq_module_role_org_module_key",
+            "uq_module_roles_org_module_key",
             "organization_id",
             "module_id",
             "key",
@@ -339,6 +336,8 @@ class Invitation(UUIDPrimaryKeyMixin, Base):
     project_role_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("project_roles.id", ondelete="RESTRICT"), index=True
     )
+    # Set for an HRMS "Contractor" invitation: the contractor this person will act for.
+    contractor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     email: Mapped[str] = mapped_column(CITEXT)
     name: Mapped[str | None] = mapped_column(String(150))  # prefilled for the first admin
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)

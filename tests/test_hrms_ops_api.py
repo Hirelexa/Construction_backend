@@ -1,19 +1,34 @@
 """HRMS contract labour and safety compliance API tests (superuser and restricted RLS)."""
 
 import re
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.tenancy import clear_bindings
+from app.modules.auth.models import ModuleMembership, ModuleRole, ModuleRolePermission, User
 from app.modules.auth.service import IdentityService
 from tests.conftest import AppRole
 from tests.support import GOOD_PASSWORD, SYSTEM
 
 BASE = "/api/v1/hrms"
+HRMS_PM_PERMISSIONS = (
+    "hrms:view",
+    "hrms:manage",
+    "hrms:recruit",
+    "hrms:attendance",
+    "hrms:biometrics",
+    "hrms:labour",
+    "hrms:safety",
+    "hrms:shifts",
+    "hrms:leave",
+    "hrms:payroll",
+)
 PROJECTS = "/api/v1/projects"
 LOGIN = "/api/v1/auth/login"
 
@@ -50,6 +65,31 @@ async def client(
             password=GOOD_PASSWORD,
             context=SYSTEM,
         )
+    # HRMS access is its own grant; a CRM role does not carry it, so give each persona one.
+    for email, role_name, permissions in (
+        ("pm@acme.test", "HRMS full access", HRMS_PM_PERMISSIONS),
+        ("viewer@acme.test", "HRMS read only", ("hrms:view",)),
+    ):
+        person = await session.scalar(select(User).where(User.email == email))
+        assert person is not None
+        module_role = ModuleRole(
+            organization_id=acme.id, module_id="hrms", name=role_name, description="test"
+        )
+        session.add(module_role)
+        await session.flush()
+        session.add_all(
+            ModuleRolePermission(role_id=module_role.id, permission=p) for p in permissions
+        )
+        session.add(
+            ModuleMembership(
+                account_id=person.account_id,
+                organization_id=acme.id,
+                module_id="hrms",
+                role_id=module_role.id,
+                status="active",
+            )
+        )
+    await session.commit()
     await clear_bindings(session)
     if request.param == "restricted":
         await app_role.on()
@@ -528,6 +568,110 @@ async def test_viewer_can_apply_for_and_only_read_own_leave(client: AsyncClient)
     ).status_code == 403
 
 
+async def test_self_service_leave_edge_cases(client: AsyncClient) -> None:
+    policy = await client.post(
+        f"{BASE}/leave/policies",
+        json={"name": "Short Leave", "code": "SL", "annual_quota_days": "2.0"},
+    )
+    assert policy.status_code == 201, policy.text
+    policy_id = policy.json()["id"]
+    mine = f"{BASE}/leave/my-requests"
+    dates = {"start_date": "2026-12-10", "end_date": "2026-12-10"}
+
+    # Not linked to an employee record yet: cannot apply, and sees nothing.
+    viewer_headers = await sign_in(client, "viewer@acme.test")
+    unlinked = await client.post(
+        mine, headers=viewer_headers, json={"policy_id": policy_id, **dates}
+    )
+    assert unlinked.status_code == 422, unlinked.text
+    nothing = await client.get(f"{BASE}/leave/requests", headers=viewer_headers)
+    assert nothing.status_code == 200
+    assert nothing.json()["total"] == 0
+
+    viewer = await client.get("/api/v1/auth/me", headers=viewer_headers)
+    employee = await client.post(
+        f"{BASE}/employees",
+        json={
+            "full_name": "Edge Employee",
+            "email": "viewer@acme.test",
+            "user_id": viewer.json()["id"],
+            "joined_on": "2026-01-01",
+        },
+    )
+    assert employee.status_code == 201, employee.text
+
+    unknown = await client.post(
+        mine, headers=viewer_headers, json={"policy_id": str(uuid.uuid4()), **dates}
+    )
+    assert unknown.status_code == 404, unknown.text
+    first = await client.post(mine, headers=viewer_headers, json={"policy_id": policy_id, **dates})
+    assert first.status_code == 201, first.text
+    overlap = await client.post(
+        mine, headers=viewer_headers, json={"policy_id": policy_id, **dates}
+    )
+    assert overlap.status_code == 409, overlap.text
+
+    own = await client.get(f"{BASE}/leave/requests?status=pending", headers=viewer_headers)
+    assert own.json()["total"] == 1
+    approved = await client.get(f"{BASE}/leave/requests?status=approved", headers=viewer_headers)
+    assert approved.json()["total"] == 0
+
+    left = await client.post(
+        f"{BASE}/employees/{employee.json()['id']}/status", json={"status": "exited"}
+    )
+    assert left.status_code == 200, left.text
+    after_exit = await client.post(
+        mine,
+        headers=viewer_headers,
+        json={"policy_id": policy_id, "start_date": "2026-12-28", "end_date": "2026-12-28"},
+    )
+    assert after_exit.status_code == 422, after_exit.text
+
+
+async def test_ops_lists_open_and_missing_records_are_refused(client: AsyncClient) -> None:
+    ghost = str(uuid.uuid4())
+    for path in (
+        "shifts",
+        "rosters",
+        "leave/policies",
+        "leave/requests",
+        "timesheets",
+        "payroll/structures",
+        "payroll/runs",
+        "performance/appraisals",
+        "biometric/batches",
+        "labour/contractors",
+        "labour/deployments",
+        "labour/muster-rolls",
+        "safety/permits",
+        "safety/incidents",
+    ):
+        listed = await client.get(f"{BASE}/{path}")
+        assert listed.status_code in {200, 404}, (path, listed.text)
+
+    for path, body in (
+        (f"shifts/{ghost}", {"name": "Ghost"}),
+        (f"rosters/{ghost}", {"status": "cancelled"}),
+        (f"leave/requests/{ghost}", {"status": "approved"}),
+        (f"timesheets/{ghost}", {"status": "approved"}),
+        (f"payroll/runs/{ghost}", {"status": "paid"}),
+        (f"performance/appraisals/{ghost}", {"status": "completed"}),
+        (f"biometric/batches/{ghost}/reconcile", {}),
+        (f"labour/contractors/{ghost}", {"trade": "Ghost"}),
+        (f"labour/deployments/{ghost}", {"status": "ended"}),
+        (f"safety/permits/{ghost}", {"status": "closed"}),
+    ):
+        missing = await client.patch(f"{BASE}/{path}", json=body)
+        assert missing.status_code in {404, 422}, (path, missing.text)
+
+    shift = {"name": "Twin Shift", "start_time": "06:00", "end_time": "14:00"}
+    assert (await client.post(f"{BASE}/shifts", json=shift)).status_code == 201
+    assert (await client.post(f"{BASE}/shifts", json=shift)).status_code == 409
+    policy = {"name": "Twin Policy", "code": "TP", "annual_quota_days": "5.0"}
+    assert (await client.post(f"{BASE}/leave/policies", json=policy)).status_code == 201
+    assert (await client.post(f"{BASE}/leave/policies", json=policy)).status_code == 409
+
+
 async def test_payroll_auto_calc_and_appraisals(client: AsyncClient) -> None:
     project = await create_project(client)
 
@@ -795,9 +939,9 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
         )
     ).json()
 
-    roles_res = await client.get("/api/v1/admin/roles")
+    roles_res = await client.get("/api/v1/admin/module-roles", params={"module_id": "hrms"})
     assert roles_res.status_code == 200
-    viewer_role = next(r for r in roles_res.json() if r["name"] == "Viewer")
+    employee_role = next(r for r in roles_res.json() if r["name"] == "Employee")
 
     # Missing email -> 422
     no_email = await client.post(
@@ -805,7 +949,7 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
         json={
             "full_name": "No Email",
             "joined_on": "2026-12-01",
-            "invite_role_id": viewer_role["id"],
+            "invite_module_role_id": employee_role["id"],
         },
     )
     assert no_email.status_code == 422
@@ -817,7 +961,7 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
             "full_name": "Suraz",
             "email": "suraz@acme.test",
             "joined_on": "2026-12-01",
-            "invite_role_id": viewer_role["id"],
+            "invite_module_role_id": employee_role["id"],
         },
     )
     assert created.status_code == 201, created.text
@@ -838,6 +982,7 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
     )
     assert accepted.status_code == 200, accepted.text
     suraz_token = accepted.json()["access_token"]
+    suraz_me = accepted.json()["user"]
 
     client.headers.update({"Authorization": f"Bearer {suraz_token}"})
     punch = await client.post(
@@ -857,8 +1002,11 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
     assert refreshed.status_code == 200
     assert refreshed.json()["has_login"] is True
     assert refreshed.json()["user_email"] == "suraz@acme.test"
-    assert refreshed.json()["user_role_id"] == viewer_role["id"]
-    assert refreshed.json()["user_role_name"] == "Viewer"
+    # The role shown is the HRMS role they were invited with; they were never given CRM access.
+    assert refreshed.json()["user_role_id"] == employee_role["id"]
+    assert refreshed.json()["user_role_name"] == "Employee"
+    assert suraz_me["modules"] == ["hrms"]
+    assert suraz_me["permissions"] == []
 
     # Existing unlinked employee can also be invited on PATCH
     existing = await client.post(
@@ -868,7 +1016,7 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
     assert existing.status_code == 201
     patched = await client.patch(
         f"{BASE}/employees/{existing.json()['id']}",
-        json={"invite_role_id": viewer_role["id"]},
+        json={"invite_module_role_id": employee_role["id"]},
     )
     assert patched.status_code == 200, patched.text
     assert len(re.findall(r"#token=([A-Za-z0-9_-]+)", caplog.text)) >= 2

@@ -4,6 +4,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,13 +33,49 @@ from app.modules.hrms.labour_safety_schemas import (
     ToolboxTalkCreate,
 )
 from app.modules.hrms.ops_repository import HrmsOpsRepository
+from app.modules.hrms.sealed import FieldVault, SealedError
 from app.modules.projects.interface import project_exists
 
 
+def _contractor_conflict(exc: IntegrityError) -> str:
+    if "uq_labour_contractors_org_code" in str(exc.orig):
+        return "A contractor with this code already exists."
+    return "A contractor with this name already exists."
+
+
 class HrmsService:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, vault: FieldVault | None = None) -> None:
         self.session = session
         self.repo = HrmsRepository(session)
+        self.vault = vault
+
+    def _seal_into(self, row: LabourContractor, changes: dict[str, Any]) -> None:
+        """Move ``pan`` and ``bank_account`` out of ``changes`` into their sealed columns."""
+        for field, kind, prefix in (
+            ("pan", "contractor.pan", "pan"),
+            ("bank_account", "contractor.bank_account", "bank_account"),
+        ):
+            if field not in changes:
+                continue
+            value = changes.pop(field)
+            if value is None:
+                setattr(row, f"{prefix}_encrypted", None)
+                setattr(row, f"{prefix}_key_id", None)
+                setattr(row, f"{prefix}_last4", None)
+                if prefix == "pan":
+                    row.pan_hash = None
+                continue
+            if self.vault is None:
+                raise UnprocessableError("Sealed fields are not available.")
+            try:
+                sealed = self.vault.seal(kind, value)
+            except SealedError as exc:
+                raise UnprocessableError(str(exc), details=[{"field": field}]) from exc
+            setattr(row, f"{prefix}_encrypted", sealed.encrypted)
+            setattr(row, f"{prefix}_key_id", sealed.key_id)
+            setattr(row, f"{prefix}_last4", sealed.last4)
+            if prefix == "pan":
+                row.pan_hash = sealed.digest
 
     async def _require_project(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> None:
         if not await project_exists(self.session, organization_id, project_id):
@@ -49,13 +86,17 @@ class HrmsService:
     ) -> LabourContractor:
         if await self.repo.get_contractor_by_name(organization_id, data.name):
             raise ConflictError("A contractor with this name already exists.")
-        row = LabourContractor(organization_id=organization_id, **data.model_dump())
+        changes = data.model_dump()
+        row = LabourContractor(organization_id=organization_id)
+        self._seal_into(row, changes)
+        for field, value in changes.items():
+            setattr(row, field, value)
         try:
             await self.repo.add(row)
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
-            raise ConflictError("A contractor with this name already exists.") from exc
+            raise ConflictError(_contractor_conflict(exc)) from exc
         return row
 
     async def list_contractors(
@@ -78,14 +119,32 @@ class HrmsService:
             and await self.repo.get_contractor_by_name(organization_id, changes["name"])
         ):
             raise ConflictError("A contractor with this name already exists.")
+        self._seal_into(row, changes)
         for field, value in changes.items():
             setattr(row, field, value)
         try:
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
-            raise ConflictError("A contractor with this name already exists.") from exc
+            raise ConflictError(_contractor_conflict(exc)) from exc
         return row
+
+    async def reveal_contractor_field(
+        self, organization_id: uuid.UUID, contractor_id: uuid.UUID, field: str
+    ) -> str:
+        row = await self.repo.get_contractor(organization_id, contractor_id)
+        if row is None:
+            raise NotFoundError("Contractor not found.")
+        if self.vault is None:
+            raise UnprocessableError("Sealed fields are not available.")
+        encrypted = row.pan_encrypted if field == "pan" else row.bank_account_encrypted
+        key_id = row.pan_key_id if field == "pan" else row.bank_account_key_id
+        if encrypted is None or key_id is None:
+            raise NotFoundError("No value is stored for this field.")
+        try:
+            return self.vault.open(f"contractor.{field}", encrypted, key_id)
+        except SealedError as exc:
+            raise UnprocessableError(str(exc)) from exc
 
     async def create_deployment(
         self, organization_id: uuid.UUID, data: DeploymentCreate

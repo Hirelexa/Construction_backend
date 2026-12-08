@@ -1,4 +1,3 @@
-from app.modules.auth.modules import HRMS_DEFAULT_ROLES
 from app.modules.auth.permissions import (
     ADMIN_PERMISSIONS,
     ADMINISTRATOR,
@@ -98,6 +97,41 @@ HRMS_KEYS = {
     "hrms:sensitive_view",
     "hrms:sensitive_reveal",
 }
+# Contract labour, daily attendance and billing verbs (docs/HRMS_SCHEMA_AND_STORIES.md section 6).
+HRMS_LABOUR_KEYS = {
+    f"hrms:{a}"
+    for a in (
+        "worker_initiate",
+        "worker_submit",
+        "worker_verify",
+        "allocation_manage",
+        "attendance_record",
+        "attendance_bulk",
+        "attendance_audit",
+        "attendance_view_own",
+        "overtime_approve",
+        "overtime_verify",
+        "correction_initiate",
+        "correction_dispute",
+        "correction_approve",
+        "muster_generate",
+        "muster_view",
+        "muster_verify",
+        "muster_lock",
+        "wage_view",
+        "wage_rate_view",
+        "wage_manage",
+        "invoice_submit",
+        "invoice_verify_manpower",
+        "invoice_verify_records",
+        "payment_track",
+        "payment_coordinate",
+        "sensitive_view",
+        "sensitive_reveal",
+        "access_manage",
+        "leave_own",
+    )
+}
 
 
 def role(name: str) -> frozenset[str]:
@@ -105,8 +139,8 @@ def role(name: str) -> frozenset[str]:
 
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
-    assert MODULE_PERMISSIONS == FRONTEND_KEYS | PARTNER_KEYS | HRMS_KEYS
-    assert len(MODULE_PERMISSIONS) == 79
+    assert MODULE_PERMISSIONS == FRONTEND_KEYS | PARTNER_KEYS | HRMS_KEYS | HRMS_LABOUR_KEYS
+    assert len(MODULE_PERMISSIONS) == 81
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:
@@ -146,6 +180,7 @@ def test_default_roles_match_the_frontend_seed() -> None:
         "Project manager",
         "Sales executive",
         "Accounts",
+        "Member",
         "Viewer",
     ]
     pm = role("Project manager")
@@ -173,96 +208,3 @@ def test_nobody_but_the_administrator_gets_admin_permissions_by_default() -> Non
     for default in DEFAULT_ROLES:
         if not default.is_system:
             assert not default.permissions & ADMIN_PERMISSIONS, default.name
-
-
-def test_hrms_role_catalogue_and_sensitive_permissions() -> None:
-    roles = {role.key: role.permissions for role in HRMS_DEFAULT_ROLES}
-    assert set(roles) == {
-        "hr_manager",
-        "payroll_officer",
-        "site_manager",
-        "site_supervisor",
-        "contractor",
-        "employee",
-    }
-    assert all(not unknown_permissions(permissions) for permissions in roles.values())
-
-    assert "hrms:wage_rate_view" in roles["hr_manager"]
-    assert "hrms:wage_rate_view" in roles["payroll_officer"]
-    assert all(
-        "hrms:wage_rate_view" not in roles[key]
-        for key in ("site_manager", "site_supervisor", "contractor", "employee")
-    )
-    assert all(
-        "hrms:view" not in roles[key]
-        for key in ("site_manager", "site_supervisor", "contractor", "employee")
-    )
-    existing_hrms = {
-        "hrms:view",
-        "hrms:manage",
-        "hrms:recruit",
-        "hrms:attendance",
-        "hrms:biometrics",
-        "hrms:labour",
-        "hrms:safety",
-        "hrms:shifts",
-        "hrms:leave",
-        "hrms:payroll",
-    }
-    assert roles["hr_manager"] == existing_hrms | {
-        "hrms:worker_verify",
-        "hrms:allocation_manage",
-        "hrms:attendance_audit",
-        "hrms:overtime_verify",
-        "hrms:correction_approve",
-        "hrms:muster_view",
-        "hrms:muster_verify",
-        "hrms:muster_lock",
-        "hrms:wage_view",
-        "hrms:wage_rate_view",
-        "hrms:wage_manage",
-        "hrms:invoice_verify_records",
-        "hrms:payment_track",
-        "hrms:payment_coordinate",
-        "hrms:sensitive_view",
-        "hrms:sensitive_reveal",
-    }
-    assert roles["payroll_officer"] == {
-        "hrms:view",
-        "hrms:labour",
-        "hrms:payroll",
-        "hrms:muster_view",
-        "hrms:wage_view",
-        "hrms:wage_rate_view",
-        "hrms:wage_manage",
-        "hrms:invoice_verify_records",
-        "hrms:payment_coordinate",
-        "hrms:sensitive_view",
-        "hrms:sensitive_reveal",
-    }
-    assert roles["site_manager"] == {
-        "hrms:worker_initiate",
-        "hrms:allocation_manage",
-        "hrms:attendance_record",
-        "hrms:attendance_bulk",
-        "hrms:overtime_approve",
-        "hrms:correction_initiate",
-        "hrms:muster_generate",
-        "hrms:muster_view",
-        "hrms:invoice_verify_manpower",
-    }
-    assert roles["site_supervisor"] == {
-        "hrms:attendance_record",
-        "hrms:attendance_bulk",
-        "hrms:correction_initiate",
-        "hrms:muster_view",
-    }
-    assert roles["contractor"] == {
-        "hrms:worker_submit",
-        "hrms:correction_dispute",
-        "hrms:muster_view",
-        "hrms:wage_view",
-        "hrms:invoice_submit",
-        "hrms:payment_track",
-    }
-    assert roles["employee"] == {"hrms:attendance_view_own"}

@@ -5,6 +5,7 @@ GPS) and biometrics.
 The API tests run as the superuser and as a plain role, where row level security really applies.
 """
 
+import uuid
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -1074,3 +1075,163 @@ async def test_the_dashboard_adds_up_what_the_pages_show(api: AsyncClient) -> No
     }
     assert board["employees_without_login"] == 2 and board["devices_active"] == 0
     assert len(board["recent_hires"]) == 3
+
+
+async def test_missing_records_and_bad_edits_are_refused_in_recruitment(api: AsyncClient) -> None:
+    ghost = str(uuid.uuid4())
+    for method, path, body in (
+        ("PATCH", f"/hrms/candidates/{ghost}", {"full_name": "Nobody"}),
+        ("POST", f"/hrms/candidates/{ghost}/stage", {"stage": "screening"}),
+        ("POST", f"/hrms/candidates/{ghost}/hire", {"joined_on": "2026-12-10"}),
+        ("PATCH", f"/hrms/positions/{ghost}", {"title": "Nobody"}),
+        ("PATCH", f"/hrms/employees/{ghost}", {"designation": "Nobody"}),
+        ("POST", f"/hrms/employees/{ghost}/status", {"status": "on_notice"}),
+        ("PATCH", f"/hrms/departments/{ghost}", {"description": "Nobody"}),
+    ):
+        missing = await call(api, method, path, ADMIN, json=body)
+        assert missing.status_code == 404, (path, missing.text)
+
+    dept = await department(api)
+    unknown_dept = await call(
+        api, "POST", "/hrms/positions", ADMIN, json={"department_id": ghost, "title": "Ghost"}
+    )
+    assert unknown_dept.status_code == 422
+    unknown_project = await call(
+        api,
+        "POST",
+        "/hrms/positions",
+        ADMIN,
+        json={"department_id": dept["id"], "title": "Ghost", "project_ids": [ghost]},
+    )
+    assert unknown_project.status_code == 422
+    position = await ok(
+        await call(
+            api,
+            "POST",
+            "/hrms/positions",
+            ADMIN,
+            json={"department_id": dept["id"], "title": "Foreman", "openings": 2},
+        ),
+        201,
+    )
+    pos = f"/hrms/positions/{position['id']}"
+    assert (await call(api, "PATCH", pos, ADMIN, json={"project_ids": [ghost]})).status_code == 422
+    blank = await call(api, "PATCH", pos, ADMIN, json={"employment_type": None})
+    assert blank.status_code == 422
+    renamed = await ok(
+        await call(
+            api,
+            "PATCH",
+            pos,
+            ADMIN,
+            json={"title": "Senior Foreman", "description": "Leads a crew"},
+        )
+    )
+    assert renamed["title"] == "Senior Foreman"
+    nobody = await call(
+        api, "POST", "/hrms/candidates", ADMIN, json={"position_id": ghost, "full_name": "A B"}
+    )
+    assert nobody.status_code == 422
+
+    candidate = await ok(
+        await call(
+            api,
+            "POST",
+            "/hrms/candidates",
+            ADMIN,
+            json={"position_id": position["id"], "full_name": "Meera Das"},
+        ),
+        201,
+    )
+    cand = f"/hrms/candidates/{candidate['id']}"
+    assert (await call(api, "PATCH", cand, ADMIN, json={"full_name": None})).status_code == 422
+    edited = await ok(await call(api, "PATCH", cand, ADMIN, json={"full_name": "Meera D"}))
+    assert edited["full_name"] == "Meera D"
+    same = await call(api, "POST", f"{cand}/stage", ADMIN, json={"stage": "applied"})
+    assert same.status_code == 409
+
+    for stage in ("screening", "interview", "offer"):
+        await ok(await call(api, "POST", f"{cand}/stage", ADMIN, json={"stage": stage}))
+    await ok(await call(api, "POST", f"{cand}/hire", ADMIN, json={"joined_on": "2026-12-10"}))
+    again = await call(api, "POST", f"{cand}/hire", ADMIN, json={"joined_on": "2026-12-10"})
+    assert again.status_code == 409
+    too_few = await call(api, "PATCH", pos, ADMIN, json={"openings": 0})
+    assert too_few.status_code == 422
+    full = await call(api, "PATCH", pos, ADMIN, json={"openings": 1, "status": "open"})
+    assert full.status_code == 422
+
+    second = await ok(
+        await call(
+            api,
+            "POST",
+            "/hrms/candidates",
+            ADMIN,
+            json={"position_id": position["id"], "full_name": "Second Person"},
+        ),
+        201,
+    )
+    for stage in ("screening", "interview", "offer"):
+        await ok(
+            await call(
+                api, "POST", f"/hrms/candidates/{second['id']}/stage", ADMIN, json={"stage": stage}
+            )
+        )
+    await ok(await call(api, "PATCH", pos, ADMIN, json={"status": "closed"}))
+    filled = await call(
+        api,
+        "POST",
+        f"/hrms/candidates/{second['id']}/hire",
+        ADMIN,
+        json={"joined_on": "2026-12-10"},
+    )
+    assert filled.status_code == 409
+
+
+async def test_department_and_employee_edits_check_the_people_they_name(api: AsyncClient) -> None:
+    ghost = str(uuid.uuid4())
+    dept = await department(api, "Plant")
+    path = f"/hrms/departments/{dept['id']}"
+    for body in ({"name": None}, {"is_active": None}, {"head_id": ghost}):
+        assert (await call(api, "PATCH", path, ADMIN, json=body)).status_code == 422, body
+
+    leaver = await employee(api, "Leaving Lata")
+    await ok(await call(api, "POST", f"/hrms/employees/{leaver['id']}/status", ADMIN,
+                        json={"status": "exited"}))  # fmt: skip
+    gone = await call(api, "PATCH", path, ADMIN, json={"head_id": leaver["id"]})
+    assert gone.status_code == 422
+    described = await ok(
+        await call(api, "PATCH", path, ADMIN, json={"description": "Plant ops", "code": "PLT"})
+    )
+    assert described["description"] == "Plant ops"
+    await department(api, "Plant Two")
+    clash = await call(api, "PATCH", path, ADMIN, json={"is_active": False})
+    assert clash.status_code == 200
+    reopened = await call(
+        api,
+        "POST",
+        "/hrms/departments",
+        ADMIN,
+        json={"name": "Plant"},
+    )
+    assert reopened.status_code == 201
+    reactivate = await call(api, "PATCH", path, ADMIN, json={"is_active": True})
+    assert reactivate.status_code == 409
+
+    far = await call(
+        api,
+        "POST",
+        "/hrms/employees",
+        ADMIN,
+        json={"full_name": "Future Fatima", "joined_on": "2099-01-01"},
+    )
+    assert far.status_code == 422
+    person = await employee(api, "Edited Esha")
+    after_exit = await call(
+        api,
+        "PATCH",
+        f"/hrms/employees/{leaver['id']}",
+        ADMIN,
+        json={"joined_on": "2999-01-01"},
+    )
+    assert after_exit.status_code == 422
+    assert person["employee_code"]

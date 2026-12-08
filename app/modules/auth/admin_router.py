@@ -5,16 +5,25 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import EmailSenderDep, PasswordServiceDep, SessionDep
 from app.core.errors import ErrorResponse, NotFoundError
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.admin_service import AdminService, audit_row
 from app.modules.auth.auth_service import AuthContext
-from app.modules.auth.dependencies import ClientDep, require_any_permission, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    ensure_org_or_module_head,
+    require_any_permission,
+    require_org_or_module_head,
+    require_permission,
+)
 from app.modules.auth.flows_router import InvitationsDep
 from app.modules.auth.mail import send_quietly
 from app.modules.auth.models import Role
+from app.modules.auth.modules import MODULES, module_id_or_404
 from app.modules.auth.permissions import ALL_PERMISSIONS
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas_admin import (
@@ -23,6 +32,9 @@ from app.modules.auth.schemas_admin import (
     InvitationOut,
     MemberOut,
     MemberUpdate,
+    ModulePlanOut,
+    ModuleRoleCreate,
+    ModuleRoleUpdate,
     RoleCreate,
     RoleOut,
     RoleUpdate,
@@ -52,11 +64,14 @@ def get_admin(session: SessionDep, passwords: PasswordServiceDep) -> AdminServic
 AdminDep = Annotated[AdminService, Depends(get_admin)]
 
 ManageUsers: Any = require_permission("users:manage")
-InviteUsers: Any = require_permission("users:invite")
 ManageRoles: Any = require_permission("roles:manage")
 ViewAudit: Any = require_permission("audit:view")
 ReadRoles: Any = require_any_permission("roles:manage", "users:invite", "users:manage")
 ReadUsers: Any = require_any_permission("users:manage", "users:invite")
+# The same checks for the module routes, which the head of the named module may also use.
+ModuleManageUsers: Any = require_org_or_module_head("users:manage")
+ModuleReadUsers: Any = require_org_or_module_head("users:manage", "users:invite")
+ModuleReadRoles: Any = require_org_or_module_head("roles:manage", "users:invite", "users:manage")
 
 
 def role_out(role: Role, user_count: int) -> RoleOut:
@@ -146,16 +161,42 @@ def invitation_out(invitation: Any) -> InvitationOut:
     )
 
 
+_INVITE = frozenset({"users:invite"})
+_MANAGE_ROLES = frozenset({"roles:manage"})
+
+
+async def _ensure_may_manage_invitation(
+    session: AsyncSession, context: AuthContext, invitation_id: uuid.UUID
+) -> None:
+    invitation = await AuthRepository(session).get_open_invitation(
+        context.organization.id, invitation_id
+    )
+    module_id = (
+        invitation.target_module_id
+        if invitation is not None and invitation.target_type == "module"
+        else None
+    )
+    await ensure_org_or_module_head(session, context, _INVITE, module_id)
+
+
 @router.post("/invitations", response_model=InvitationOut, status_code=status.HTTP_201_CREATED)
 async def create_invitation(
     data: InvitationCreate,
-    context: Annotated[AuthContext, InviteUsers],
+    context: CurrentAuth,
+    session: SessionDep,
     invitations: InvitationsDep,
     background: BackgroundTasks,
     client: ClientDep,
     sender: EmailSenderDep,
 ) -> InvitationOut:
-    """Invite someone. Inviting the same email again revokes the earlier link."""
+    """Invite someone. Inviting the same email again revokes the earlier link. The head of a module
+    may invite people into that module."""
+    await ensure_org_or_module_head(
+        session,
+        context,
+        _INVITE,
+        data.target_module_id if data.target_type == "module" else None,
+    )
     invitation, email = await invitations.create(
         actor=context,
         organization_id=context.organization.id,
@@ -168,6 +209,7 @@ async def create_invitation(
         target_project_id=data.target_project_id,
         module_role_id=data.module_role_id,
         project_role_id=data.project_role_id,
+        contractor_id=data.contractor_id,
     )
     background.add_task(send_quietly, sender, email)
     return invitation_out(invitation)
@@ -176,12 +218,14 @@ async def create_invitation(
 @router.post("/invitations/{invitation_id}/resend", response_model=InvitationOut)
 async def resend_invitation(
     invitation_id: uuid.UUID,
-    context: Annotated[AuthContext, InviteUsers],
+    context: CurrentAuth,
+    session: SessionDep,
     invitations: InvitationsDep,
     background: BackgroundTasks,
     client: ClientDep,
     sender: EmailSenderDep,
 ) -> InvitationOut:
+    await _ensure_may_manage_invitation(session, context, invitation_id)
     invitation, email = await invitations.resend(
         context, invitation_id, context.audit(ip=client.ip, request_id=client.request_id)
     )
@@ -192,16 +236,39 @@ async def resend_invitation(
 @router.delete("/invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_invitation(
     invitation_id: uuid.UUID,
-    context: Annotated[AuthContext, InviteUsers],
+    context: CurrentAuth,
+    session: SessionDep,
     invitations: InvitationsDep,
     client: ClientDep,
 ) -> None:
+    await _ensure_may_manage_invitation(session, context, invitation_id)
     await invitations.revoke(
         context, invitation_id, context.audit(ip=client.ip, request_id=client.request_id)
     )
 
 
 # --- roles --------------------------------------------------------------------------------------
+
+
+@router.get("/plan", response_model=list[ModulePlanOut])
+async def company_plan(
+    context: Annotated[AuthContext, ReadRoles], session: SessionDep
+) -> list[ModulePlanOut]:
+    """The modules the product has and which of them this company has. Read-only: switching a
+    module on or off stays with support."""
+    repo = AuthRepository(session)
+    result: list[ModulePlanOut] = []
+    for module in MODULES:
+        row = await repo.get_organization_module(context.organization.id, module.id)
+        result.append(
+            ModulePlanOut(
+                id=module.id,
+                name=module.name,
+                built=module.built,
+                status=row.status if row is not None else "not_enabled",
+            )
+        )
+    return result
 
 
 @router.get("/permissions", response_model=list[str])
@@ -269,14 +336,21 @@ async def delete_role(
     await admin.delete_role(context, role_id, client)
 
 
+def _module_id(module_id: str) -> str:
+    return module_id_or_404(module_id)
+
+
+ModuleIdDep = Annotated[str, Depends(_module_id)]
+
+
 # --- module and project access -----------------------------------------------------------------
 
 
 @router.get("/module-roles", response_model=list[ScopedRoleOut])
 async def list_module_roles(
-    context: Annotated[AuthContext, ReadRoles],
+    context: Annotated[AuthContext, ModuleReadRoles],
     session: SessionDep,
-    module_id: Literal["crm", "hrms"],
+    module_id: ModuleIdDep,
 ) -> list[ScopedRoleOut]:
     repo = AuthRepository(session)
     roles = await repo.list_module_roles(context.organization.id, module_id)
@@ -288,15 +362,91 @@ async def list_module_roles(
                 name=role.name,
                 description=role.description,
                 permissions=sorted(await repo.module_role_permissions(role.id)),
+                is_default=role.is_default,
             )
         )
     return result
 
 
+def _scoped_role_out(role: Any, permissions: frozenset[str]) -> ScopedRoleOut:
+    return ScopedRoleOut(
+        id=role.id,
+        name=role.name,
+        description=role.description,
+        permissions=sorted(permissions),
+        is_default=role.is_default,
+    )
+
+
+@router.post("/module-roles", response_model=ScopedRoleOut, status_code=status.HTTP_201_CREATED)
+async def create_module_role(
+    data: ModuleRoleCreate,
+    context: CurrentAuth,
+    session: SessionDep,
+    admin: AdminDep,
+    client: ClientDep,
+) -> ScopedRoleOut:
+    """Make a custom role for a module. An Administrator, or the head of that module, may; the head
+    can only use permissions they hold themselves."""
+    await ensure_org_or_module_head(session, context, _MANAGE_ROLES, data.module_id)
+    permissions = frozenset(data.permissions)
+    role = await admin.create_module_role(
+        context,
+        data.module_id,
+        name=data.name,
+        description=data.description,
+        permissions=permissions,
+        client=client,
+    )
+    return _scoped_role_out(role, permissions)
+
+
+async def _ensure_may_manage_module_role(
+    session: AsyncSession, context: AuthContext, role_id: uuid.UUID
+) -> None:
+    role = await AuthRepository(session).get_module_role_in_org(context.organization.id, role_id)
+    await ensure_org_or_module_head(
+        session, context, _MANAGE_ROLES, role.module_id if role is not None else None
+    )
+
+
+@router.patch("/module-roles/{role_id}", response_model=ScopedRoleOut)
+async def update_module_role(
+    role_id: uuid.UUID,
+    data: ModuleRoleUpdate,
+    context: CurrentAuth,
+    session: SessionDep,
+    admin: AdminDep,
+    client: ClientDep,
+) -> ScopedRoleOut:
+    await _ensure_may_manage_module_role(session, context, role_id)
+    role, permissions = await admin.update_module_role(
+        context,
+        role_id,
+        name=data.name,
+        description=data.description,
+        permissions=None if data.permissions is None else frozenset(data.permissions),
+        client=client,
+    )
+    return _scoped_role_out(role, permissions)
+
+
+@router.delete("/module-roles/{role_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_module_role(
+    role_id: uuid.UUID,
+    context: CurrentAuth,
+    session: SessionDep,
+    admin: AdminDep,
+    client: ClientDep,
+) -> None:
+    await _ensure_may_manage_module_role(session, context, role_id)
+    await admin.delete_module_role(context, role_id, client)
+
+
 @router.get("/modules/{module_id}/members", response_model=Page[ScopedMemberOut])
 async def list_module_members(
-    module_id: Literal["crm", "hrms"],
-    context: Annotated[AuthContext, ReadUsers],
+    module_id: ModuleIdDep,
+    context: Annotated[AuthContext, ModuleReadUsers],
     session: SessionDep,
     page: PageQuery,
 ) -> Page[ScopedMemberOut]:
@@ -323,10 +473,10 @@ async def list_module_members(
 
 @router.put("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def assign_module_role(
-    module_id: Literal["crm", "hrms"],
+    module_id: ModuleIdDep,
     user_id: uuid.UUID,
     data: ScopedRoleAssign,
-    context: Annotated[AuthContext, ManageUsers],
+    context: Annotated[AuthContext, ModuleManageUsers],
     admin: AdminDep,
     client: ClientDep,
 ) -> None:
@@ -335,10 +485,10 @@ async def assign_module_role(
 
 @router.patch("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def update_module_membership(
-    module_id: Literal["crm", "hrms"],
+    module_id: ModuleIdDep,
     user_id: uuid.UUID,
     data: ScopedMembershipUpdate,
-    context: Annotated[AuthContext, ManageUsers],
+    context: Annotated[AuthContext, ModuleManageUsers],
     admin: AdminDep,
     client: ClientDep,
 ) -> None:
@@ -350,9 +500,9 @@ async def update_module_membership(
 
 @router.delete("/modules/{module_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_module_member(
-    module_id: Literal["crm", "hrms"],
+    module_id: ModuleIdDep,
     user_id: uuid.UUID,
-    context: Annotated[AuthContext, ManageUsers],
+    context: Annotated[AuthContext, ModuleManageUsers],
     admin: AdminDep,
     client: ClientDep,
 ) -> None:

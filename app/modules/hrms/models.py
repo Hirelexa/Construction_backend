@@ -223,9 +223,6 @@ class WorkSite(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "work_sites"
     __table_args__ = (
         UniqueConstraint("id", "organization_id", name="uq_work_sites_id_organization_id"),
-        UniqueConstraint(
-            "id", "project_id", "organization_id", name="uq_work_sites_id_project_organization"
-        ),
         UniqueConstraint("qr_token", name="uq_work_sites_qr_token"),
         UniqueConstraint("project_id", "name", name="uq_work_sites_name"),
         _fk("project_id", to="projects", ondelete="CASCADE"),
@@ -289,7 +286,6 @@ class AttendanceRecord(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __tablename__ = "attendance_records"
     __table_args__ = (
-        UniqueConstraint("id", "organization_id", name="uq_attendance_records_id_organization_id"),
         _fk("employee_id", to="employees"),
         _fk("work_site_id", to="work_sites"),
         _fk("device_id", to="biometric_devices"),

@@ -2,9 +2,9 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 EmailAddress = Annotated[
     str,
@@ -67,6 +67,12 @@ class OrganizationRegistration(Strict):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
     admin_name: PersonName
     admin_email: EmailAddress
+    # The modules the company has. Omitted means all of them.
+    modules: Annotated[list[str], Field(min_length=1, max_length=10)] | None = None
+
+
+class ModuleSwitch(Strict):
+    status: Literal["active", "suspended"]
 
 
 class OrganizationRegistered(BaseModel):

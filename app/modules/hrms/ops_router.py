@@ -8,7 +8,12 @@ from fastapi import APIRouter, Depends, Query, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import CurrentAuth, require_module_permission
+from app.modules.auth.dependencies import (
+    CurrentAuth,
+    ModuleCaller,
+    require_module_caller,
+    require_module_permission,
+)
 from app.modules.hrms.ops_schemas import (
     AppraisalCreate,
     AppraisalRead,
@@ -56,6 +61,8 @@ ops_router = APIRouter(
 Viewer = require_module_permission("hrms", "hrms:view")
 ShiftsWriter = require_module_permission("hrms", "hrms:shifts")
 LeaveWriter = require_module_permission("hrms", "hrms:leave")
+# Taking leave for yourself: the Employee role holds it without being able to see other people.
+OwnLeave = require_module_caller("hrms", "hrms:leave_own", "hrms:view", any_of=True)
 PayrollWriter = require_module_permission("hrms", "hrms:payroll")
 BiometricWriter = require_module_permission("hrms", "hrms:biometrics")
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
@@ -170,7 +177,7 @@ async def update_roster(
     "/leave/my-requests",
     response_model=LeaveRequestRead,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Viewer],
+    dependencies=[OwnLeave],
     responses={**NOT_FOUND, 409: {"model": ErrorResponse}},
 )
 async def create_my_leave_request(
@@ -196,7 +203,7 @@ async def create_leave_policy(
     )
 
 
-@ops_router.get("/leave/policies", response_model=Page[LeavePolicyRead], dependencies=[Viewer])
+@ops_router.get("/leave/policies", response_model=Page[LeavePolicyRead], dependencies=[OwnLeave])
 async def list_leave_policies(
     page: PageQuery, service: OpsServiceDep, auth: CurrentAuth
 ) -> Page[LeavePolicyRead]:
@@ -221,14 +228,18 @@ async def create_leave_request(
     )
 
 
-@ops_router.get("/leave/requests", response_model=Page[LeaveRequestRead], dependencies=[Viewer])
+@ops_router.get("/leave/requests", response_model=Page[LeaveRequestRead])
 async def list_leave_requests(
     page: PageQuery,
     service: OpsServiceDep,
     auth: CurrentAuth,
+    caller: Annotated[
+        ModuleCaller, require_module_caller("hrms", "hrms:view", "hrms:leave_own", any_of=True)
+    ],
     leave_status: Annotated[LeaveStatus | None, Query(alias="status")] = None,
 ) -> Page[LeaveRequestRead]:
-    if "hrms:leave" in auth.permissions:
+    # The HRMS role decides: someone who manages leave sees everyone's, others only their own.
+    if caller.can("hrms:leave"):
         rows, total = await service.list_leave_requests(
             auth.organization.id, status=leave_status, limit=page.limit, offset=page.offset
         )

@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.modules.auth.modules import HRMS_DEFAULT_ROLES
+from app.modules.auth.hrms_roles import HRMS_DEFAULT_ROLES
 
 
 def _config() -> Config:
