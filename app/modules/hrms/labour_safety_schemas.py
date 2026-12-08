@@ -45,7 +45,7 @@ OptRemarks = Annotated[
 Money = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
 OvertimeHours = Annotated[Decimal, Field(ge=0, le=50000, max_digits=7, decimal_places=2)]
 
-ContractorStatus = Literal["active", "inactive"]
+ContractorStatus = Literal["active", "inactive", "blocked"]
 DeploymentStatus = Literal["active", "completed"]
 PermitType = Literal["hot_work", "height", "excavation", "electrical", "confined_space", "general"]
 PermitStatus = Literal["draft", "active", "closed", "revoked"]

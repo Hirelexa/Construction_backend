@@ -1,0 +1,105 @@
+"""Site portal request and response contracts."""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+
+class SiteAttendanceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_ref: uuid.UUID
+    work_date: date
+    project_id: uuid.UUID
+    work_site_id: uuid.UUID
+    location_id: uuid.UUID | None = None
+    activity_id: uuid.UUID | None = None
+    contractor_id: uuid.UUID
+    work_order_id: uuid.UUID
+    worker_id: uuid.UUID
+    shift_id: uuid.UUID
+    status: Literal["present", "absent", "half_day"]
+    check_in_at: datetime | None = None
+    check_out_at: datetime | None = None
+    break_minutes: Annotated[int, Field(ge=0, le=240)] = 0
+    overtime_hours: Annotated[Decimal, Field(ge=0, le=24, max_digits=4, decimal_places=2)] = (
+        Decimal("0")
+    )
+    remarks: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+    evidence_key: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def _attendance_times(self) -> "SiteAttendanceCreate":
+        if self.status == "absent":
+            if self.check_in_at is not None or self.check_out_at is not None:
+                raise ValueError("Absent attendance cannot include punch times.")
+            if self.overtime_hours:
+                raise ValueError("Absent attendance cannot include overtime.")
+            return self
+        if self.check_in_at is None or self.check_out_at is None:
+            raise ValueError("Present attendance requires check-in and check-out timestamps.")
+        if (
+            self.check_in_at.tzinfo is None
+            or self.check_in_at.utcoffset() is None
+            or self.check_out_at.tzinfo is None
+            or self.check_out_at.utcoffset() is None
+        ):
+            raise ValueError("Attendance timestamps must include a timezone.")
+        if self.check_out_at <= self.check_in_at:
+            raise ValueError("Check-out must be later than check-in.")
+        return self
+
+
+class SiteAttendanceRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    attendance_code: str
+    work_date: date
+    project_id: uuid.UUID
+    work_site_id: uuid.UUID
+    location_id: uuid.UUID | None
+    contractor_id: uuid.UUID
+    work_order_id: uuid.UUID | None
+    worker_id: uuid.UUID
+    trade_id: uuid.UUID
+    activity_id: uuid.UUID | None
+    shift_id: uuid.UUID
+    status: str
+    check_in_at: datetime | None
+    check_out_at: datetime | None
+    break_minutes: int | None
+    regular_hours: Decimal
+    overtime_hours: Decimal
+    payable_days: Decimal
+    daily_rate: Decimal | None = None
+    overtime_rate: Decimal | None = None
+    total_wage: Decimal | None = None
+    overtime_status: str
+    source: str
+    remarks: str | None
+    state: str
+    recorded_at: datetime
+
+
+class SiteAttendanceBulkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    records: Annotated[list[SiteAttendanceCreate], Field(min_length=1, max_length=200)]
+
+
+class SiteAttendanceBulkResult(BaseModel):
+    index: int
+    client_ref: uuid.UUID
+    result: Literal["created", "duplicate", "rejected"]
+    attendance_code: str | None = None
+    message: str | None = None
+
+
+class SiteAttendanceBulkRead(BaseModel):
+    results: list[SiteAttendanceBulkResult]

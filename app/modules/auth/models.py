@@ -64,6 +64,23 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     logo_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class OrganizationModule(Base):
+    __tablename__ = "organization_modules"
+    __table_args__ = (
+        CheckConstraint("status in ('active', 'suspended')", name="status"),
+        Index("ix_organization_modules_module_id", "module_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    module_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), server_default=text("'active'"))
+    enabled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    enabled_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Role(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Per-organization role. The Administrator role is ``is_system`` and has no permission rows."""
 
@@ -136,6 +153,14 @@ class ModuleRole(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint(
             "organization_id", "module_id", "name", name="uq_module_role_org_module_name"
         ),
+        Index(
+            "uq_module_role_org_module_key",
+            "organization_id",
+            "module_id",
+            "key",
+            unique=True,
+            postgresql_where=text("key IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -144,6 +169,8 @@ class ModuleRole(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     module_id: Mapped[str] = mapped_column(String(40), index=True)
     name: Mapped[str] = mapped_column(String(80))
     description: Mapped[str] = mapped_column(String(300), server_default="")
+    key: Mapped[str | None] = mapped_column(String(60))
+    is_default: Mapped[bool] = mapped_column(server_default=text("false"))
 
 
 class ModuleRolePermission(Base):
