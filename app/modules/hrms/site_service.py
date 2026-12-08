@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -12,9 +12,11 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.auth_service import AuthContext
 from app.modules.hrms.labour_safety_models import (
+    AttendanceCorrectionRequest,
     ConstructionActivity,
     ContractorWorker,
     ContractorWorkOrder,
+    LabourContractor,
     SiteAssignment,
     SiteLocation,
     WorkerAllocation,
@@ -24,7 +26,13 @@ from app.modules.hrms.labour_safety_models import (
 )
 from app.modules.hrms.models import WorkSite
 from app.modules.hrms.ops_models import HrmsShift
-from app.modules.hrms.site_schemas import SiteAttendanceCreate, SiteAttendanceUpdate
+from app.modules.hrms.site_schemas import (
+    SiteAttendanceCorrectionCreate,
+    SiteAttendanceCreate,
+    SiteAttendanceUpdate,
+    SiteMusterPreviewLine,
+    SiteMusterPreviewRead,
+)
 
 
 class SiteService:
@@ -301,6 +309,197 @@ class SiteService:
             ) from exc
         await self.session.refresh(row)
         return row, True
+
+    async def preview_muster_roll(
+        self,
+        auth: AuthContext,
+        *,
+        project_id: uuid.UUID,
+        work_site_id: uuid.UUID,
+        work_date: date,
+    ) -> SiteMusterPreviewRead:
+        if not await self.has_site_access(
+            auth,
+            project_id=project_id,
+            work_site_id=work_site_id,
+            on=work_date,
+        ):
+            raise NotFoundError("The requested site is outside your active assignment.")
+
+        visible = await self.visible_attendance_filter(auth)
+        rows = await self.session.execute(
+            select(
+                WorkerAttendance,
+                ContractorWorker.worker_code,
+                ContractorWorker.full_name,
+                LabourContractor.name,
+                ContractorWorkOrder.work_order_no,
+                HrmsShift.name,
+            )
+            .join(
+                ContractorWorker,
+                and_(
+                    ContractorWorker.id == WorkerAttendance.worker_id,
+                    ContractorWorker.organization_id == WorkerAttendance.organization_id,
+                ),
+            )
+            .join(
+                LabourContractor,
+                and_(
+                    LabourContractor.id == WorkerAttendance.contractor_id,
+                    LabourContractor.organization_id == WorkerAttendance.organization_id,
+                ),
+            )
+            .join(
+                ContractorWorkOrder,
+                and_(
+                    ContractorWorkOrder.id == WorkerAttendance.work_order_id,
+                    ContractorWorkOrder.organization_id == WorkerAttendance.organization_id,
+                ),
+            )
+            .join(
+                HrmsShift,
+                and_(
+                    HrmsShift.id == WorkerAttendance.shift_id,
+                    HrmsShift.organization_id == WorkerAttendance.organization_id,
+                ),
+            )
+            .where(
+                WorkerAttendance.organization_id == auth.organization.id,
+                WorkerAttendance.project_id == project_id,
+                WorkerAttendance.work_site_id == work_site_id,
+                WorkerAttendance.work_date == work_date,
+                WorkerAttendance.state == "recorded",
+                visible,
+            )
+            .order_by(
+                LabourContractor.name,
+                HrmsShift.name,
+                ContractorWorker.full_name,
+                WorkerAttendance.attendance_code,
+            )
+        )
+        records = list(rows)
+        if not records:
+            raise UnprocessableError(
+                "No recorded attendance is available for the selected site and date."
+            )
+        has_exceptions = any(
+            (
+                attendance.status in ("present", "half_day")
+                and (attendance.check_in_at is None or attendance.check_out_at is None)
+            )
+            or attendance.overtime_status == "pending_hr"
+            for attendance, *_ in records
+        )
+        if has_exceptions:
+            raise UnprocessableError(
+                "Resolve missing-punch and pending-overtime exceptions before previewing a muster."
+            )
+
+        can_view_wages = "hrms:wage_view" in auth.permissions
+        lines = [
+            SiteMusterPreviewLine(
+                attendance_id=attendance.id,
+                attendance_code=attendance.attendance_code,
+                worker_id=attendance.worker_id,
+                worker_code=worker_code,
+                worker_name=worker_name,
+                contractor_id=attendance.contractor_id,
+                contractor_name=contractor_name,
+                work_order_id=attendance.work_order_id,
+                work_order_no=work_order_no,
+                shift_id=attendance.shift_id,
+                shift_name=shift_name,
+                status=attendance.status,
+                payable_days=attendance.payable_days,
+                regular_hours=attendance.regular_hours,
+                overtime_hours=attendance.overtime_hours,
+                overtime_status=attendance.overtime_status,
+                daily_rate=attendance.daily_rate if can_view_wages else None,
+                total_wage=attendance.total_wage if can_view_wages else None,
+            )
+            for (
+                attendance,
+                worker_code,
+                worker_name,
+                contractor_name,
+                work_order_no,
+                shift_name,
+            ) in records
+        ]
+        return SiteMusterPreviewRead(
+            work_date=work_date,
+            project_id=project_id,
+            work_site_id=work_site_id,
+            total_attendance=len(lines),
+            present=sum(line.status == "present" for line in lines),
+            absent=sum(line.status == "absent" for line in lines),
+            half_day=sum(line.status == "half_day" for line in lines),
+            total_payable_days=sum(
+                (line.payable_days for line in lines), start=Decimal("0")
+            ),
+            total_regular_hours=sum(
+                (line.regular_hours for line in lines), start=Decimal("0")
+            ),
+            total_overtime_hours=sum(
+                (line.overtime_hours for line in lines), start=Decimal("0")
+            ),
+            total_wage=(
+                sum(
+                    (line.total_wage or Decimal("0") for line in lines),
+                    start=Decimal("0"),
+                )
+                if can_view_wages
+                else None
+            ),
+            lines=lines,
+        )
+
+    async def request_attendance_correction(
+        self,
+        auth: AuthContext,
+        attendance_id: uuid.UUID,
+        data: SiteAttendanceCorrectionCreate,
+    ) -> AttendanceCorrectionRequest:
+        visible = await self.visible_attendance_filter(auth)
+        row = await self.session.scalar(
+            select(WorkerAttendance)
+            .where(
+                WorkerAttendance.id == attendance_id,
+                WorkerAttendance.organization_id == auth.organization.id,
+                visible,
+            )
+            .with_for_update()
+        )
+        if row is None:
+            raise NotFoundError("Attendance record not found.")
+        if row.state not in ("submitted", "hr_verified"):
+            raise ConflictError(
+                "Only submitted attendance can be sent for an HR correction decision."
+            )
+        pending = await self.session.scalar(
+            select(AttendanceCorrectionRequest.id).where(
+                AttendanceCorrectionRequest.organization_id == auth.organization.id,
+                AttendanceCorrectionRequest.target_attendance_id == row.id,
+                AttendanceCorrectionRequest.status == "pending",
+            )
+        )
+        if pending is not None:
+            raise ConflictError("A correction request is already pending for this attendance.")
+
+        request = AttendanceCorrectionRequest(
+            organization_id=auth.organization.id,
+            target_attendance_id=row.id,
+            raised_by=auth.user.id,
+            raised_as="site_manager",
+            proposed_changes=data.proposed_changes.model_dump(mode="json", exclude_unset=True),
+            reason=data.reason,
+        )
+        self.session.add(request)
+        await self.session.commit()
+        await self.session.refresh(request)
+        return request
 
     async def update_recorded_attendance(
         self,

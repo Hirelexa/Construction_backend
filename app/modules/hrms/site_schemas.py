@@ -134,6 +134,102 @@ class SiteAttendanceChangeRead(BaseModel):
     correction_request_id: uuid.UUID | None
 
 
+class SiteMusterPreviewLine(BaseModel):
+    attendance_id: uuid.UUID
+    attendance_code: str
+    worker_id: uuid.UUID
+    worker_code: str
+    worker_name: str
+    contractor_id: uuid.UUID
+    contractor_name: str
+    work_order_id: uuid.UUID
+    work_order_no: str
+    shift_id: uuid.UUID
+    shift_name: str
+    status: str
+    payable_days: Decimal
+    regular_hours: Decimal
+    overtime_hours: Decimal
+    overtime_status: str
+    daily_rate: Decimal | None = None
+    total_wage: Decimal | None = None
+
+
+class SiteMusterPreviewRead(BaseModel):
+    work_date: date
+    project_id: uuid.UUID
+    work_site_id: uuid.UUID
+    total_attendance: int
+    present: int
+    absent: int
+    half_day: int
+    total_payable_days: Decimal
+    total_regular_hours: Decimal
+    total_overtime_hours: Decimal
+    total_wage: Decimal | None = None
+    lines: list[SiteMusterPreviewLine]
+
+
+class SiteAttendanceExceptionRead(BaseModel):
+    id: uuid.UUID
+    attendance_code: str
+    work_date: date
+    worker_id: uuid.UUID
+    worker_code: str
+    worker_name: str
+    contractor_id: uuid.UUID
+    contractor_name: str
+    status: str
+    state: str
+    overtime_status: str
+    issues: list[str]
+
+
+class SiteAttendanceCorrectionChanges(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["present", "absent", "half_day"] | None = None
+    check_in_at: datetime | None = None
+    check_out_at: datetime | None = None
+    break_minutes: Annotated[int, Field(ge=0, le=240)] | None = None
+    overtime_hours: (
+        Annotated[Decimal, Field(ge=0, le=24, max_digits=4, decimal_places=2)] | None
+    ) = None
+    remarks: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+
+    @field_validator("check_in_at", "check_out_at")
+    @classmethod
+    def _require_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("Attendance timestamps must include a timezone.")
+        return value
+
+    @model_validator(mode="after")
+    def _has_changes(self) -> "SiteAttendanceCorrectionChanges":
+        if not self.model_fields_set:
+            raise ValueError("At least one proposed attendance field is required.")
+        return self
+
+
+class SiteAttendanceCorrectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposed_changes: SiteAttendanceCorrectionChanges
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class SiteAttendanceCorrectionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    target_attendance_id: uuid.UUID
+    proposed_changes: dict[str, object]
+    reason: str
+    status: str
+    decision_note: str | None
+    created_at: datetime
+
+
 class SiteAttendanceBulkCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

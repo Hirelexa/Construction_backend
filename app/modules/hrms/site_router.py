@@ -32,9 +32,13 @@ from app.modules.hrms.site_schemas import (
     SiteAttendanceBulkRead,
     SiteAttendanceBulkResult,
     SiteAttendanceChangeRead,
+    SiteAttendanceCorrectionCreate,
+    SiteAttendanceCorrectionRead,
     SiteAttendanceCreate,
+    SiteAttendanceExceptionRead,
     SiteAttendanceRead,
     SiteAttendanceUpdate,
+    SiteMusterPreviewRead,
 )
 from app.modules.hrms.site_service import SiteService
 from app.modules.projects.models import Project
@@ -44,6 +48,8 @@ site_router = APIRouter(responses={401: {"model": ErrorResponse}, 403: {"model":
 SiteRole = require_module_permission("hrms", "hrms:attendance_record")
 BulkAttendanceRole = require_module_permission("hrms", "hrms:attendance_bulk")
 AttendanceReadAccess = require_module_permission("hrms", "hrms:attendance_record")
+MusterGenerateRole = require_module_permission("hrms", "hrms:muster_generate")
+CorrectionInitiateRole = require_module_permission("hrms", "hrms:correction_initiate")
 
 
 def _attendance_read(row: WorkerAttendance, auth: CurrentAuth) -> SiteAttendanceRead:
@@ -78,6 +84,7 @@ class SiteHomeSummary(BaseModel):
     absent: int
     half_day: int
     overtime_pending_hr: int
+    attendance_exceptions: int
 
 
 class SiteAttendanceSiteOption(BaseModel):
@@ -207,6 +214,21 @@ async def site_home_summary(
                 func.count(WorkerAttendance.id)
                 .filter(WorkerAttendance.overtime_status == "pending_hr")
                 .label("overtime_pending_hr"),
+                func.count(WorkerAttendance.id)
+                .filter(
+                    or_(
+                        and_(
+                            WorkerAttendance.status.in_(("present", "half_day")),
+                            WorkerAttendance.check_in_at.is_(None),
+                        ),
+                        and_(
+                            WorkerAttendance.status.in_(("present", "half_day")),
+                            WorkerAttendance.check_out_at.is_(None),
+                        ),
+                        WorkerAttendance.overtime_status == "pending_hr",
+                    )
+                )
+                .label("attendance_exceptions"),
             ).where(
                 WorkerAttendance.organization_id == auth.organization.id,
                 WorkerAttendance.work_date == as_of,
@@ -221,6 +243,7 @@ async def site_home_summary(
         absent=row.absent or 0,
         half_day=row.half_day or 0,
         overtime_pending_hr=row.overtime_pending_hr or 0,
+        attendance_exceptions=row.attendance_exceptions or 0,
     )
 
 
@@ -515,6 +538,97 @@ async def list_site_attendance(
 
 
 @site_router.get(
+    "/site-attendance/exceptions",
+    response_model=Page[SiteAttendanceExceptionRead],
+    dependencies=[AttendanceReadAccess],
+)
+async def list_site_attendance_exceptions(
+    page: PageQuery,
+    session: SessionDep,
+    auth: CurrentAuth,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+) -> Page[SiteAttendanceExceptionRead]:
+    visible = await SiteService(session).visible_attendance_filter(auth)
+    filters = [
+        WorkerAttendance.organization_id == auth.organization.id,
+        visible,
+        or_(
+            and_(
+                WorkerAttendance.status.in_(("present", "half_day")),
+                WorkerAttendance.check_in_at.is_(None),
+            ),
+            and_(
+                WorkerAttendance.status.in_(("present", "half_day")),
+                WorkerAttendance.check_out_at.is_(None),
+            ),
+            WorkerAttendance.overtime_status == "pending_hr",
+        ),
+    ]
+    if start is not None:
+        filters.append(WorkerAttendance.work_date >= start)
+    if end is not None:
+        filters.append(WorkerAttendance.work_date <= end)
+
+    total = await session.scalar(
+        select(func.count()).select_from(WorkerAttendance).where(*filters)
+    )
+    rows = await session.execute(
+        select(
+            WorkerAttendance,
+            ContractorWorker.worker_code,
+            ContractorWorker.full_name,
+            LabourContractor.name,
+        )
+        .join(
+            ContractorWorker,
+            and_(
+                ContractorWorker.id == WorkerAttendance.worker_id,
+                ContractorWorker.organization_id == WorkerAttendance.organization_id,
+            ),
+        )
+        .join(
+            LabourContractor,
+            and_(
+                LabourContractor.id == WorkerAttendance.contractor_id,
+                LabourContractor.organization_id == WorkerAttendance.organization_id,
+            ),
+        )
+        .where(*filters)
+        .order_by(WorkerAttendance.work_date.desc(), WorkerAttendance.attendance_code)
+        .limit(page.limit)
+        .offset(page.offset)
+    )
+    items = []
+    for row, worker_code, worker_name, contractor_name in rows:
+        issues = []
+        if row.status in ("present", "half_day"):
+            if row.check_in_at is None:
+                issues.append("missing_check_in")
+            if row.check_out_at is None:
+                issues.append("missing_check_out")
+        if row.overtime_status == "pending_hr":
+            issues.append("overtime_pending_hr")
+        items.append(
+            SiteAttendanceExceptionRead(
+                id=row.id,
+                attendance_code=row.attendance_code,
+                work_date=row.work_date,
+                worker_id=row.worker_id,
+                worker_code=worker_code,
+                worker_name=worker_name,
+                contractor_id=row.contractor_id,
+                contractor_name=contractor_name,
+                status=row.status,
+                state=row.state,
+                overtime_status=row.overtime_status,
+                issues=issues,
+            )
+        )
+    return Page(items=items, total=total or 0, limit=page.limit, offset=page.offset)
+
+
+@site_router.get(
     "/site-attendance/{attendance_id}",
     response_model=SiteAttendanceRead,
     response_model_exclude_none=True,
@@ -582,3 +696,42 @@ async def list_site_attendance_changes(
         .order_by(WorkerAttendanceChange.changed_at, WorkerAttendanceChange.id)
     )
     return [SiteAttendanceChangeRead.model_validate(row) for row in rows]
+
+
+@site_router.post(
+    "/site-attendance/{attendance_id}/correction-requests",
+    response_model=SiteAttendanceCorrectionRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CorrectionInitiateRole],
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def request_site_attendance_correction(
+    attendance_id: UUID,
+    data: SiteAttendanceCorrectionCreate,
+    session: SessionDep,
+    auth: CurrentAuth,
+) -> SiteAttendanceCorrectionRead:
+    row = await SiteService(session).request_attendance_correction(auth, attendance_id, data)
+    return SiteAttendanceCorrectionRead.model_validate(row)
+
+
+@site_router.get(
+    "/site/muster-rolls/preview",
+    response_model=SiteMusterPreviewRead,
+    response_model_exclude_none=True,
+    dependencies=[MusterGenerateRole],
+    responses={404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+async def preview_site_muster_roll(
+    session: SessionDep,
+    auth: CurrentAuth,
+    project_id: UUID,
+    work_site_id: UUID,
+    work_date: date,
+) -> SiteMusterPreviewRead:
+    return await SiteService(session).preview_muster_roll(
+        auth,
+        project_id=project_id,
+        work_site_id=work_site_id,
+        work_date=work_date,
+    )
