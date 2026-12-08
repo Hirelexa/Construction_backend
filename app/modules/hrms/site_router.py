@@ -27,6 +27,7 @@ from app.modules.hrms.labour_safety_models import (
 )
 from app.modules.hrms.models import WorkSite
 from app.modules.hrms.ops_models import HrmsShift
+from app.modules.hrms.site_muster_service import SiteMusterService
 from app.modules.hrms.site_schemas import (
     SiteActivityCreate,
     SiteActivityRead,
@@ -42,7 +43,10 @@ from app.modules.hrms.site_schemas import (
     SiteAttendanceUpdate,
     SiteLocationCreate,
     SiteLocationRead,
+    SiteMusterGenerate,
     SiteMusterPreviewRead,
+    SiteMusterReturn,
+    SiteMusterRollRead,
 )
 from app.modules.hrms.site_service import SiteService
 from app.modules.projects.models import Project
@@ -53,6 +57,9 @@ SiteRole = require_module_permission("hrms", "hrms:attendance_record")
 BulkAttendanceRole = require_module_permission("hrms", "hrms:attendance_bulk")
 AttendanceReadAccess = require_module_permission("hrms", "hrms:attendance_record")
 MusterGenerateRole = require_module_permission("hrms", "hrms:muster_generate")
+MusterViewRole = require_module_permission("hrms", "hrms:muster_view")
+MusterVerifyRole = require_module_permission("hrms", "hrms:muster_verify")
+MusterLockRole = require_module_permission("hrms", "hrms:muster_lock")
 CorrectionInitiateRole = require_module_permission("hrms", "hrms:correction_initiate")
 SiteSetupRole = require_module_permission("hrms", "hrms:allocation_manage")
 
@@ -603,9 +610,7 @@ async def list_site_attendance_exceptions(
     if end is not None:
         filters.append(WorkerAttendance.work_date <= end)
 
-    total = await session.scalar(
-        select(func.count()).select_from(WorkerAttendance).where(*filters)
-    )
+    total = await session.scalar(select(func.count()).select_from(WorkerAttendance).where(*filters))
     rows = await session.execute(
         select(
             WorkerAttendance,
@@ -768,3 +773,88 @@ async def preview_site_muster_roll(
         work_site_id=work_site_id,
         work_date=work_date,
     )
+
+
+@site_router.get(
+    "/site/muster-rolls",
+    response_model=list[SiteMusterRollRead],
+    response_model_exclude_none=True,
+    dependencies=[MusterViewRole],
+)
+async def list_site_muster_rolls(
+    session: SessionDep, auth: CurrentAuth, work_date: date | None = None
+) -> list[SiteMusterRollRead]:
+    return await SiteMusterService(session).list(auth, work_date=work_date)
+
+
+@site_router.post(
+    "/site/muster-rolls/generate",
+    response_model=list[SiteMusterRollRead],
+    response_model_exclude_none=True,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[MusterGenerateRole],
+    responses={
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+    },
+)
+async def generate_site_muster_rolls(
+    data: SiteMusterGenerate, session: SessionDep, auth: CurrentAuth
+) -> list[SiteMusterRollRead]:
+    return await SiteMusterService(session).generate(auth, data)
+
+
+@site_router.post(
+    "/site/muster-rolls/{roll_id}/submit",
+    response_model=SiteMusterRollRead,
+    response_model_exclude_none=True,
+    dependencies=[MusterGenerateRole],
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def submit_site_muster_roll(
+    roll_id: UUID, session: SessionDep, auth: CurrentAuth
+) -> SiteMusterRollRead:
+    return await SiteMusterService(session).submit(auth, roll_id)
+
+
+@site_router.post(
+    "/site/muster-rolls/{roll_id}/verify",
+    response_model=SiteMusterRollRead,
+    response_model_exclude_none=True,
+    dependencies=[MusterVerifyRole],
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def verify_site_muster_roll(
+    roll_id: UUID, session: SessionDep, auth: CurrentAuth
+) -> SiteMusterRollRead:
+    return await SiteMusterService(session).verify(auth, roll_id)
+
+
+@site_router.post(
+    "/site/muster-rolls/{roll_id}/return",
+    response_model=SiteMusterRollRead,
+    response_model_exclude_none=True,
+    dependencies=[MusterVerifyRole],
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def return_site_muster_roll(
+    roll_id: UUID,
+    data: SiteMusterReturn,
+    session: SessionDep,
+    auth: CurrentAuth,
+) -> SiteMusterRollRead:
+    return await SiteMusterService(session).return_to_site(auth, roll_id, data.reason)
+
+
+@site_router.post(
+    "/site/muster-rolls/{roll_id}/lock",
+    response_model=SiteMusterRollRead,
+    response_model_exclude_none=True,
+    dependencies=[MusterLockRole],
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+)
+async def lock_site_muster_roll(
+    roll_id: UUID, session: SessionDep, auth: CurrentAuth
+) -> SiteMusterRollRead:
+    return await SiteMusterService(session).lock(auth, roll_id)

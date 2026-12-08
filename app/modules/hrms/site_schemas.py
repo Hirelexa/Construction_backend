@@ -223,6 +223,62 @@ class SiteMusterPreviewRead(BaseModel):
     lines: list[SiteMusterPreviewLine]
 
 
+class SiteMusterGenerate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: uuid.UUID
+    work_site_id: uuid.UUID
+    work_date: date
+
+
+class SiteMusterRollLineRead(BaseModel):
+    id: uuid.UUID
+    attendance_id: uuid.UUID
+    attendance_code: str
+    worker_id: uuid.UUID
+    worker_code: str
+    worker_name: str
+    trade_name: str
+    status: str
+    payable_days: Decimal
+    regular_hours: Decimal
+    overtime_hours: Decimal
+    overtime_status: str
+    daily_rate: Decimal | None = None
+    total_wage: Decimal | None = None
+
+
+class SiteMusterRollRead(BaseModel):
+    id: uuid.UUID
+    project_id: uuid.UUID
+    work_site_id: uuid.UUID
+    contractor_id: uuid.UUID
+    contractor_name: str
+    work_order_id: uuid.UUID
+    work_order_no: str
+    shift_id: uuid.UUID
+    shift_name: str
+    work_date: date
+    attendance_count: int
+    present_count: int
+    absent_count: int
+    half_day_count: int
+    total_payable_days: Decimal
+    total_regular_hours: Decimal
+    total_overtime_hours: Decimal
+    total_wage: Decimal | None = None
+    status: str
+    return_reason: str | None
+    created_at: datetime
+    lines: list[SiteMusterRollLineRead]
+
+
+class SiteMusterReturn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class SiteAttendanceExceptionRead(BaseModel):
     id: uuid.UUID
     attendance_code: str
