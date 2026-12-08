@@ -50,14 +50,20 @@ def upgrade() -> None:
         )
         op.execute(f"CREATE INDEX IF NOT EXISTS ix_{table}_project_id ON {table} (project_id)")
 
-    # Copy what is there today. Row level security must not hide the old rows from this step.
-    op.execute("SET LOCAL row_security = off")
+    # Migrations run as the table owner. Temporarily let that owner bypass FORCE RLS for the
+    # cross-tenant backfill, then restore FORCE before the migration commits.
+    for _, parent, _, _ in LINKS:
+        op.execute(f"ALTER TABLE {parent} NO FORCE ROW LEVEL SECURITY")
+
     for table, parent, column, _ in LINKS:
         op.execute(
             f"INSERT INTO {table} (organization_id, {column}, project_id) "
             f"SELECT organization_id, id, project_id FROM {parent} WHERE project_id IS NOT NULL "
             "ON CONFLICT DO NOTHING"
         )
+
+    for _, parent, _, _ in LINKS:
+        op.execute(f"ALTER TABLE {parent} FORCE ROW LEVEL SECURITY")
 
     for table, parent, _, old_fk in LINKS:
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
@@ -74,7 +80,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Each employee and position keeps its first project (by name); the others are lost."""
-    op.execute("SET LOCAL row_security = off")
+    for _, parent, _, _ in LINKS:
+        op.execute(f"ALTER TABLE {parent} NO FORCE ROW LEVEL SECURITY")
+
     for table, parent, column, old_fk in LINKS:
         op.execute(f"ALTER TABLE {parent} ADD COLUMN project_id uuid")
         op.execute(
@@ -88,5 +96,10 @@ def downgrade() -> None:
             f"ALTER TABLE {parent} ADD CONSTRAINT {old_fk} "
             "FOREIGN KEY (project_id, organization_id) REFERENCES projects (id, organization_id)"
         )
+
+    for _, parent, _, _ in LINKS:
+        op.execute(f"ALTER TABLE {parent} FORCE ROW LEVEL SECURITY")
+
+    for table, _, _, _ in LINKS:
         op.execute(f"DROP POLICY {table}_tenant ON {table}")
         op.execute(f"DROP TABLE {table}")

@@ -1,0 +1,682 @@
+"""Rules and transaction boundaries for trades, workers, work orders, rates and allocations."""
+
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.modules.hrms.audit import Audit
+from app.modules.hrms.labour_safety_models import MusterRoll
+from app.modules.hrms.scope import SiteScope
+from app.modules.hrms.sealed import FieldVault, SealedError
+from app.modules.hrms.site_models import WorkerAttendance
+from app.modules.hrms.workforce_models import (
+    ContractorWorker,
+    ContractorWorkerDocument,
+    ContractorWorkOrder,
+    Trade,
+    WorkerAllocation,
+    WorkOrderRate,
+)
+from app.modules.hrms.workforce_repository import WorkforceRepository
+from app.modules.hrms.workforce_schemas import (
+    AllocationCreate,
+    DocumentCreate,
+    InboxCounts,
+    RateCreate,
+    RateUpdate,
+    TradeCreate,
+    TradeUpdate,
+    WorkerCreate,
+    WorkerUpdate,
+    WorkOrderCreate,
+    WorkOrderUpdate,
+)
+from app.modules.projects.interface import project_exists
+
+WORKER_TRANSITIONS: dict[str, tuple[tuple[str, ...], str, str]] = {
+    # action: (allowed from, to, message)
+    "block": (
+        ("pending_verification", "active", "inactive"),
+        "blocked",
+        "This worker cannot be blocked.",
+    ),
+    "deactivate": (("active",), "inactive", "Only an active worker can be deactivated."),
+    "reactivate": (("inactive",), "active", "Only an inactive worker can be reactivated."),
+    "demobilise": (
+        ("active", "inactive"),
+        "demobilised",
+        "Only an active or inactive worker can be demobilised.",
+    ),
+}
+EXPIRY_WARNING_DAYS = 30
+
+
+class WorkforceService:
+    def __init__(self, session: AsyncSession, vault: FieldVault | None = None) -> None:
+        self.session = session
+        self.repo = WorkforceRepository(session)
+        self.vault = vault
+
+    # ---- trades --------------------------------------------------------------------------------
+
+    async def create_trade(self, org: uuid.UUID, data: TradeCreate, audit: Audit) -> Trade:
+        row = Trade(organization_id=org, **data.model_dump())
+        try:
+            await self.repo.add(row)
+            await audit("Trade added", row.name, row.id, "trade")
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("A trade with this code already exists.") from exc
+        return row
+
+    async def update_trade(
+        self, org: uuid.UUID, trade_id: uuid.UUID, data: TradeUpdate, audit: Audit
+    ) -> Trade:
+        row = await self.repo.get(Trade, org, trade_id)
+        if row is None:
+            raise NotFoundError("Trade not found.")
+        for field, value in data.model_dump(exclude_unset=True).items():
+            setattr(row, field, value)
+        await audit("Trade updated", row.name, row.id, "trade")
+        await self.session.commit()
+        return row
+
+    async def list_trades(
+        self, org: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[Sequence[Trade], int]:
+        return await self.repo.page(
+            Trade,
+            [Trade.organization_id == org],
+            [Trade.status, Trade.name],
+            limit,
+            offset,
+        )
+
+    # ---- workers -------------------------------------------------------------------------------
+
+    async def create_worker(
+        self,
+        org: uuid.UUID,
+        account_id: uuid.UUID,
+        data: WorkerCreate,
+        audit: Audit,
+        *,
+        by_contractor: bool,
+    ) -> ContractorWorker:
+        if await self.repo.contractor(org, data.contractor_id) is None:
+            raise NotFoundError("Contractor not found.")
+        if await self.repo.get(Trade, org, data.trade_id) is None:
+            raise NotFoundError("Trade not found.")
+        if data.mobile and await self.repo.worker_by_mobile(org, data.mobile):
+            raise ConflictError("A worker with this mobile number already exists.")
+        fields = data.model_dump(exclude={"id_number"})
+        sealed_columns: dict[str, Any] = {}
+        if data.id_number is not None:
+            if self.vault is None:
+                raise UnprocessableError("Sealed fields are not available.")
+            try:
+                sealed = self.vault.seal("worker.id_number", data.id_number)
+            except SealedError as exc:
+                raise UnprocessableError(str(exc), details=[{"field": "id_number"}]) from exc
+            if await self.repo.worker_by_id_hash(org, sealed.digest):
+                raise ConflictError("A worker with this ID already exists.")
+            sealed_columns = {
+                "id_encrypted": sealed.encrypted,
+                "id_key_id": sealed.key_id,
+                "id_hash": sealed.digest,
+                "id_last4": sealed.last4,
+            }
+        number = await self.repo.next_number(org, "worker")
+        row = ContractorWorker(
+            organization_id=org,
+            worker_code=f"W-{number:06d}",
+            initiated_by=None if by_contractor else account_id,
+            submitted_by_account=account_id if by_contractor else None,
+            **fields,
+            **sealed_columns,
+        )
+        try:
+            await self.repo.add(row)
+            await audit("Worker registered", f"{row.worker_code} {row.full_name}", row.id, "worker")
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("This worker already exists.") from exc
+        return row
+
+    async def get_worker(self, org: uuid.UUID, worker_id: uuid.UUID) -> ContractorWorker:
+        row = await self.repo.get(ContractorWorker, org, worker_id)
+        if row is None:
+            raise NotFoundError("Worker not found.")
+        return row
+
+    async def update_worker(
+        self,
+        org: uuid.UUID,
+        worker_id: uuid.UUID,
+        data: WorkerUpdate,
+        audit: Audit,
+        *,
+        contractors: set[uuid.UUID] | None,
+    ) -> ContractorWorker:
+        row = await self.get_worker(org, worker_id)
+        if contractors is not None and row.contractor_id not in contractors:
+            raise NotFoundError("Worker not found.")
+        if contractors is not None and row.status not in ("pending_verification", "active"):
+            raise ConflictError("This worker's details can no longer be changed.")
+        changes = data.model_dump(exclude_unset=True)
+        if "trade_id" in changes and await self.repo.get(Trade, org, changes["trade_id"]) is None:
+            raise NotFoundError("Trade not found.")
+        if (
+            changes.get("mobile")
+            and changes["mobile"] != row.mobile
+            and await self.repo.worker_by_mobile(org, changes["mobile"])
+        ):
+            raise ConflictError("A worker with this mobile number already exists.")
+        for field, value in changes.items():
+            setattr(row, field, value)
+        await audit("Worker updated", row.worker_code, row.id, "worker")
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("This worker already exists.") from exc
+        return row
+
+    async def worker_transition(
+        self,
+        org: uuid.UUID,
+        worker_id: uuid.UUID,
+        action: str,
+        reason: str,
+        audit: Audit,
+    ) -> ContractorWorker:
+        allowed_from, to_status, message = WORKER_TRANSITIONS[action]
+        row = await self.get_worker(org, worker_id)
+        if row.status not in allowed_from:
+            raise ConflictError(message)
+        row.status = to_status
+        if action in ("block", "demobilise"):
+            today = datetime.now(UTC).date()
+            for allocation in await self.repo.active_allocations_of(org, row.id):
+                allocation.status = "ended"
+                allocation.end_date = max(today, allocation.start_date)
+        await audit(f"Worker {to_status}", f"{row.worker_code}: {reason}", row.id, "worker")
+        await self.session.commit()
+        return row
+
+    async def compliance(
+        self, org: uuid.UUID, worker_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        """``missing``, ``expired``, ``pending`` (awaiting HR) or ``compliant``."""
+        today = datetime.now(UTC).date()
+        docs: dict[uuid.UUID, list[ContractorWorkerDocument]] = {}
+        for doc in await self.repo.documents_of(org, worker_ids):
+            docs.setdefault(doc.worker_id, []).append(doc)
+        result: dict[uuid.UUID, str] = {}
+        for worker_id in worker_ids:
+            items = docs.get(worker_id, [])
+            if not items:
+                result[worker_id] = "missing"
+            elif any(d.expiry_date is not None and d.expiry_date < today for d in items):
+                result[worker_id] = "expired"
+            elif any(d.verification_status != "verified" for d in items):
+                result[worker_id] = "pending"
+            else:
+                result[worker_id] = "compliant"
+        return result
+
+    async def add_document(
+        self,
+        org: uuid.UUID,
+        worker_id: uuid.UUID,
+        data: DocumentCreate,
+        audit: Audit,
+        *,
+        contractors: set[uuid.UUID] | None,
+    ) -> ContractorWorkerDocument:
+        worker = await self.get_worker(org, worker_id)
+        if contractors is not None and worker.contractor_id not in contractors:
+            raise NotFoundError("Worker not found.")
+        row = ContractorWorkerDocument(
+            organization_id=org, worker_id=worker.id, **data.model_dump()
+        )
+        await self.repo.add(row)
+        await audit(
+            "Worker document added",
+            f"{worker.worker_code} {data.document_type}",
+            row.id,
+            "worker_document",
+        )
+        await self.session.commit()
+        return row
+
+    async def list_documents(
+        self, org: uuid.UUID, worker_id: uuid.UUID, *, contractors: set[uuid.UUID] | None
+    ) -> Sequence[ContractorWorkerDocument]:
+        worker = await self.get_worker(org, worker_id)
+        if contractors is not None and worker.contractor_id not in contractors:
+            raise NotFoundError("Worker not found.")
+        return await self.repo.documents_of(org, [worker.id])
+
+    async def decide_document(
+        self,
+        org: uuid.UUID,
+        worker_id: uuid.UUID,
+        document_id: uuid.UUID,
+        account_id: uuid.UUID,
+        *,
+        approve: bool,
+        audit: Audit,
+    ) -> ContractorWorkerDocument:
+        doc = await self.repo.get(ContractorWorkerDocument, org, document_id)
+        if doc is None or doc.worker_id != worker_id:
+            raise NotFoundError("Document not found.")
+        if doc.verification_status != "pending":
+            raise ConflictError("This document has already been decided.")
+        doc.verification_status = "verified" if approve else "rejected"
+        doc.verified_by = account_id
+        doc.verified_at = datetime.now(UTC)
+        await audit(
+            "Worker document verified" if approve else "Worker document rejected",
+            doc.document_type,
+            doc.id,
+            "worker_document",
+        )
+        await self.session.commit()
+        return doc
+
+    async def list_workers(
+        self,
+        org: uuid.UUID,
+        *,
+        contractor_id: uuid.UUID | None,
+        contractor_ids: set[uuid.UUID] | None = None,
+        status: str | None,
+        search: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[ContractorWorker], int]:
+        filters = [ContractorWorker.organization_id == org]
+        if contractor_ids is not None:
+            filters.append(ContractorWorker.contractor_id.in_(contractor_ids))
+        if contractor_id:
+            filters.append(ContractorWorker.contractor_id == contractor_id)
+        if status:
+            filters.append(ContractorWorker.status == status)
+        if search:
+            like = f"%{search.strip()}%"
+            filters.append(
+                or_(
+                    ContractorWorker.full_name.ilike(like), ContractorWorker.worker_code.ilike(like)
+                )
+            )
+        return await self.repo.page(
+            ContractorWorker, filters, [ContractorWorker.worker_code.desc()], limit, offset
+        )
+
+    async def decide_worker(
+        self,
+        org: uuid.UUID,
+        worker_id: uuid.UUID,
+        account_id: uuid.UUID,
+        audit: Audit,
+        *,
+        approve: bool,
+    ) -> ContractorWorker:
+        row = await self.get_worker(org, worker_id)
+        if row.status != "pending_verification":
+            raise ConflictError("Only a worker pending verification can be verified or rejected.")
+        row.status = "active" if approve else "blocked"
+        row.verified_by = account_id
+        row.verified_at = datetime.now(UTC)
+        await audit(
+            "Worker verified" if approve else "Worker rejected", row.worker_code, row.id, "worker"
+        )
+        await self.session.commit()
+        return row
+
+    # ---- work orders and rates -----------------------------------------------------------------
+
+    async def create_work_order(
+        self, org: uuid.UUID, data: WorkOrderCreate, audit: Audit
+    ) -> ContractorWorkOrder:
+        if not await project_exists(self.session, org, data.project_id):
+            raise NotFoundError("Project not found.")
+        if await self.repo.contractor(org, data.contractor_id) is None:
+            raise NotFoundError("Contractor not found.")
+        row = ContractorWorkOrder(organization_id=org, **data.model_dump())
+        try:
+            await self.repo.add(row)
+            await audit("Work order created", row.work_order_no, row.id, "work_order")
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("A work order with this number already exists.") from exc
+        return row
+
+    async def get_work_order(self, org: uuid.UUID, work_order_id: uuid.UUID) -> ContractorWorkOrder:
+        row = await self.repo.get(ContractorWorkOrder, org, work_order_id)
+        if row is None:
+            raise NotFoundError("Work order not found.")
+        return row
+
+    async def list_work_orders(
+        self,
+        org: uuid.UUID,
+        *,
+        contractor_id: uuid.UUID | None,
+        project_ids: set[uuid.UUID] | None,
+        status: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[ContractorWorkOrder], dict[uuid.UUID, int], int]:
+        filters = [ContractorWorkOrder.organization_id == org]
+        if contractor_id:
+            filters.append(ContractorWorkOrder.contractor_id == contractor_id)
+        if project_ids is not None:
+            filters.append(ContractorWorkOrder.project_id.in_(project_ids))
+        if status:
+            filters.append(ContractorWorkOrder.status == status)
+        rows, total = await self.repo.page(
+            ContractorWorkOrder, filters, [ContractorWorkOrder.work_order_no], limit, offset
+        )
+        counts = await self.repo.allocation_counts(org, [r.id for r in rows])
+        return rows, counts, total
+
+    async def update_work_order(
+        self, org: uuid.UUID, work_order_id: uuid.UUID, data: WorkOrderUpdate, audit: Audit
+    ) -> ContractorWorkOrder:
+        row = await self.get_work_order(org, work_order_id)
+        if row.status == "closed":
+            raise ConflictError("A closed work order cannot be changed.")
+        changes = data.model_dump(exclude_unset=True)
+        if (
+            "end_date" in changes
+            and changes["end_date"] is not None
+            and changes["end_date"] < row.start_date
+        ):
+            raise UnprocessableError("The end date cannot be before the start date.")
+        manpower = changes.get("authorised_manpower")
+        if (
+            manpower is not None
+            and manpower
+            and manpower < await self.repo.active_allocation_count(org, row.id)
+        ):
+            raise UnprocessableError("Authorised manpower is below the workers already allocated.")
+        for field, value in changes.items():
+            setattr(row, field, value)
+        await audit("Work order updated", row.work_order_no, row.id, "work_order")
+        await self.session.commit()
+        return row
+
+    async def activate_work_order(
+        self, org: uuid.UUID, work_order_id: uuid.UUID, audit: Audit
+    ) -> ContractorWorkOrder:
+        row = await self.get_work_order(org, work_order_id)
+        if row.status != "draft":
+            raise ConflictError("Only a draft work order can be activated.")
+        row.status = "active"
+        await audit("Work order activated", row.work_order_no, row.id, "work_order")
+        await self.session.commit()
+        return row
+
+    async def close_work_order(
+        self, org: uuid.UUID, work_order_id: uuid.UUID, audit: Audit
+    ) -> ContractorWorkOrder:
+        row = await self.get_work_order(org, work_order_id)
+        if row.status != "active":
+            raise ConflictError("Only an active work order can be closed.")
+        if await self.repo.active_allocation_count(org, row.id):
+            raise ConflictError("End the active allocations before closing this work order.")
+        row.status = "closed"
+        await audit("Work order closed", row.work_order_no, row.id, "work_order")
+        await self.session.commit()
+        return row
+
+    async def add_rate(
+        self, org: uuid.UUID, work_order_id: uuid.UUID, data: RateCreate, audit: Audit
+    ) -> WorkOrderRate:
+        await self.get_work_order(org, work_order_id)
+        if await self.repo.get(Trade, org, data.trade_id) is None:
+            raise NotFoundError("Trade not found.")
+        row = WorkOrderRate(organization_id=org, work_order_id=work_order_id, **data.model_dump())
+        try:
+            await self.repo.add(row)
+            await audit(
+                "Wage rate added",
+                f"{data.daily_rate} / OT {data.overtime_rate} from {data.effective_from}",
+                work_order_id,
+                "work_order",
+            )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError(
+                "A rate for this trade and skill level already covers part of this period."
+            ) from exc
+        return row
+
+    async def update_rate(
+        self,
+        org: uuid.UUID,
+        work_order_id: uuid.UUID,
+        rate_id: uuid.UUID,
+        data: RateUpdate,
+        audit: Audit,
+    ) -> WorkOrderRate:
+        await self.get_work_order(org, work_order_id)
+        row = await self.repo.get(WorkOrderRate, org, rate_id)
+        if row is None or row.work_order_id != work_order_id:
+            raise NotFoundError("Rate not found.")
+        changes = data.model_dump(exclude_unset=True)
+        end = changes.get("effective_to", row.effective_to)
+        if end is not None and end < row.effective_from:
+            raise UnprocessableError("effective_to cannot be before effective_from.")
+        for field, value in changes.items():
+            setattr(row, field, value)
+        try:
+            await audit("Wage rate changed", str(changes), work_order_id, "work_order")
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError(
+                "A rate for this trade and skill level already covers part of this period."
+            ) from exc
+        return row
+
+    async def list_rates(
+        self, org: uuid.UUID, work_order_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[Sequence[WorkOrderRate], int]:
+        await self.get_work_order(org, work_order_id)
+        return await self.repo.page(
+            WorkOrderRate,
+            [WorkOrderRate.organization_id == org, WorkOrderRate.work_order_id == work_order_id],
+            [WorkOrderRate.effective_from.desc()],
+            limit,
+            offset,
+        )
+
+    # ---- allocations ---------------------------------------------------------------------------
+
+    async def allocate(
+        self,
+        org: uuid.UUID,
+        data: AllocationCreate,
+        audit: Audit,
+        *,
+        can_override: bool = False,
+    ) -> tuple[WorkerAllocation, ContractorWorkOrder]:
+        worker = await self.get_worker(org, data.worker_id)
+        work_order = await self.get_work_order(org, data.work_order_id)
+        if worker.status != "active":
+            raise UnprocessableError("Only a verified, active worker can be allocated.")
+        if work_order.status != "active":
+            raise UnprocessableError("Workers can be allocated only to an active work order.")
+        if worker.contractor_id != work_order.contractor_id:
+            raise UnprocessableError("The worker does not belong to this work order's contractor.")
+        if data.start_date < work_order.start_date or (
+            work_order.end_date is not None and data.start_date > work_order.end_date
+        ):
+            raise UnprocessableError("The allocation starts outside the work order's dates.")
+        overridden = False
+        if work_order.authorised_manpower and (
+            await self.repo.active_allocation_count(org, work_order.id)
+            >= work_order.authorised_manpower
+        ):
+            if not (can_override and data.override_reason):
+                raise UnprocessableError(
+                    "The work order's authorised manpower is already allocated."
+                )
+            overridden = True
+        row = WorkerAllocation(
+            organization_id=org,
+            project_id=work_order.project_id,
+            **data.model_dump(exclude={"override_reason"}),
+        )
+        try:
+            await self.repo.add(row)
+            await audit(
+                "Worker allocated beyond authorised manpower" if overridden else "Worker allocated",
+                f"{worker.worker_code} to {work_order.work_order_no}"
+                + (f": {data.override_reason}" if overridden else ""),
+                row.id,
+                "allocation",
+            )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError(
+                "This worker is already allocated for part of this period."
+            ) from exc
+        return row, work_order
+
+    async def end_allocation(
+        self,
+        org: uuid.UUID,
+        allocation_id: uuid.UUID,
+        end_date: date,
+        audit: Audit,
+        *,
+        scope: SiteScope,
+    ) -> WorkerAllocation:
+        row = await self.repo.get(WorkerAllocation, org, allocation_id)
+        if row is None or not scope.allows(row.project_id):
+            raise NotFoundError("Allocation not found.")
+        if row.status != "active":
+            raise ConflictError("This allocation has already ended.")
+        if end_date < row.start_date:
+            raise UnprocessableError("The end date cannot be before the start date.")
+        row.end_date = end_date
+        row.status = "ended"
+        await audit("Allocation ended", str(end_date), row.id, "allocation")
+        await self.session.commit()
+        return row
+
+    async def list_allocations(
+        self,
+        org: uuid.UUID,
+        *,
+        work_order_id: uuid.UUID | None,
+        worker_id: uuid.UUID | None,
+        project_ids: set[uuid.UUID] | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[WorkerAllocation], int]:
+        filters = [WorkerAllocation.organization_id == org]
+        if work_order_id:
+            filters.append(WorkerAllocation.work_order_id == work_order_id)
+        if worker_id:
+            filters.append(WorkerAllocation.worker_id == worker_id)
+        if project_ids is not None:
+            filters.append(WorkerAllocation.project_id.in_(project_ids))
+        return await self.repo.page(
+            WorkerAllocation, filters, [WorkerAllocation.start_date.desc()], limit, offset
+        )
+
+    async def list_contractor_users(
+        self, org: uuid.UUID, contractor_id: uuid.UUID
+    ) -> list[dict[str, Any]]:
+        if await self.repo.contractor(org, contractor_id) is None:
+            raise NotFoundError("Contractor not found.")
+        return await self.repo.contractor_users(org, contractor_id)
+
+    async def revoke_contractor_user(
+        self, org: uuid.UUID, contractor_id: uuid.UUID, account_id: uuid.UUID, audit: Audit
+    ) -> None:
+        """Takes effect on the person's next request: their contractor scope is read every time."""
+        if not await self.repo.revoke_contractor_user(org, contractor_id, account_id):
+            raise NotFoundError("This contractor user was not found.")
+        await audit("Contractor user removed", str(account_id), contractor_id, "contractor")
+        await self.session.commit()
+
+    async def allocation_of_worker(
+        self, org: uuid.UUID, worker_id: uuid.UUID, on: date
+    ) -> WorkerAllocation:
+        await self.get_worker(org, worker_id)
+        row = await self.repo.allocation_on(org, worker_id, on)
+        if row is None:
+            raise NotFoundError("The worker is not allocated on this date.")
+        return row
+
+    async def inbox_counts(
+        self,
+        org: uuid.UUID,
+        *,
+        workers: bool,
+        muster: bool,
+        overtime: bool,
+        invoices: bool,
+    ) -> InboxCounts:
+        from app.modules.hrms.billing_models import ContractorInvoice
+
+        async def count(model: Any, *filters: Any) -> int:
+            return (
+                await self.session.scalar(
+                    select(func.count())
+                    .select_from(model)
+                    .where(model.organization_id == org, *filters)
+                )
+                or 0
+            )
+
+        today = datetime.now(UTC).date()
+        return InboxCounts(
+            workers_to_verify=await count(
+                ContractorWorker, ContractorWorker.status == "pending_verification"
+            )
+            if workers
+            else 0,
+            muster_rolls_to_verify=await count(
+                MusterRoll, MusterRoll.source == "generated", MusterRoll.status == "submitted"
+            )
+            if muster
+            else 0,
+            overtime_to_verify=await count(
+                WorkerAttendance,
+                WorkerAttendance.overtime_state == "approved",
+                WorkerAttendance.state != "recorded",
+            )
+            if overtime
+            else 0,
+            documents_expiring=await count(
+                ContractorWorkerDocument,
+                ContractorWorkerDocument.expiry_date.is_not(None),
+                ContractorWorkerDocument.expiry_date >= today,
+                ContractorWorkerDocument.expiry_date <= today + timedelta(days=EXPIRY_WARNING_DAYS),
+            )
+            if workers
+            else 0,
+            invoices_to_verify=await count(
+                ContractorInvoice, ContractorInvoice.status == "manpower_verified"
+            )
+            if invoices
+            else 0,
+        )

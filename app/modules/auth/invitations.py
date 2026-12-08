@@ -28,13 +28,16 @@ from app.modules.auth.auth_service import (
     IssuedSession,
     resolve_permissions,
 )
-from app.modules.auth.errors import InvalidInvitationError
+from app.modules.auth.errors import InvalidInvitationError, ModuleNotEnabledError
 from app.modules.auth.interface import is_active_user
 from app.modules.auth.mail import invitation_email
 from app.modules.auth.models import Invitation, ModuleMembership, Role
+from app.modules.auth.module_access import ensure_may_grant_module_role
+from app.modules.auth.modules import MODULES
+from app.modules.auth.permissions import MEMBER
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext
-from app.modules.hrms.interface import link_invited_user
+from app.modules.hrms.interface import contractor_exists, link_contractor_user, link_invited_user
 from app.modules.notifications.interface import notify
 from app.modules.projects.models import ProjectMembership
 
@@ -55,6 +58,10 @@ class InviteInfo:
     email: str
     role: str
     name: str | None
+
+
+def _module_name(module_id: str) -> str:
+    return next((m.name for m in MODULES if m.id == module_id), module_id)
 
 
 class InvitationService:
@@ -95,6 +102,7 @@ class InvitationService:
         target_project_id: uuid.UUID | None = None,
         module_role_id: uuid.UUID | None = None,
         project_role_id: uuid.UUID | None = None,
+        contractor_id: uuid.UUID | None = None,
     ) -> tuple[Invitation, Email]:
         """Invite ``email`` into a role, revoking an earlier open invitation (this is "resend" too).
 
@@ -107,17 +115,45 @@ class InvitationService:
         await bind_tenant(self.session, organization_id)
         if target_type not in {"organization", "module", "project"}:
             raise UnprocessableError("Unknown invitation target type.")
+        role_label: str | None = (
+            None  # what the email says; the organization role for a plain invite
+        )
         if target_type == "module":
             if target_module_id is None or module_role_id is None:
                 raise UnprocessableError(
                     "A module invitation requires target_module_id and module_role_id."
                 )
+            if not await self.repo.is_module_enabled(organization_id, target_module_id):
+                raise ModuleNotEnabledError
             module_role = await self.repo.get_module_role_by_id(
                 organization_id, target_module_id, module_role_id
             )
             if module_role is None:
                 raise NotFoundError("Module role not found.")
-        elif target_type == "project":
+            if actor is not None:
+                await ensure_may_grant_module_role(self.repo, actor, target_module_id, module_role)
+            role_label = f"{module_role.name} in {_module_name(target_module_id)}"
+            is_contractor_role = target_module_id == "hrms" and module_role.key == "contractor"
+            if is_contractor_role and contractor_id is None:
+                raise UnprocessableError(
+                    "A contractor invitation requires contractor_id.",
+                    details=[{"field": "contractor_id"}],
+                )
+            if contractor_id is not None and not is_contractor_role:
+                raise UnprocessableError(
+                    "Only the HRMS Contractor role takes a contractor_id.",
+                    details=[{"field": "contractor_id"}],
+                )
+            if contractor_id is not None and not await contractor_exists(
+                self.session, organization_id, contractor_id
+            ):
+                raise NotFoundError("Contractor not found.")
+        elif contractor_id is not None:
+            raise UnprocessableError(
+                "Only the HRMS Contractor role takes a contractor_id.",
+                details=[{"field": "contractor_id"}],
+            )
+        if target_type == "project":
             if target_project_id is None or project_role_id is None:
                 raise UnprocessableError(
                     "A project invitation requires target_project_id and project_role_id."
@@ -128,7 +164,13 @@ class InvitationService:
             if project_role is None:
                 raise NotFoundError("Project role not found.")
         if role_id is None:
-            role = await self.repo.get_role_by_name(organization_id, "Viewer")
+            # Someone invited into a module other than CRM gets the no-access org role, so the
+            # invitation cannot open CRM data (strict module separation). CRM and project
+            # invitations keep the read-only Viewer.
+            module_only = target_type == "module" and target_module_id != "crm"
+            role = await self.repo.get_role_by_name(
+                organization_id, MEMBER if module_only else "Viewer"
+            )
         else:
             role = await self.repo.get_role(organization_id, role_id)
         if role is None:
@@ -162,6 +204,7 @@ class InvitationService:
             target_project_id=target_project_id,
             module_role_id=module_role_id,
             project_role_id=project_role_id,
+            contractor_id=contractor_id,
         )
         invitation.role = role
         await self.repo.add_invitation(invitation)
@@ -178,7 +221,7 @@ class InvitationService:
         message = invitation_email(
             to=email,
             organization=organization.name if organization else "your organization",
-            role=role.name,
+            role=role_label or role.name,
             inviter=actor.user.name if actor else None,
             link=self.link(raw),
         )
@@ -204,6 +247,7 @@ class InvitationService:
             target_project_id=existing.target_project_id,
             module_role_id=existing.module_role_id,
             project_role_id=existing.project_role_id,
+            contractor_id=existing.contractor_id,
         )
 
     async def revoke(
@@ -243,10 +287,17 @@ class InvitationService:
         )
         if organization is None or role is None or organization.status != "active":
             raise InvalidInvitationError
+        label = role.name
+        if invitation.target_module_id is not None and invitation.module_role_id is not None:
+            module_role = await self.repo.get_module_role_by_id(
+                invitation.organization_id, invitation.target_module_id, invitation.module_role_id
+            )
+            if module_role is not None:
+                label = f"{module_role.name} in {_module_name(invitation.target_module_id)}"
         return InviteInfo(
             organization=organization.name,
             email=invitation.email,
-            role=role.name,
+            role=label,
             name=invitation.name,
         )
 
@@ -270,6 +321,7 @@ class InvitationService:
             module_role_id,
             target_project_id,
             project_role_id,
+            contractor_id,
         ) = (
             invitation.organization_id,
             invitation.role_id,
@@ -279,6 +331,7 @@ class InvitationService:
             invitation.module_role_id,
             invitation.target_project_id,
             invitation.project_role_id,
+            invitation.contractor_id,
         )
         await bind_tenant(self.session, organization_id)
         organization = await self.repo.get_organization(organization_id)
@@ -331,6 +384,10 @@ class InvitationService:
             else:
                 membership.role_id = module_role_id
                 membership.status = "active"
+        if contractor_id is not None:
+            await link_contractor_user(
+                self.session, organization_id, user.account_id, contractor_id
+            )
         if target_project_id is not None and project_role_id is not None:
             membership = await self.session.scalar(
                 select(ProjectMembership).where(

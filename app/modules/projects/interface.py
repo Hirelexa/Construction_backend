@@ -4,8 +4,10 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.projects.models import Project
 from app.modules.projects.repository import ProjectRepository
 
 
@@ -68,3 +70,14 @@ __all__ = [
     "project_call_context",
     "project_exists",
 ]
+
+
+async def first_project_id(session: AsyncSession, organization_id: uuid.UUID) -> uuid.UUID | None:
+    """The oldest active project of the organization, or None. Used to seed demo data."""
+    found: uuid.UUID | None = await session.scalar(
+        select(Project.id)
+        .where(Project.organization_id == organization_id, Project.status != "archived")
+        .order_by(Project.created_at)
+        .limit(1)
+    )
+    return found

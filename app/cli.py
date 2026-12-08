@@ -55,21 +55,30 @@ from app.core.s3_tools import check_storage, copy_files_to_s3
 from app.core.security.passwords import PasswordService
 from app.core.security.tokens import TokenService
 from app.core.storage import document_storage
+from app.db import registry as _registry  # noqa: F401  (all tables known, so foreign keys resolve)
 from app.db.session import create_engine, create_session_factory
 from app.db.tenancy import bind_tenant
 from app.modules.auth.access_requests import AccessRequestService, request_summary
 from app.modules.auth.auth_service import AuthService
+from app.modules.auth.hrms_roles import HRMS_DEFAULT_ROLES
 from app.modules.auth.interface import active_user_ids_with_permission
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.mail import send_quietly
 from app.modules.auth.maintenance import purge_expired_auth_data
-from app.modules.auth.models import Organization
-from app.modules.auth.permissions import ADMINISTRATOR
+from app.modules.auth.models import ModuleMembership, Organization
+from app.modules.auth.permissions import ADMINISTRATOR, MEMBER
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
 from app.modules.automations.runner import AutomationRunner
 from app.modules.finance.billing import BillingService
 from app.modules.finance.interface import overdue_invoices
+from app.modules.hrms.interface import link_contractor_user
+from app.modules.hrms.seed_demo import (
+    DEMO_LOGINS,
+    add_demo_employee,
+    demo_contractor_id,
+    seed_hrms_demo,
+)
 from app.modules.inventory.interface import holds_expiring
 from app.modules.inventory.service import sweep_expired_holds
 from app.modules.leads.intake import purge_intake_payloads
@@ -160,6 +169,92 @@ async def seed_dev(
                 password=password,
             )
             return message
+    finally:
+        await engine.dispose()
+
+
+async def seed_hrms_demo_data(settings: Settings, *, organization_name: str) -> str:
+    ensure_local(settings)
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            organization = (
+                await session.execute(
+                    select(Organization).where(Organization.slug == slugify(organization_name))
+                )
+            ).scalar_one_or_none()
+            if organization is None:
+                return f"There is no organization '{organization_name}'. Run seed-dev first."
+            await bind_tenant(session, organization.id)
+            return await seed_hrms_demo(session, organization.id)
+    finally:
+        await engine.dispose()
+
+
+async def seed_hrms_logins_data(
+    settings: Settings, *, organization_name: str, password: str
+) -> str:
+    """Create one sign-in per HRMS role in a local organization (safe to run again)."""
+    ensure_local(settings)
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            organization = (
+                await session.execute(
+                    select(Organization).where(Organization.slug == slugify(organization_name))
+                )
+            ).scalar_one_or_none()
+            if organization is None:
+                return f"There is no organization '{organization_name}'. Run seed-dev first."
+            identity = IdentityService(session, PasswordService.from_settings(settings))
+            await bind_tenant(session, organization.id)
+            role_names = {r.key: r.name for r in HRMS_DEFAULT_ROLES}
+            lines: list[str] = []
+            for email, name, key in DEMO_LOGINS:
+                user = await identity.repo.get_user_by_email(organization.id, email)
+                if user is None:
+                    # The Member organization role holds no CRM permission: HRMS only.
+                    user = await identity.create_user(
+                        organization.id,
+                        role_name=MEMBER,
+                        email=email,
+                        name=name,
+                        password=password,
+                        context=CONTEXT,
+                    )
+                module_role = await identity.repo.get_module_role(
+                    organization.id, "hrms", role_names[key]
+                )
+                if module_role is None or user.account_id is None:
+                    lines.append(f"  {email}: HRMS role '{role_names[key]}' is missing, skipped")
+                    continue
+                membership = await identity.repo.get_module_membership(
+                    user.account_id, organization.id, "hrms"
+                )
+                if membership is None:
+                    await identity.repo.add_module_membership(
+                        ModuleMembership(
+                            account_id=user.account_id,
+                            organization_id=organization.id,
+                            module_id="hrms",
+                            role_id=module_role.id,
+                            status="active",
+                        )
+                    )
+                else:
+                    membership.role_id = module_role.id
+                    membership.status = "active"
+                if key == "contractor":
+                    contractor = await demo_contractor_id(session, organization.id)
+                    if contractor is not None:
+                        await link_contractor_user(
+                            session, organization.id, user.account_id, contractor
+                        )
+                if key == "employee":
+                    await add_demo_employee(session, organization.id, user.id, email, name)
+                lines.append(f"  {email}  ({role_names[key]})")
+            await session.commit()
+            return "HRMS sign-ins in '" + organization.name + "':\n" + "\n".join(lines)
     finally:
         await engine.dispose()
 
@@ -517,6 +612,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     seed.add_argument("--email", default=DEV_EMAIL)
     seed.add_argument("--name", default=DEV_NAME)
     seed.add_argument("--password", default=DEV_PASSWORD)
+    demo = commands.add_parser(
+        "seed-hrms-demo", help="add demo contract-workforce data to a local organization"
+    )
+    demo.add_argument("--organization", default=DEV_ORGANIZATION)
+    logins = commands.add_parser(
+        "seed-hrms-logins", help="add one sign-in per HRMS role to a local organization"
+    )
+    logins.add_argument("--organization", default=DEV_ORGANIZATION)
+    logins.add_argument("--password", default=DEV_PASSWORD)
     register = commands.add_parser(
         "register-organization", help="create an organization and invite its first Administrator"
     )
@@ -561,6 +665,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     copy.add_argument("--dry-run", action="store_true", help="count what would be copied")
     args = parser.parse_args(argv)
 
+    if args.command == "seed-hrms-demo":
+        sys.stdout.write(
+            asyncio.run(seed_hrms_demo_data(get_settings(), organization_name=args.organization))
+            + "\n"
+        )
+        return 0
+    if args.command == "seed-hrms-logins":
+        sys.stdout.write(
+            asyncio.run(
+                seed_hrms_logins_data(
+                    get_settings(), organization_name=args.organization, password=args.password
+                )
+            )
+            + "\n"
+        )
+        sys.stdout.write(f"Password for all of them: {args.password}\n")
+        return 0
     if args.command == "register-organization":
         sys.stdout.write(
             asyncio.run(

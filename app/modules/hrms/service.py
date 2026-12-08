@@ -10,9 +10,9 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.mailer import Email
-from app.modules.auth.dependencies import AuthContext, ClientInfo
+from app.modules.auth.dependencies import AuthContext, ClientInfo, ensure_org_or_module_head
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.service import AuditContext
 from app.modules.hrms.base import HrmsBase
@@ -235,26 +235,58 @@ class HrmsService(HrmsBase):
         email: str | None,
         name: str,
         user_id: uuid.UUID | None,
-        invite_role_id: uuid.UUID | None,
+        invite_module_role_id: uuid.UUID | None,
         invitations: InvitationService | None,
     ) -> Email | None:
-        if invite_role_id is None:
+        """Invite the person to HRMS, or undo the whole request: an employee is never saved
+        half-way because the invitation that came with it was refused."""
+        try:
+            return await self._invite_to_hrms(
+                ctx,
+                client,
+                email=email,
+                name=name,
+                user_id=user_id,
+                invite_module_role_id=invite_module_role_id,
+                invitations=invitations,
+            )
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def _invite_to_hrms(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        *,
+        email: str | None,
+        name: str,
+        user_id: uuid.UUID | None,
+        invite_module_role_id: uuid.UUID | None,
+        invitations: InvitationService | None,
+    ) -> Email | None:
+        if invite_module_role_id is None:
             return None
-        if "users:invite" not in ctx.permissions:
-            raise ForbiddenError("You do not have permission to invite users.")
+        # An Administrator, or the head of HRMS (the HR Manager), may invite into HRMS.
+        await ensure_org_or_module_head(self.session, ctx, frozenset({"users:invite"}), "hrms")
         if user_id is not None:
             raise UnprocessableError("This employee already has a linked login.")
         clean_email = (email or "").strip()
         if not clean_email:
             raise UnprocessableError("An email address is required to send an invitation.")
         if invitations is None:
-            raise RuntimeError("Invitation service is required when invite_role_id is provided.")
+            raise RuntimeError(
+                "Invitation service is required when invite_module_role_id is provided."
+            )
         _, invite_mail = await invitations.create(
             actor=ctx,
             organization_id=ctx.organization.id,
             email=clean_email,
-            role_id=invite_role_id,
+            role_id=None,  # no organization role: the person gets HRMS only
             name=name,
+            target_type="module",
+            target_module_id="hrms",
+            module_role_id=invite_module_role_id,
             context=AuditContext(
                 actor_label=ctx.user.name,
                 actor_id=ctx.user.id,
@@ -284,19 +316,20 @@ class HrmsService(HrmsBase):
         )
         if data.joined_on > _today() + timedelta(days=366):
             raise UnprocessableError("The joining date is too far ahead.")
-        employee = await self._new_employee(
-            ctx, data.model_dump(exclude={"invite_role_id", "project_ids"})
-        )
-        await self.repo.set_employee_projects(org, employee.id, data.project_ids)
+        # Invite first: a refused invitation then leaves nothing behind.
         invite_mail = await self._prepare_invite(
             ctx,
             client,
             email=data.email,
-            name=employee.full_name,
-            user_id=employee.user_id,
-            invite_role_id=data.invite_role_id,
+            name=data.full_name,
+            user_id=data.user_id,
+            invite_module_role_id=data.invite_module_role_id,
             invitations=invitations,
         )
+        employee = await self._new_employee(
+            ctx, data.model_dump(exclude={"invite_module_role_id", "project_ids"})
+        )
+        await self.repo.set_employee_projects(org, employee.id, data.project_ids)
         await self._audit(
             ctx,
             client,
@@ -321,7 +354,7 @@ class HrmsService(HrmsBase):
         employee = await self.repo.employee(org, employee_id)
         if employee is None:
             raise NotFoundError("Employee not found.")
-        sent = data.model_fields_set - {"invite_role_id"}
+        sent = data.model_fields_set - {"invite_module_role_id"}
         changes = {name: getattr(data, name) for name in sent}
         for name in EMPLOYEE_REQUIRED & sent:
             if changes[name] is None:
@@ -343,7 +376,7 @@ class HrmsService(HrmsBase):
         if "project_ids" in sent:
             await self.repo.set_employee_projects(org, employee.id, changes["project_ids"] or [])
         await self._flush()
-        if data.invite_role_id is not None and employee.status == "exited":
+        if data.invite_module_role_id is not None and employee.status == "exited":
             raise UnprocessableError("An employee who has left cannot be invited.")
         invite_mail = await self._prepare_invite(
             ctx,
@@ -351,7 +384,7 @@ class HrmsService(HrmsBase):
             email=employee.email,
             name=employee.full_name,
             user_id=employee.user_id,
-            invite_role_id=data.invite_role_id,
+            invite_module_role_id=data.invite_module_role_id,
             invitations=invitations,
         )
         await self._audit(

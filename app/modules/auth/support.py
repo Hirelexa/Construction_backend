@@ -23,6 +23,7 @@ from app.db.tenancy import bind_login_email, bind_tenant
 from app.modules.auth.errors import IdempotencyKeyReusedError
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.models import IdempotencyKey
+from app.modules.auth.modules import module_id_or_404
 from app.modules.auth.permissions import ADMINISTRATOR
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext
@@ -70,6 +71,7 @@ class SupportService:
         key_id: str,
         ip: str | None,
         request_id: str | None,
+        modules: list[str] | None = None,
     ) -> tuple[int, dict[str, Any], Email | None]:
         """Create the organization, its default roles and the first Administrator's invitation.
 
@@ -77,7 +79,9 @@ class SupportService:
         when this was a retry of a request that already succeeded).
         """
         admin_email = admin_email.strip().lower()
-        fingerprint = request_fingerprint(name.strip().lower(), admin_name.strip(), admin_email)
+        fingerprint = request_fingerprint(
+            name.strip().lower(), admin_name.strip(), admin_email, *sorted(modules or [])
+        )
         previous = await self.repo.get_idempotency(idempotency_key)
         if previous is not None:
             if previous.request_hash != fingerprint:
@@ -92,7 +96,9 @@ class SupportService:
         if await self.repo.open_invitation_for_email_exists(admin_email):
             raise ConflictError("This email address already has a pending invitation.")
 
-        organization = await self.identity.create_organization(name, context, commit=False)
+        organization = await self.identity.create_organization(
+            name, context, commit=False, modules=modules
+        )
         admin_role = await self.repo.get_role_by_name(organization.id, ADMINISTRATOR)
         if admin_role is None:  # cannot happen: the defaults were just created
             raise NotFoundError("Administrator role not found.")
@@ -128,6 +134,43 @@ class SupportService:
                 raise ConflictError("This organization already exists.") from exc
             return winner.response_code, dict(winner.response_body), None
         return 201, body, email
+
+    async def set_module_status(
+        self,
+        organization_id: uuid.UUID,
+        module_id: str,
+        *,
+        enabled: bool,
+        key_id: str,
+        ip: str | None,
+        request_id: str | None,
+    ) -> list[str]:
+        """Switch one of the company's modules on or off and return the modules it now has.
+        Enabling twice creates the default roles once; suspending blocks everyone in the module on
+        their next request but deletes nothing, so enabling it again restores access."""
+        module_id_or_404(module_id)
+        await bind_tenant(self.session, organization_id)
+        if await self.repo.get_organization(organization_id) is None:
+            raise NotFoundError("Organization not found.")
+        if enabled:
+            changed = await self.identity.enable_module(organization_id, module_id, None)
+        else:
+            changed = await self.identity.suspend_module(organization_id, module_id)
+            if changed and not await self.repo.list_enabled_modules(organization_id):
+                await self.session.rollback()
+                raise ConflictError("A company must keep at least one module.")
+        if changed:
+            await self.identity.record_audit(
+                AuditContext(actor_label=f"support:{key_id}", ip=ip, request_id=request_id),
+                organization_id=organization_id,
+                category="Security",
+                action="Enabled module" if enabled else "Suspended module",
+                target_type="module",
+                target_id=None,
+                detail=module_id,
+            )
+        await self.session.commit()
+        return await self.repo.list_enabled_modules(organization_id)
 
     async def resend_admin_invite(
         self, organization_id: uuid.UUID, *, key_id: str, ip: str | None, request_id: str | None

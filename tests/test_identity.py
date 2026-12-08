@@ -5,7 +5,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError
 from app.core.security.passwords import PasswordPolicyError, PasswordService
-from app.modules.auth.models import AuditLog, Role, User
+from app.modules.auth.hrms_roles import HRMS_DEFAULT_ROLES
+from app.modules.auth.models import (
+    AuditLog,
+    ModuleRole,
+    ModuleRolePermission,
+    OrganizationModule,
+    Role,
+    User,
+)
 from app.modules.auth.permissions import ADMINISTRATOR, DEFAULT_ROLES
 from app.modules.auth.service import IdentityService, slugify
 from tests.support import GOOD_PASSWORD, SYSTEM
@@ -44,6 +52,50 @@ async def test_new_organization_gets_the_default_roles(
     assert not any(r.is_system for name, r in roles.items() if name != ADMINISTRATOR)
     action = await session.scalar(select(AuditLog.action).where(AuditLog.organization_id == org.id))
     assert action == "Created organization"
+
+
+async def test_new_organization_gets_entitlements_and_hrms_default_roles(
+    identity: IdentityService, session: AsyncSession
+) -> None:
+    org = await identity.create_organization("HRMS Foundation Builders", SYSTEM)
+
+    modules = set(
+        (
+            await session.scalars(
+                select(OrganizationModule.module_id).where(
+                    OrganizationModule.organization_id == org.id
+                )
+            )
+        ).all()
+    )
+    assert modules == {"crm", "hrms"}
+
+    roles = list(
+        (
+            await session.scalars(
+                select(ModuleRole).where(
+                    ModuleRole.organization_id == org.id,
+                    ModuleRole.module_id == "hrms",
+                    ModuleRole.key.is_not(None),
+                )
+            )
+        ).all()
+    )
+    assert {role.key for role in roles} == {default.key for default in HRMS_DEFAULT_ROLES}
+    for default in HRMS_DEFAULT_ROLES:
+        role = next(role for role in roles if role.key == default.key)
+        assert role.name == default.name
+        assert role.is_default
+        permissions = set(
+            (
+                await session.scalars(
+                    select(ModuleRolePermission.permission).where(
+                        ModuleRolePermission.role_id == role.id
+                    )
+                )
+            ).all()
+        )
+        assert permissions == default.permissions
 
 
 async def test_organization_names_must_be_unique(identity: IdentityService) -> None:
@@ -90,7 +142,7 @@ async def test_create_user_rejects_a_weak_password_without_creating_anything(
 
 
 async def test_the_same_email_in_another_organization_joins_one_account_ignoring_case(
-    identity: IdentityService,
+    identity: IdentityService, session: AsyncSession
 ) -> None:
     """Scoped access: an email is one global account that can belong to many organizations."""
     first = await identity.create_organization("Acme Builders", SYSTEM)

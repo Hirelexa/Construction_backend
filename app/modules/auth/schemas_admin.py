@@ -44,6 +44,7 @@ class InvitationCreate(Strict):
     target_project_id: uuid.UUID | None = None
     module_role_id: uuid.UUID | None = None
     project_role_id: uuid.UUID | None = None
+    contractor_id: uuid.UUID | None = None
 
 
 class InvitationOut(BaseModel):
@@ -76,11 +77,34 @@ class RoleUpdate(Strict):
     permissions: list[str] | None = None
 
 
+class ModulePlanOut(BaseModel):
+    """One product module and where the company stands with it (the read-only "Your plan" page)."""
+
+    id: str
+    name: str
+    built: bool
+    status: Literal["active", "suspended", "not_enabled"]
+
+
+class ModuleRoleCreate(Strict):
+    module_id: Literal["crm", "hrms"]
+    name: RoleName
+    description: Description = ""
+    permissions: list[str] = Field(default_factory=list)
+
+
+class ModuleRoleUpdate(Strict):
+    name: RoleName | None = None
+    description: Description | None = None
+    permissions: list[str] | None = None
+
+
 class ScopedRoleOut(BaseModel):
     id: uuid.UUID
     name: str
     description: str
     permissions: list[str]
+    is_default: bool = False  # one of the built-in roles of the product
 
 
 class ScopedMemberOut(BaseModel):

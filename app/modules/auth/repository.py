@@ -37,6 +37,7 @@ from app.modules.auth.models import (
     ModuleRolePermission,
     Organization,
     OrganizationMembership,
+    OrganizationModule,
     PasswordResetToken,
     RefreshToken,
     Role,
@@ -180,6 +181,24 @@ class AuthRepository:
             permissions.setdefault(module_id, set()).add(permission)
         return {module_id: frozenset(values) for module_id, values in permissions.items()}
 
+    async def module_role_names(
+        self, account_id: uuid.UUID, organization_id: uuid.UUID
+    ) -> dict[str, str]:
+        """The name of the role the person holds in each module, for the account menu."""
+        result = await self.session.execute(
+            select(ModuleMembership.module_id, ModuleRole.name)
+            .join(ModuleRole, ModuleRole.id == ModuleMembership.role_id)
+            .where(
+                ModuleMembership.account_id == account_id,
+                ModuleMembership.organization_id == organization_id,
+                ModuleMembership.status == "active",
+                ModuleMembership.module_id.in_(("crm", "hrms")),
+                ModuleRole.organization_id == organization_id,
+                ModuleRole.module_id == ModuleMembership.module_id,
+            )
+        )
+        return {module_id: name for module_id, name in result}
+
     async def add_module_membership(self, membership: ModuleMembership) -> ModuleMembership:
         self.session.add(membership)
         await self.session.flush()
@@ -198,6 +217,36 @@ class AuthRepository:
         membership.status = status
         await self.session.flush()
         return True
+
+    async def get_organization_module(
+        self, organization_id: uuid.UUID, module_id: str
+    ) -> OrganizationModule | None:
+        return await self.session.scalar(
+            select(OrganizationModule).where(
+                OrganizationModule.organization_id == organization_id,
+                OrganizationModule.module_id == module_id,
+            )
+        )
+
+    async def list_enabled_modules(self, organization_id: uuid.UUID) -> list[str]:
+        """Module ids the company has switched on (``active``), in stable order."""
+        rows = await self.session.scalars(
+            select(OrganizationModule.module_id)
+            .where(
+                OrganizationModule.organization_id == organization_id,
+                OrganizationModule.status == "active",
+            )
+            .order_by(OrganizationModule.module_id)
+        )
+        return list(rows.all())
+
+    async def is_module_enabled(self, organization_id: uuid.UUID, module_id: str) -> bool:
+        return module_id in await self.list_enabled_modules(organization_id)
+
+    async def add_organization_module(self, row: OrganizationModule) -> OrganizationModule:
+        self.session.add(row)
+        await self.session.flush()
+        return row
 
     async def add_module_role(self, role: ModuleRole) -> ModuleRole:
         self.session.add(role)
@@ -291,6 +340,59 @@ class AuthRepository:
             .offset(offset)
         )
         return rows.all(), total
+
+    async def get_module_role_in_org(
+        self, organization_id: uuid.UUID, role_id: uuid.UUID
+    ) -> ModuleRole | None:
+        return await self.session.scalar(
+            select(ModuleRole).where(
+                ModuleRole.organization_id == organization_id, ModuleRole.id == role_id
+            )
+        )
+
+    async def module_role_usage(
+        self, organization_id: uuid.UUID, role_id: uuid.UUID
+    ) -> tuple[int, int]:
+        """How many people hold this module role and how many open invitations offer it."""
+        members = await self.session.scalar(
+            select(func.count())
+            .select_from(ModuleMembership)
+            .where(
+                ModuleMembership.organization_id == organization_id,
+                ModuleMembership.role_id == role_id,
+            )
+        )
+        invites = await self.session.scalar(
+            select(func.count())
+            .select_from(Invitation)
+            .where(
+                Invitation.organization_id == organization_id,
+                Invitation.module_role_id == role_id,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+        )
+        return members or 0, invites or 0
+
+    async def replace_module_role_permissions(
+        self, role_id: uuid.UUID, permissions: frozenset[str]
+    ) -> None:
+        await self.session.execute(
+            delete(ModuleRolePermission).where(ModuleRolePermission.role_id == role_id)
+        )
+        for permission in sorted(permissions):
+            self.session.add(ModuleRolePermission(role_id=role_id, permission=permission))
+        await self.session.flush()
+
+    async def delete_module_role(self, role: ModuleRole) -> None:
+        """Delete a role nobody holds. Used or revoked invitations only remember it: they let go."""
+        await self.session.execute(
+            update(Invitation)
+            .where(Invitation.module_role_id == role.id)
+            .values(module_role_id=None)
+        )
+        await self.session.delete(role)
+        await self.session.flush()
 
     async def delete_module_membership(self, membership: ModuleMembership) -> None:
         await self.session.delete(membership)
