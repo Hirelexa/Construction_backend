@@ -39,6 +39,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    _rename_column("labour_contractors", "bank_account_encrypted", "bank_account_enc")
-    _rename_column("labour_contractors", "pan_encrypted", "pan_enc")
-    _rename_column("contractor_workers", "id_encrypted", "id_number_enc")
+    # Nothing to undo. 0059 creates these columns under the names upgrade() settles on, so renaming
+    # them back here would leave 0059's downgrade looking for columns that no longer exist. A
+    # database that once had the earlier names keeps the current ones, which is what 0059 expects.
+    pass

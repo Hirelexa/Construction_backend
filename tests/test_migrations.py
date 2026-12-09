@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from typing import Any
 
 import pytest
 from alembic import command
@@ -307,3 +308,165 @@ def test_hrms_role_migration_seeds_entitlements_without_reassigning_memberships(
     finally:
         command.downgrade(config, "base")
         command.upgrade(config, "head")
+
+
+def test_hrms_staff_become_employees_and_hrms_org_roles_are_copied() -> None:
+    """0070: HRMS staff without a record get one (or their matching record is linked); a
+    contractor and the organization's own Administrator do not; an organization role holding
+    HRMS permissions is copied to an HRMS role that nobody is given."""
+    config = _config()
+    org = uuid.uuid4()
+    ids = {k: uuid.uuid4() for k in ("admin", "member", "crew", "hr", "con")}
+    people = {k: (uuid.uuid4(), uuid.uuid4()) for k in ("owner", "hr1", "hr2", "con")}  # acct, user
+    tables = (
+        "organizations",
+        "roles",
+        "role_permissions",
+        "accounts",
+        "users",
+        "module_roles",
+        "module_role_permissions",
+        "module_memberships",
+        "employees",
+        "employee_counters",
+    )
+
+    async def run(sql: list[tuple[str, dict[str, object]]], read: str | None = None) -> list[Any]:
+        engine = create_async_engine(get_settings().database_url)
+        try:
+            async with engine.begin() as c:
+                forced = [
+                    t
+                    for t in tables
+                    if await c.scalar(
+                        text(
+                            "SELECT relforcerowsecurity FROM pg_class WHERE oid = to_regclass(:t)"
+                        ),
+                        {"t": t},
+                    )
+                ]
+                for t in forced:
+                    await c.execute(text(f"ALTER TABLE {t} NO FORCE ROW LEVEL SECURITY"))
+                await c.execute(text("SET LOCAL row_security = off"))
+                for statement, params in sql:
+                    await c.execute(text(statement), params)
+                rows = list((await c.execute(text(read), {"org": org})).all()) if read else []
+                for t in forced:
+                    await c.execute(text(f"ALTER TABLE {t} FORCE ROW LEVEL SECURITY"))
+                return rows
+        finally:
+            await engine.dispose()
+
+    def email(key: str) -> str:
+        return f"{key}.{org.hex[:8]}@migration.test"
+
+    seed: list[tuple[str, dict[str, object]]] = [
+        (
+            "INSERT INTO organizations (id, name, slug) VALUES (:id, 'Staff Check', :slug)",
+            {"id": org, "slug": f"staff-{org.hex}"},
+        ),
+        (
+            "INSERT INTO roles (id, organization_id, name, is_system) VALUES "
+            "(:admin, :org, 'Administrator', true), (:member, :org, 'Member', false), "
+            "(:crew, :org, 'Gate Crew', false)",
+            {"admin": ids["admin"], "member": ids["member"], "crew": ids["crew"], "org": org},
+        ),
+        (
+            "INSERT INTO role_permissions (role_id, permission) VALUES "
+            "(:crew, 'hrms:view'), (:crew, 'hrms:leave'), (:crew, 'leads:view')",
+            {"crew": ids["crew"]},
+        ),
+        (
+            "INSERT INTO module_roles (id, organization_id, module_id, name, key) VALUES "
+            "(:hr, :org, 'hrms', 'HR Manager', 'hr_manager'), "
+            "(:con, :org, 'hrms', 'Contractor', 'contractor')",
+            {"hr": ids["hr"], "con": ids["con"], "org": org},
+        ),
+        (
+            "INSERT INTO employees (organization_id, employee_code, full_name, email, joined_on) "
+            "VALUES (:org, 'EMP-0007', 'Hr Two (old record)', upper(:mail), '2026-01-01')",
+            {"org": org, "mail": email("hr2")},
+        ),
+        (
+            "INSERT INTO employee_counters (organization_id, last_number) VALUES (:org, 7)",
+            {"org": org},
+        ),
+    ]
+    for key, (account, user) in people.items():
+        role = ids["admin"] if key == "owner" else ids["member"]
+        module_role = ids["con"] if key == "con" else ids["hr"]
+        seed += [
+            (
+                "INSERT INTO accounts (id, email, name, password_hash) "
+                "VALUES (:id, :mail, :name, 'not-a-real-hash')",
+                {"id": account, "mail": email(key), "name": key.upper()},
+            ),
+            (
+                "INSERT INTO users (id, organization_id, role_id, account_id, email, name, "
+                "password_hash) VALUES (:id, :org, :role, :acct, :mail, :name, 'not-a-real-hash')",
+                {
+                    "id": user,
+                    "org": org,
+                    "role": role,
+                    "acct": account,
+                    "mail": email(key),
+                    "name": key.upper(),
+                },
+            ),
+            (
+                "INSERT INTO module_memberships (account_id, organization_id, module_id, role_id) "
+                "VALUES (:acct, :org, 'hrms', :role)",
+                {"acct": account, "org": org, "role": module_role},
+            ),
+        ]
+
+    try:
+        command.downgrade(config, "0069")
+        asyncio.run(run(seed))
+        command.upgrade(config, "0070")
+
+        employees = asyncio.run(
+            run(
+                [],
+                "SELECT e.employee_code, u.name FROM employees e "
+                "LEFT JOIN users u ON u.id = e.user_id "
+                "WHERE e.organization_id = :org ORDER BY e.employee_code",
+            )
+        )
+        # HR2's existing record is linked; HR1 gets the next code; the contractor and the
+        # organization's Administrator get none.
+        assert [tuple(r) for r in employees] == [("EMP-0007", "HR2"), ("EMP-0008", "HR1")]
+        counter = asyncio.run(
+            run([], "SELECT last_number FROM employee_counters WHERE organization_id = :org")
+        )
+        assert counter[0][0] == 8
+
+        copies = asyncio.run(
+            run(
+                [],
+                "SELECT h.name, p.permission, "
+                "(SELECT count(*) FROM module_memberships m WHERE m.role_id = h.id) "
+                "FROM module_roles h JOIN module_role_permissions p ON p.role_id = h.id "
+                "WHERE h.organization_id = :org AND h.module_id = 'hrms' "
+                "AND h.name = 'Gate Crew' ORDER BY p.permission",
+            )
+        )
+        assert [tuple(r) for r in copies] == [
+            ("Gate Crew", "hrms:leave", 0),
+            ("Gate Crew", "hrms:view", 0),
+        ]
+    finally:
+        # Only this organization's rows: going down to "base" is not needed (0070 is data only).
+        command.upgrade(config, "head")
+        cleanup = [
+            "DELETE FROM employees WHERE organization_id = :org",
+            "DELETE FROM employee_counters WHERE organization_id = :org",
+            "DELETE FROM module_memberships WHERE organization_id = :org",
+            "DELETE FROM users WHERE organization_id = :org",
+            "DELETE FROM module_roles WHERE organization_id = :org",
+            "DELETE FROM roles WHERE organization_id = :org",
+            "DELETE FROM accounts WHERE id = ANY(:accounts)",
+            "DELETE FROM organizations WHERE id = :org",
+        ]
+        accounts = [account for account, _ in people.values()]
+        asyncio.run(run([(sql, {"org": org, "accounts": accounts}) for sql in cleanup]))
