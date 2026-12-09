@@ -125,14 +125,6 @@ class IdentityService:
         except IntegrityError as exc:
             await self.session.rollback()
             raise ConflictError("An organization with this name already exists.") from exc
-        for module_id in ("crm", "hrms"):
-            self.session.add(
-                OrganizationModule(
-                    organization_id=organization.id,
-                    module_id=module_id,
-                    status="active",
-                )
-            )
         for default in DEFAULT_ROLES:
             await self.repo.add_role(
                 Role(

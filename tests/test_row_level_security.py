@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.db.tenancy import bind_login_email, bind_tenant, clear_bindings
 from app.modules.auth.models import AuditLog, Organization, Role, RolePermission, User
+from app.modules.auth.permissions import DEFAULT_ROLES
 from app.modules.auth.service import AuditContext, IdentityService
 from tests.conftest import AppRole
 from tests.support import GOOD_PASSWORD, SYSTEM
@@ -86,7 +87,7 @@ async def test_each_organization_sees_only_its_own_rows_even_without_a_filter(
     assert {o.id for o in (await session.scalars(select(Organization))).all()} == {tenants.a}
     roles = (await session.scalars(select(Role))).all()
     assert {r.organization_id for r in roles} == {tenants.a}
-    assert len(roles) == 5
+    assert len(roles) == len(DEFAULT_ROLES)
     audit = (await session.scalars(select(AuditLog))).all()
     assert audit
     assert {e.organization_id for e in audit} == {tenants.a}
