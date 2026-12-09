@@ -6,10 +6,12 @@ already have, which are missing, and what is the user story for each missing one
 Sources checked: the frontend (`Construction_frontend/src/modules/hrms`, `src/modules/admin`), the Spec B screen lists
 (`HRMS_COS.docx`: SITE-ATT-001…014, CTR-001…015, ESS-001…024, 22 reports) and Spec A (`ConstructOS_HRMS_Spec_A.txt`:
 HR screens, SITE-001…016). Story ids (`H1-4`, `S-5`, …) are the ones in `docs/HRMS_PORTAL_STORIES.md`; schema and rules
-are in `docs/HRMS_SCHEMA_AND_STORIES.md`. Planning only, no code has changed.
+are in `docs/HRMS_SCHEMA_AND_STORIES.md`. This is a planning inventory; implementation status below reflects the current workspace.
 
 **Status words.** `EXISTS` = built and usable for this purpose. `PARTIAL` = a page exists but covers only part of the need.
 `LEGACY` = exists but is replaced by the new flow (kept read only). `MISSING` = nothing in the project.
+Role-specific employee, Site Manager, and contractor URLs redirect to their own portal when a user
+opens an HR-only URL; QR scan links remain available.
 
 **Summary of the work (screens, not stories)**
 
@@ -63,7 +65,7 @@ the ones that must change, and add the contractor-workforce screens that do not 
 | HR-2 | Employee directory and drawer | PARTIAL | `EmployeesPage.tsx`, `EmployeeDrawer.tsx` | list, add, edit, status, portal invite | grade, site, bulk import, export (Spec A, later) | later (ORG-EMP) |
 | HR-3 | Departments | EXISTS | `DepartmentsPage.tsx` | tree, head, closed toggle | none | none |
 | HR-4 | Recruitment | PARTIAL | `RecruitmentPage.tsx`, `RecruitmentDialogs.tsx` | positions, candidates, stages, hire | requisition approval, offers, onboarding (Spec A, later) | later |
-| HR-5 | Attendance (employees) | PARTIAL | `AttendancePage.tsx`, `AttendanceBoard.tsx`, `MyAttendance.tsx` | daily board, manual correction, QR and GPS, sites tab | monthly summary, policy, regularisation (Spec A, later); **contractor workers are not here** | S-5…S-11 |
+| HR-5 | Attendance (employees) | PARTIAL | `AttendancePage.tsx`, `AttendanceBoard.tsx`, `MyAttendance.tsx` | daily board, single and bulk manual entries, corrections, QR and GPS, sites tab | monthly summary, policy, regularisation (Spec A, later); **contractor workers are not here** | S-5…S-11 |
 | HR-6 | Biometrics | PARTIAL | `BiometricsPage.tsx` | devices, enrolments, sync batches | enrol a **worker** (not only an employee) | S-10 |
 | HR-7 | Shifts and rosters | EXISTS | `ShiftsPage.tsx` | templates, rosters | shifts are reused by worker attendance, no change | none |
 | HR-8 | Leave | PARTIAL | `LeavePage.tsx` | policies, requests, approve | accrual, balances (Spec A, later) | later |
@@ -114,9 +116,10 @@ User stories for the new HR screens (the full acceptance criteria are in the sto
 
 ## 3. Site Manager portal
 
-Today there is **no** Site Manager portal. Fragments exist in the HR pages: `AttendanceBoard.tsx` (employees, not
-contractor workers), `TimesheetsPage.tsx`, `LeavePage.tsx`, `SafetyPage.tsx`. They are not site-scoped and cannot be
-reused for daily-wage workers. Folder: `portals/site/` (Lane S).
+The Site Manager portal lives under `portals/site/` and uses project-scoped endpoints for site operations. The
+site-manager leave page reuses `LeavePage.tsx` in self-service mode through `hrms:leave_own`; requests are created for
+the signed-in manager's linked employee record. Self-service submissions notify the employee's linked direct manager;
+if no manager account is linked, HR users with `hrms:leave` are notified. This notification does not grant approval access.
 
 ### 3.1 Spec B screens (SITE-ATT-001…014): the first release
 
@@ -141,6 +144,7 @@ reused for daily-wage workers. Folder: `portals/site/` (Lane S).
 | (support) | Locations and activities | MISSING | S-2 | As HR or a Site Manager I want towers, floors, zones and construction activities so that attendance records the exact place of work. |
 | (support) | Assignments and delegation | MISSING | S-3 | As HR I want to assign a Site Manager to projects and sites, and as a Site Manager to delegate a supervisor, so that people only act where they are authorised. |
 | (support) | Invoice manpower verification | MISSING | S-17 | As a Site Manager I want to confirm a contractor's invoiced manpower so that HR can verify records against it. |
+| (self-service) | Own leave request and history | PARTIAL | Shared `LeavePage.tsx`; requires `hrms:leave_own` and a linked employee record. | As a Site Manager I want to apply for leave and see its status so that I can plan time away from site. |
 
 **Gap in my stories: SITE-ATT-012 Labour productivity.** It needs a record of work completed (quantity per activity per
 day). That data does not exist anywhere in the schema, and Spec A's "daily progress" screen (SITE-009) is the screen that
@@ -177,16 +181,15 @@ on:* S-5. *Later epic if the team wants to ship the first release without it.*
 
 ## 4. Labour Contractor portal
 
-Today there is **no** contractor login or screen. The contractor tab in `LabourPage.tsx` is an HR screen. Folder:
-`portals/contractor/` (Lane C). Contractor data comes from shared endpoints limited by the scope layer, so most screens are
-frontend only.
+The contractor portal lives under `portals/contractor/` (Lane C). Contractor accounts are linked to contractor records,
+and portal requests are scoped to those linked records.
 
 | Spec id | Screen | Status | Story | User story |
 |---|---|---|---|---|
 | (home) | Contractor home and no-access state | MISSING | C-1 | As a contractor user I want a home page that explains if my account is not linked to a contractor so that I know whom to contact. |
 | CTR-001 | Contractor dashboard | MISSING | C-2 | As a contractor I want worker, deployment, project, pending muster, approved wages and pending invoice figures so that I see my business at a glance. |
-| CTR-002 | My workers | MISSING | C-3 | As a contractor I want a list of my workers with trade, project, attendance and compliance so that I manage my workforce. |
-| CTR-003 | Register worker | MISSING | C-3 | As a contractor I want to submit a worker's details and documents so that HR can verify them. |
+| CTR-002 | My workers | PARTIAL | C-3 | As a contractor I want a table of my workers with trade, skill level, mobile and verification status so that I manage my workforce. |
+| CTR-003 | Register worker | PARTIAL | C-3 | As a contractor I want to submit a worker with an existing or custom trade so HR can verify the worker and approve a custom trade before it becomes available. |
 | CTR-004 | Worker deployment | MISSING | C-4 | As a contractor I want to see where each of my workers is deployed so that I know my site commitments. |
 | CTR-005 | Daily muster roll | MISSING | C-5 | As a contractor I want to view the muster rolls submitted for my workers so that I can check attendance before billing. |
 | CTR-006 | Attendance correction (dispute) | MISSING | C-6 | As a contractor I want to dispute a record with a reason and evidence so that HR reviews it. |
@@ -199,6 +202,10 @@ frontend only.
 | CTR-013 | Worker replacement | MISSING | C-10 | As a contractor I want to request a replacement worker with a reason and date so that deployment continues without gaps. |
 | CTR-014 | Contractor reports | MISSING | **not covered, see C-12 below** | As a contractor I want reports of attendance, hours, wages and invoice status by period, project and trade so that I can reconcile my books. |
 | CTR-015 | Contractor profile | MISSING | C-11 | As a contractor I want to view and update my contact details so that the company can reach me. |
+
+The worker form displays the contractor contact name when available, falling back to the contractor record name; submissions
+remain linked to that contractor record. A custom trade stays on the pending worker submission until HR verifies the worker,
+then it is created or reactivated in the organization's trade list.
 
 **New story C-12: Contractor reports (3 days, FE with BE 1)** covering CTR-014. Depends on C-5, C-7, H2-3. Filters: period,
 project, trade; output: worker count, attendance, hours, wages, invoice status; export to CSV. Scope-limited to the

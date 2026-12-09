@@ -59,6 +59,17 @@ class HrmsOpsRepository:
             )
         )
 
+    async def manager_user_for_employee(
+        self, organization_id: uuid.UUID, manager_id: uuid.UUID
+    ) -> uuid.UUID | None:
+        return await self.session.scalar(
+            select(Employee.user_id).where(
+                Employee.organization_id == organization_id,
+                Employee.id == manager_id,
+                Employee.status != "exited",
+            )
+        )
+
     async def get_shift(self, organization_id: uuid.UUID, shift_id: uuid.UUID) -> HrmsShift | None:
         return await self.session.scalar(
             select(HrmsShift).where(

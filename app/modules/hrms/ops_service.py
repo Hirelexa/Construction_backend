@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.modules.hrms.alerts import event_key, tell_hr, tell_user
 from app.modules.hrms.ops_models import (
     BiometricSyncBatch,
     HrmsAppraisal,
@@ -179,6 +180,11 @@ class HrmsOpsService:
             raise UnprocessableError(
                 "Your account is not linked to an active employee record. Ask HR to link it."
             )
+        manager_user_id = (
+            await self.repo.manager_user_for_employee(organization_id, employee.manager_id)
+            if employee.manager_id is not None
+            else None
+        )
         return await self._save_leave_request(
             organization_id,
             policy_id=data.policy_id,
@@ -190,6 +196,8 @@ class HrmsOpsService:
             end_date=data.end_date,
             days_count=data.days_count,
             reason=data.reason,
+            actor_user_id=user_id,
+            manager_user_id=manager_user_id,
         )
 
     async def _save_leave_request(
@@ -205,6 +213,8 @@ class HrmsOpsService:
         end_date: date,
         days_count: Decimal | None,
         reason: str | None,
+        actor_user_id: uuid.UUID | None = None,
+        manager_user_id: uuid.UUID | None = None,
     ) -> HrmsLeaveRequest:
         policy = await self.repo.get_leave_policy(organization_id, policy_id)
         if policy is None:
@@ -229,6 +239,35 @@ class HrmsOpsService:
             reason=reason,
         )
         await self.repo.add(row)
+        if actor_user_id is not None:
+            notification_body = (
+                f"{policy.name}: {start_date:%d %b %Y} to {end_date:%d %b %Y} ({days} days)"
+            )
+            key = event_key("leave-requested", row.id)
+            if manager_user_id is not None and manager_user_id != actor_user_id:
+                await tell_user(
+                    self.session,
+                    organization_id,
+                    manager_user_id,
+                    kind="leave_requested",
+                    title=f"Leave request from {employee_name}",
+                    body=notification_body,
+                    link="/hrms",
+                    key=key,
+                    actor=actor_user_id,
+                )
+            else:
+                await tell_hr(
+                    self.session,
+                    organization_id,
+                    "hrms:leave",
+                    kind="leave_requested",
+                    title="Leave request needs review",
+                    body=f"{employee_name} · {notification_body}",
+                    link="/hrms/leave",
+                    key=key,
+                    actor=actor_user_id,
+                )
         await self.session.commit()
         return row
 

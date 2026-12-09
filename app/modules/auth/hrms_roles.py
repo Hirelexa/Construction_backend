@@ -68,12 +68,15 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
     HrmsRole(
         key="site_manager",
         name="Site Manager",
-        description="Records daily labour attendance, adds workers, submits muster rolls.",
+        description=(
+            "Records daily labour attendance, submits muster rolls, and requests own leave."
+        ),
         permissions=_p(
             "worker_initiate",
             "allocation_manage",
             "attendance_record",
             "attendance_bulk",
+            "leave_own",
             "overtime_approve",
             "correction_initiate",
             "muster_generate",

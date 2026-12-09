@@ -1,7 +1,8 @@
 """Demo contract-workforce data for local development (``python -m app.cli seed-hrms-demo``).
 
 Creates trades, one contractor, three verified workers and one active work order with rates, so the
-HRMS screens have something to show. Safe to run twice: it does nothing if the demo trades exist.
+HRMS screens have something to show. Safe to run twice: existing demo data is not duplicated, and
+the seeded contractor keeps its intended demo name.
 Local use only: it writes straight to the tables, not through the services.
 """
 
@@ -39,6 +40,19 @@ async def seed_hrms_demo(session: AsyncSession, organization_id: uuid.UUID) -> s
         select(Trade.id).where(Trade.organization_id == organization_id, Trade.code == "MASON")
     )
     if existing is not None:
+        contractor = await session.scalar(
+            select(LabourContractor).where(
+                LabourContractor.organization_id == organization_id,
+                LabourContractor.contractor_code == "CT-DEMO",
+            )
+        )
+        if contractor is not None and contractor.name == "Apex Masonry":
+            contractor.name = "Anil Verma"
+            contractor.contact_person = "Anil Verma"
+            await session.commit()
+            return (
+                "Updated the demo contractor name to Anil Verma. The other demo data is unchanged."
+            )
         return "The HRMS demo data is already there. Nothing to do."
     project_id = await first_project_id(session, organization_id)
     if project_id is None:
@@ -51,8 +65,9 @@ async def seed_hrms_demo(session: AsyncSession, organization_id: uuid.UUID) -> s
     contractor = await repo.add(
         LabourContractor(
             organization_id=organization_id,
-            name="Apex Masonry",
+            name="Anil Verma",
             trade="Masonry",
+            contact_person="Anil Verma",
             status="active",
             contractor_code="CT-DEMO",
         )

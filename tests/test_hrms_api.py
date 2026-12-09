@@ -838,6 +838,75 @@ async def test_a_supervisor_enters_and_corrects_attendance_with_a_reason(api: As
     ).status_code == 422
 
 
+async def test_a_supervisor_bulk_enters_attendance_atomically(api: AsyncClient) -> None:
+    day = yesterday()
+    asha = await employee(api, "Asha Rao")
+    ravi = await employee(api, "Ravi Kumar")
+    sita = await employee(api, "Sita Rao")
+    body = {
+        "employee_ids": [asha["id"], ravi["id"]],
+        "check_in_at": at(day, 9),
+        "check_out_at": at(day, 17),
+        "reason": "Phones unavailable",
+    }
+    await ok(
+        await call(
+            api,
+            "POST",
+            "/hrms/attendance/manual",
+            ADMIN,
+            json={
+                "employee_id": asha["id"],
+                "check_in_at": at(day, 9),
+                "check_out_at": at(day, 17),
+                "reason": "Forgot to scan",
+            },
+        ),
+        201,
+    )
+
+    conflict = await call(api, "POST", "/hrms/attendance/manual/bulk", ADMIN, json=body)
+    assert conflict.status_code == 409
+    board = await ok(await call(api, "GET", f"/hrms/attendance/daily?date={day}", ADMIN))
+    by_name = {row["full_name"]: row for row in board["items"]}
+    assert by_name["Ravi Kumar"]["record_id"] is None
+
+    created = await ok(
+        await call(
+            api,
+            "POST",
+            "/hrms/attendance/manual/bulk",
+            ADMIN,
+            json={**body, "employee_ids": [ravi["id"], sita["id"]]},
+        ),
+        201,
+    )
+    assert len(created) == 2
+    assert {record["employee_id"] for record in created} == {ravi["id"], sita["id"]}
+    assert all(
+        record["source"] == "manual" and record["work_date"] == str(day) for record in created
+    )
+
+    assert (
+        await call(
+            api,
+            "POST",
+            "/hrms/attendance/manual/bulk",
+            VIEWER,
+            json={**body, "employee_ids": [ravi["id"], sita["id"]]},
+        )
+    ).status_code == 403
+    assert (
+        await call(
+            api,
+            "POST",
+            "/hrms/attendance/manual/bulk",
+            ADMIN,
+            json={**body, "employee_ids": [ravi["id"], ravi["id"]]},
+        )
+    ).status_code == 422
+
+
 async def test_the_daily_board_marks_everyone_including_the_absent(api: AsyncClient) -> None:
     day = yesterday()
     dept = await department(api)

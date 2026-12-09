@@ -511,12 +511,26 @@ async def test_viewer_can_apply_for_and_only_read_own_leave(client: AsyncClient)
     viewer_headers = await sign_in(client, "viewer@acme.test")
     viewer = await client.get("/api/v1/auth/me", headers=viewer_headers)
     assert viewer.status_code == 200, viewer.text
+    manager_headers = await sign_in(client, "pm@acme.test")
+    manager = await client.get("/api/v1/auth/me", headers=manager_headers)
+    assert manager.status_code == 200, manager.text
+    manager_employee = await client.post(
+        f"{BASE}/employees",
+        json={
+            "full_name": "HR Manager",
+            "email": "pm@acme.test",
+            "user_id": manager.json()["id"],
+            "joined_on": "2026-01-01",
+        },
+    )
+    assert manager_employee.status_code == 201, manager_employee.text
     employee = await client.post(
         f"{BASE}/employees",
         json={
             "full_name": "Suraz Employee",
             "email": "viewer@acme.test",
             "user_id": viewer.json()["id"],
+            "manager_id": manager_employee.json()["id"],
             "joined_on": "2026-01-01",
         },
     )
@@ -535,6 +549,13 @@ async def test_viewer_can_apply_for_and_only_read_own_leave(client: AsyncClient)
     assert own_request.status_code == 201, own_request.text
     assert own_request.json()["employee_code"] == employee.json()["employee_code"]
     assert own_request.json()["employee_name"] == "Suraz Employee"
+    manager_notifications = await client.get("/api/v1/notifications", headers=manager_headers)
+    assert manager_notifications.status_code == 200, manager_notifications.text
+    leave_notification = next(
+        item for item in manager_notifications.json()["items"] if item["kind"] == "leave_requested"
+    )
+    assert leave_notification["title"] == "Leave request from Suraz Employee"
+    assert leave_notification["link"] == "/hrms"
 
     other_request = await client.post(
         f"{BASE}/leave/requests",

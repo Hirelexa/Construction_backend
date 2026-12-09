@@ -88,6 +88,10 @@ class WorkerCreate(_In):
 class WorkerUpdate(_In):
     full_name: Name | None = None
     trade_id: uuid.UUID | None = None
+    custom_trade_name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+        | None
+    ) = None
     mobile: Mobile | None = None
     skill_level: Short | None = None
     gender: Short | None = None
@@ -100,9 +104,23 @@ class WorkerUpdate(_In):
     def _has_changes(self) -> "WorkerUpdate":
         if not self.model_fields_set:
             raise ValueError("Provide at least one field to update")
-        for field in ("full_name", "trade_id"):
+        for field in ("full_name",):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
+        if self.trade_id is not None and self.custom_trade_name is not None:
+            raise ValueError("Choose an existing trade or a custom trade, not both.")
+        if (
+            "trade_id" in self.model_fields_set
+            and self.trade_id is None
+            and not self.custom_trade_name
+        ):
+            raise ValueError("Provide a custom trade name when no trade is selected.")
+        if (
+            "custom_trade_name" in self.model_fields_set
+            and self.custom_trade_name is None
+            and self.trade_id is None
+        ):
+            raise ValueError("A worker must have an existing or custom trade.")
         return self
 
 
@@ -115,7 +133,8 @@ class WorkerRead(_Out):
     worker_code: str
     contractor_id: uuid.UUID
     full_name: str
-    trade_id: uuid.UUID
+    trade_id: uuid.UUID | None
+    custom_trade_name: str | None = None
     mobile: str | None
     skill_level: str | None
     gender: str | None

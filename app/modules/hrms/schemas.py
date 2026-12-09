@@ -383,10 +383,7 @@ class PunchResult(BaseModel):
     record: AttendanceRecordOut
 
 
-class ManualAttendance(Strict):
-    """A supervisor records a day for someone (a site worker with no phone, a forgotten scan)."""
-
-    employee_id: uuid.UUID
+class _ManualAttendanceFields(Strict):
     work_site_id: uuid.UUID | None = None
     check_in_at: datetime
     check_out_at: datetime | None = None
@@ -401,6 +398,18 @@ class ManualAttendance(Strict):
         if self.check_out_at is not None and self.check_out_at < self.check_in_at:
             raise ValueError("The check-out cannot be before the check-in.")
         return self
+
+
+class ManualAttendance(_ManualAttendanceFields):
+    """A supervisor records a day for someone (a site worker with no phone, a forgotten scan)."""
+
+    employee_id: uuid.UUID
+
+
+class ManualAttendanceBulk(_ManualAttendanceFields):
+    """A supervisor records the same manual attendance details for several employees."""
+
+    employee_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=200)]
 
 
 class AttendanceCorrection(Strict):

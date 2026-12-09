@@ -139,6 +139,8 @@ class SiteService:
             raise NotFoundError("Worker not found.")
         if worker.status != "active":
             raise UnprocessableError("Attendance can be recorded only for an active worker.")
+        if worker.trade_id is None:
+            raise UnprocessableError("Attendance cannot be recorded until HR assigns a trade.")
         allocation = await self.workforce.allocation_on(org, worker.id, data.work_date)
         if allocation is None:
             raise UnprocessableError("The worker is not allocated to a work order on this date.")

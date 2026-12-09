@@ -124,6 +124,10 @@ class ContractorWorker(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(f"status IN ({_sql_in(WORKER_STATUSES)})", name="status"),
         CheckConstraint("experience_years IS NULL OR experience_years >= 0", name="experience"),
         CheckConstraint(
+            "trade_id IS NOT NULL OR custom_trade_name IS NOT NULL",
+            name="trade_or_custom_trade",
+        ),
+        CheckConstraint(
             "num_nonnulls(id_encrypted, id_key_id, id_hash, id_last4) IN (0, 4)", name="id_sealed"
         ),
         UniqueConstraint("id", "organization_id", name="uq_contractor_workers_id_organization_id"),
@@ -166,7 +170,8 @@ class ContractorWorker(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     id_key_id: Mapped[int | None] = mapped_column(SmallInteger)
     id_hash: Mapped[str | None] = mapped_column(CHAR(64))
     id_last4: Mapped[str | None] = mapped_column(CHAR(4))
-    trade_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    trade_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    custom_trade_name: Mapped[str | None] = mapped_column(String(100))
     skill_level: Mapped[str | None] = mapped_column(String(30))
     experience_years: Mapped[Decimal | None] = mapped_column(Numeric(4, 1))
     statutory_uan: Mapped[str | None] = mapped_column(String(20))

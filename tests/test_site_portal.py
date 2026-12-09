@@ -99,6 +99,63 @@ async def test_a_site_manager_sees_their_scope_and_the_pick_lists(client: AsyncC
     assert outside.status_code == 404
 
 
+async def test_a_site_manager_leave_request_notifies_their_manager(client: AsyncClient) -> None:
+    admin_headers = dict(client.headers)
+    policy = await client.post(
+        f"{BASE}/leave/policies",
+        json={"name": "Casual Leave", "code": "CL", "annual_quota_days": "12.0"},
+    )
+    assert policy.status_code == 201, policy.text
+
+    admin = await client.get("/api/v1/auth/me")
+    assert admin.status_code == 200, admin.text
+    supervisor_employee = await client.post(
+        f"{BASE}/employees",
+        json={
+            "full_name": "HR Administrator",
+            "email": "admin@acme.test",
+            "user_id": admin.json()["id"],
+            "joined_on": "2026-01-01",
+        },
+    )
+    assert supervisor_employee.status_code == 201, supervisor_employee.text
+
+    manager_headers = await sign_in(client, "manager@acme.test")
+    manager = await client.get("/api/v1/auth/me", headers=manager_headers)
+    assert manager.status_code == 200, manager.text
+    site_manager_employee = await client.post(
+        f"{BASE}/employees",
+        json={
+            "full_name": "Site Manager",
+            "email": "manager@acme.test",
+            "user_id": manager.json()["id"],
+            "manager_id": supervisor_employee.json()["id"],
+            "joined_on": "2026-01-01",
+        },
+    )
+    assert site_manager_employee.status_code == 201, site_manager_employee.text
+
+    leave = await client.post(
+        f"{BASE}/leave/my-requests",
+        headers=manager_headers,
+        json={
+            "policy_id": policy.json()["id"],
+            "start_date": "2026-12-10",
+            "end_date": "2026-12-10",
+            "reason": "Personal leave",
+        },
+    )
+    assert leave.status_code == 201, leave.text
+
+    notifications = await client.get("/api/v1/notifications", headers=admin_headers)
+    assert notifications.status_code == 200, notifications.text
+    leave_notification = next(
+        item for item in notifications.json()["items"] if item["kind"] == "leave_requested"
+    )
+    assert leave_notification["title"] == "Leave request from Site Manager"
+    assert leave_notification["link"] == "/hrms"
+
+
 async def test_attendance_is_recorded_once_per_request_and_can_be_corrected(
     client: AsyncClient,
 ) -> None:
