@@ -37,7 +37,12 @@ from app.modules.auth.modules import MODULES
 from app.modules.auth.permissions import MEMBER
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext
-from app.modules.hrms.interface import contractor_exists, link_contractor_user, link_invited_user
+from app.modules.hrms.interface import (
+    contractor_exists,
+    ensure_hrms_employee,
+    link_contractor_user,
+    link_invited_user,
+)
 from app.modules.notifications.interface import notify
 from app.modules.projects.models import ProjectMembership
 
@@ -362,7 +367,12 @@ class InvitationService:
         except ConflictError as exc:  # the email became a user another way; nothing was used up
             raise InvalidInvitationError from exc
         user.last_login_at = now
-        await link_invited_user(self.session, organization_id, email, user.id)
+        if target_module_id == "hrms" and contractor_id is None:
+            # Everyone who joins HRMS on the organization's side is also one of its employees.
+            # A contractor's staff work for the contractor, so they get no employee record.
+            await ensure_hrms_employee(self.session, organization_id, email, display, user.id)
+        else:
+            await link_invited_user(self.session, organization_id, email, user.id)
         if target_module_id is not None and module_role_id is not None:
             membership = await self.session.scalar(
                 select(ModuleMembership).where(

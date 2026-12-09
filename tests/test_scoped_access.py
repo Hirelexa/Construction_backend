@@ -1,12 +1,33 @@
+import uuid
+
 import pytest
 
 from app.core.errors import NotFoundError
 from app.db.tenancy import bind_account, bind_tenant
+from app.modules.auth.models import ModuleMembership
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import IdentityService
 from app.modules.projects.schemas import ProjectCreate
 from app.modules.projects.service import ProjectService
 from tests.support import GOOD_PASSWORD, SYSTEM
+
+
+async def _grant_hrms(
+    repo: AuthRepository, account_id: uuid.UUID, organization_id: uuid.UUID, role: str
+) -> None:
+    """An organization role reaches HRMS only for the Administrator; anyone else is given an HRMS
+    role on purpose, as an administrator does in Module access."""
+    module_role = await repo.get_module_role(organization_id, "hrms", role)
+    assert module_role is not None
+    await repo.add_module_membership(
+        ModuleMembership(
+            account_id=account_id,
+            organization_id=organization_id,
+            module_id="hrms",
+            role_id=module_role.id,
+            status="active",
+        )
+    )
 
 
 async def test_one_account_can_join_two_organizations(
@@ -57,6 +78,7 @@ async def test_module_revocation_removes_module_access(
     await bind_account(identity.session, user.account_id)
     await bind_tenant(identity.session, organization.id)
     repo = AuthRepository(identity.session)
+    await _grant_hrms(repo, user.account_id, organization.id, "HR Manager")
     crm_before = await repo.module_permissions(user.account_id, organization.id, "crm")
     hrms_before = await repo.module_permissions(user.account_id, organization.id, "hrms")
     assert crm_before
@@ -84,6 +106,7 @@ async def test_available_modules_follow_active_module_roles(identity: IdentitySe
     await bind_tenant(identity.session, organization.id)
 
     repo = AuthRepository(identity.session)
+    await _grant_hrms(repo, user.account_id, organization.id, "HR Manager")
     access = await repo.module_permissions_by_module(user.account_id, organization.id)
     assert set(access) == {"crm", "hrms"}
     assert "hrms:view" in access["hrms"]
