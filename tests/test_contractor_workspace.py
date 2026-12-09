@@ -111,6 +111,14 @@ async def test_custom_trade_is_available_only_after_hr_verifies_worker(
     assert all(trade["name"] != "Tile setter" for trade in trades_before)
 
     back_to(client, admin_headers)
+    notifications = await client.get("/api/v1/notifications")
+    assert notifications.status_code == 200, notifications.text
+    assert any(
+        item["kind"] == "worker_submitted"
+        and item["link"] == "/hrms/workforce"
+        and "Mina Thomas" in (item["body"] or "")
+        for item in notifications.json()["items"]
+    )
     verified = await post(client, f"{WF}/workers/{worker['id']}/verify", {}, 200)
     assert verified["status"] == "active"
     assert verified["trade_id"] is not None

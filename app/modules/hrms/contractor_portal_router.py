@@ -461,6 +461,18 @@ async def register_contractor_worker(
         submitted_by_account=auth.account.id if auth.account is not None else None,
     )
     session.add(row)
+    trade_name = row.custom_trade_name or (trade.name if trade is not None else "Custom trade")
+    await tell_hr(
+        session,
+        auth.organization.id,
+        "hrms:worker_verify",
+        kind="worker_submitted",
+        title="Worker awaiting HR verification",
+        body=f"{row.worker_code}: {row.full_name} ({trade_name})",
+        link="/hrms/workforce",
+        key=event_key("worker-submitted", row.id),
+        actor=auth.user.id,
+    )
     try:
         await session.commit()
     except IntegrityError as exc:
