@@ -112,7 +112,7 @@ class WorkforceService:
     ) -> ContractorWorker:
         if await self.repo.contractor(org, data.contractor_id) is None:
             raise NotFoundError("Contractor not found.")
-        if await self.repo.get(Trade, org, data.trade_id) is None:
+        if data.trade_id is not None and await self.repo.get(Trade, org, data.trade_id) is None:
             raise NotFoundError("Trade not found.")
         if data.mobile and await self.repo.worker_by_mobile(org, data.mobile):
             raise ConflictError("A worker with this mobile number already exists.")

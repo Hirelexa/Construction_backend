@@ -67,7 +67,11 @@ IdNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=4,
 class WorkerCreate(_In):
     contractor_id: uuid.UUID
     full_name: Name
-    trade_id: uuid.UUID
+    trade_id: uuid.UUID | None = None
+    custom_trade_name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+        | None
+    ) = None
     mobile: Mobile | None = None
     skill_level: Short | None = None
     gender: Short | None = None
@@ -82,6 +86,12 @@ class WorkerCreate(_In):
     def _id_pair(self) -> "WorkerCreate":
         if (self.id_type is None) != (self.id_number is None):
             raise ValueError("id_type and id_number must be given together")
+        return self
+
+    @model_validator(mode="after")
+    def _trade_selection(self) -> "WorkerCreate":
+        if (self.trade_id is None) == (self.custom_trade_name is None):
+            raise ValueError("Select an existing trade or provide a custom trade, not both.")
         return self
 
 
