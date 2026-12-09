@@ -141,6 +141,14 @@ async def test_a_contractor_sees_their_own_workspace(
     assert len(detail["lines"]) == 1
     assert detail["lines"][0]["attendance_id"]  # what a dispute points at
 
+    # The locked day's attendance: hours are NUMERIC columns and come back as strings.
+    attendance = await client.get(f"{C}/attendance")
+    assert attendance.status_code == 200
+    rows = attendance.json()
+    assert rows["total"] == 1
+    assert rows["items"][0]["id"] == detail["lines"][0]["attendance_id"]
+    assert isinstance(rows["items"][0]["regular_hours"], str)
+
 
 async def test_a_contractor_never_sees_another_firms_data(
     client: AsyncClient, session: AsyncSession

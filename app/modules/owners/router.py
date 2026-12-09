@@ -37,6 +37,7 @@ from app.modules.auth.dependencies import (
     require_module_permission,
 )
 from app.modules.owners.booking_service import BookingOwnersService
+from app.modules.owners.common import RowsDep
 from app.modules.owners.communications import router as communications_router
 from app.modules.owners.contract_service import ContractService
 from app.modules.owners.contracts import PLACEHOLDERS
@@ -361,11 +362,11 @@ async def owner_dues(
     project_id: uuid.UUID,
     service: BookingsDep,
     auth: CurrentAuth,
+    rows: RowsDep,
     kind: Annotated[Literal["overdue", "due"], Query()] = "overdue",
     q: Annotated[str | None, Query(max_length=60)] = None,
     tower_id: Annotated[list[uuid.UUID] | None, Query()] = None,
     page: Annotated[int, Query(ge=1, le=10_000)] = 1,
-    rows: Annotated[Literal[20, 50, 100], Query()] = 20,
 ) -> DuesPage:
     """Overdue units (unpaid demand invoices past their due date) or due units (still to come),
     one row per unit with what is outstanding and the oldest due date."""

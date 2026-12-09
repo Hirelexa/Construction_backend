@@ -27,7 +27,7 @@ from app.modules.auth.dependencies import (
     CurrentAuth,
     require_permission,
 )
-from app.modules.owners.common import audit
+from app.modules.owners.common import RowsDep, audit
 from app.modules.owners.export import MAX_EXPORT_ROWS, MEDIA_TYPES, ExportFormat, export_stream
 from app.modules.owners.models import OwnerCommunication
 from app.modules.sales.models import Booking
@@ -488,6 +488,7 @@ async def communications_report(
     project_id: uuid.UUID,
     service: ServiceDep,
     auth: CurrentAuth,
+    rows: RowsDep,
     channel: Annotated[Channel, Query()] = "email",
     tab: Annotated[Tab, Query()] = "all",
     q: Annotated[str | None, Query(max_length=60)] = None,
@@ -496,7 +497,6 @@ async def communications_report(
     date_from: date | None = None,
     date_to: date | None = None,
     page: Annotated[int, Query(ge=1, le=10_000)] = 1,
-    rows: Annotated[Literal[20, 50, 100], Query()] = 20,
 ) -> CommunicationReport:
     """The reports and the list for one channel. The numbers follow the filters (not the tab)."""
     return await service.report(

@@ -1305,3 +1305,14 @@ async def test_without_a_bucket_every_file_is_streamed(
     assert (
         await call(api, "GET", site.path(f"/documents/{brochure}/download"), ADMIN)
     ).status_code == 200
+
+
+async def test_dues_and_communications_take_a_page_size_from_the_query_string(
+    api: AsyncClient, site: inv.Site
+) -> None:
+    # A query string is text: "20" must be read as the page size 20, not refused as not 20.
+    for path in ("/owner-dues", "/owner-communications"):
+        for rows in (20, 50, 100):
+            page = await ok(await call(api, "GET", site.path(f"{path}?page=1&rows={rows}"), PM))
+            assert page["rows"] == rows
+        assert (await call(api, "GET", site.path(f"{path}?rows=30"), PM)).status_code == 422
