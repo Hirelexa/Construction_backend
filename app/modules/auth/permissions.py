@@ -94,6 +94,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "payment_coordinate",
         "sensitive_view",
         "sensitive_reveal",
+        "progress_record",
+        "handover_manage",
         # The module head: invites people into HRMS and gives them HRMS roles.
         "access_manage",
     ),

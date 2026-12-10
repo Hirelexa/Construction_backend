@@ -264,6 +264,8 @@ class AllocationCreate(_In):
     work_order_id: uuid.UUID
     work_site_id: uuid.UUID | None = None
     shift_id: uuid.UUID | None = None
+    default_activity_id: uuid.UUID | None = None
+    default_location_id: uuid.UUID | None = None
     start_date: date
     end_date: date | None = None
     override_reason: (
@@ -278,6 +280,17 @@ class AllocationCreate(_In):
         return self
 
 
+class AllocationUpdate(_In):
+    default_activity_id: uuid.UUID | None = None
+    default_location_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _has_changes(self) -> "AllocationUpdate":
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one field to update")
+        return self
+
+
 class AllocationEnd(_In):
     end_date: date
 
@@ -289,6 +302,8 @@ class AllocationRead(_Out):
     work_site_id: uuid.UUID | None
     work_order_id: uuid.UUID
     shift_id: uuid.UUID | None
+    default_activity_id: uuid.UUID | None = None
+    default_location_id: uuid.UUID | None = None
     start_date: date
     end_date: date | None
     status: str

@@ -62,6 +62,7 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
             "payment_coordinate",
             "sensitive_view",
             "sensitive_reveal",
+            "progress_record",
             "access_manage",
         ),
     ),
@@ -82,6 +83,8 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
             "muster_generate",
             "muster_view",
             "invoice_verify_manpower",
+            "progress_record",
+            "handover_manage",
         ),
     ),
     HrmsRole(

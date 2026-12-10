@@ -23,6 +23,7 @@ from app.modules.hrms.workforce_schemas import (
     AllocationCreate,
     AllocationEnd,
     AllocationRead,
+    AllocationUpdate,
     ContractorUserRead,
     DocumentCreate,
     DocumentDecision,
@@ -644,6 +645,28 @@ async def end_allocation(
         caller.organization_id,
         allocation_id,
         body.end_date,
+        Audit(session, caller),
+        scope=await site_scope(session, caller),
+    )
+    return AllocationRead.model_validate(row)
+
+
+@router.patch(
+    "/allocations/{allocation_id}",
+    response_model=AllocationRead,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def update_allocation(
+    allocation_id: uuid.UUID,
+    caller: AllocatorDep,
+    session: SessionDep,
+    service: ServiceDep,
+    body: AllocationUpdate,
+) -> AllocationRead:
+    row = await service.update_allocation_defaults(
+        caller.organization_id,
+        allocation_id,
+        body,
         Audit(session, caller),
         scope=await site_scope(session, caller),
     )

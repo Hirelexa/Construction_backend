@@ -14,7 +14,7 @@ from app.modules.hrms.audit import Audit
 from app.modules.hrms.labour_safety_models import MusterRoll
 from app.modules.hrms.scope import SiteScope
 from app.modules.hrms.sealed import FieldVault, SealedError
-from app.modules.hrms.site_models import WorkerAttendance
+from app.modules.hrms.site_models import ConstructionActivity, SiteLocation, WorkerAttendance
 from app.modules.hrms.workforce_models import (
     ContractorWorker,
     ContractorWorkerDocument,
@@ -26,6 +26,7 @@ from app.modules.hrms.workforce_models import (
 from app.modules.hrms.workforce_repository import WorkforceRepository
 from app.modules.hrms.workforce_schemas import (
     AllocationCreate,
+    AllocationUpdate,
     DocumentCreate,
     InboxCounts,
     RateCreate,
@@ -578,6 +579,13 @@ class WorkforceService:
             work_order.end_date is not None and data.start_date > work_order.end_date
         ):
             raise UnprocessableError("The allocation starts outside the work order's dates.")
+        await self._validate_allocation_defaults(
+            org,
+            project_id=work_order.project_id,
+            work_site_id=data.work_site_id,
+            activity_id=data.default_activity_id,
+            location_id=data.default_location_id,
+        )
         overridden = False
         if work_order.authorised_manpower and (
             await self.repo.active_allocation_count(org, work_order.id)
@@ -629,6 +637,72 @@ class WorkforceService:
         row.end_date = end_date
         row.status = "ended"
         await audit("Allocation ended", str(end_date), row.id, "allocation")
+        await self.session.commit()
+        return row
+
+    async def _validate_allocation_defaults(
+        self,
+        org: uuid.UUID,
+        *,
+        project_id: uuid.UUID,
+        work_site_id: uuid.UUID | None,
+        activity_id: uuid.UUID | None,
+        location_id: uuid.UUID | None,
+    ) -> None:
+        if activity_id is not None:
+            activity = await self.session.scalar(
+                select(ConstructionActivity).where(
+                    ConstructionActivity.id == activity_id,
+                    ConstructionActivity.organization_id == org,
+                    ConstructionActivity.project_id == project_id,
+                    ConstructionActivity.status == "active",
+                )
+            )
+            if activity is None:
+                raise UnprocessableError(
+                    "The selected activity is not active for this work order's project."
+                )
+        if location_id is not None:
+            location = await self.session.scalar(
+                select(SiteLocation).where(
+                    SiteLocation.id == location_id,
+                    SiteLocation.organization_id == org,
+                )
+            )
+            if location is None or (
+                work_site_id is not None and location.work_site_id != work_site_id
+            ):
+                raise UnprocessableError(
+                    "The selected location does not belong to the deployment's work site."
+                )
+
+    async def update_allocation_defaults(
+        self,
+        org: uuid.UUID,
+        allocation_id: uuid.UUID,
+        data: AllocationUpdate,
+        audit: Audit,
+        *,
+        scope: SiteScope,
+    ) -> WorkerAllocation:
+        row = await self.repo.get(WorkerAllocation, org, allocation_id)
+        if row is None or not scope.allows(row.project_id, row.work_site_id):
+            raise NotFoundError("Allocation not found.")
+        if row.status != "active":
+            raise ConflictError("Only active deployments can be updated.")
+        changes = data.model_dump(exclude_unset=True)
+        activity_id = changes.get("default_activity_id", row.default_activity_id)
+        location_id = changes.get("default_location_id", row.default_location_id)
+        await self._validate_allocation_defaults(
+            org,
+            project_id=row.project_id,
+            work_site_id=row.work_site_id,
+            activity_id=activity_id,
+            location_id=location_id,
+        )
+        for field, value in changes.items():
+            setattr(row, field, value)
+        await audit("Deployment activity updated", str(row.id), row.id, "allocation")
         await self.session.commit()
         return row
 
