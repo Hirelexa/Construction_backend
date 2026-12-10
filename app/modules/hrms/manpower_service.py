@@ -488,6 +488,17 @@ class ManpowerService:
             offset=offset,
         )
 
+    async def plan_projects(self, org: uuid.UUID, scope: SiteScope) -> list[SiteOption]:
+        """The projects the caller may plan or request for (every project for HR)."""
+        filters: list[Any] = [Project.organization_id == org]
+        allowed = scope.project_ids()
+        if allowed is not None:
+            filters.append(Project.id.in_(allowed))
+        rows = await self.session.execute(
+            select(Project.id, Project.name).where(*filters).order_by(Project.name).limit(200)
+        )
+        return [SiteOption(id=row_id, name=name) for row_id, name in rows.all()]
+
     async def plan_options(
         self, org: uuid.UUID, scope: SiteScope, project_id: uuid.UUID
     ) -> PlanOptions:

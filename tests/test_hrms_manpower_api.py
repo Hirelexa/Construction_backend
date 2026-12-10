@@ -287,6 +287,8 @@ async def test_plan_options_list_the_projects_sites_activities_and_shifts(
     assert [s["name"] for s in options["sites"]] == ["Gate 1"]
     assert [s["name"] for s in options["shifts"]] == ["Day"]
     assert options["activities"] == []
+    projects = (await client.get(f"{PLANS}/projects")).json()
+    assert [p["name"] for p in projects] == ["Cedar"]
 
 
 async def test_an_approved_transfer_ends_the_old_allocation_and_starts_the_new_one(

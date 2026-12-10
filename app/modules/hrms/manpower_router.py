@@ -27,6 +27,7 @@ from app.modules.hrms.manpower_schemas import (
     RequisitionDecision,
     RequisitionRead,
     RequisitionStatus,
+    SiteOption,
     TransferCreate,
     TransferDecision,
     TransferRead,
@@ -110,6 +111,14 @@ async def plan_coverage(
         limit=page.limit,
         offset=page.offset,
     )
+
+
+@router.get("/manpower-plans/projects", response_model=list[SiteOption])
+async def plan_projects(
+    caller: EitherDep, session: SessionDep, service: ServiceDep
+) -> list[SiteOption]:
+    """Projects for the plan and request forms: every project for HR, assigned ones otherwise."""
+    return await service.plan_projects(caller.organization_id, await site_scope(session, caller))
 
 
 @router.get("/manpower-plans/options", response_model=PlanOptions, responses=NOT_FOUND)
