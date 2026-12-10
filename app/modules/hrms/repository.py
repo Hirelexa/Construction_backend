@@ -89,7 +89,7 @@ SELECT x.id, x.title, x.department_id, d.name AS department_name,
               WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
               ORDER BY lower(p.name), p.id) AS project_names,
        x.openings, x.employment_type, x.description, x.status,
-       x.opened_on, x.closed_on,
+       x.opened_on, x.closed_on, x.share_token, x.job_boards, x.board_statuses,
        (SELECT count(*) FROM candidates c WHERE c.position_id = x.id
           AND c.organization_id = x.organization_id AND c.stage = 'hired') AS hired,
        (SELECT count(*) FROM candidates c WHERE c.position_id = x.id
@@ -474,6 +474,31 @@ class HrmsRepository:
         return await self._one(
             f"{POSITION_SELECT} WHERE x.organization_id = :org AND x.id = :id",
             {"org": org, "id": position_id},
+        )
+
+    async def public_position_by_token(self, share_token: str) -> Row | None:
+        return await self._one(
+            """
+            SELECT x.id, x.organization_id, o.name AS organization_name,
+                   x.title, d.name AS department_name,
+                   ARRAY(SELECT pp.project_id FROM position_projects pp
+                           JOIN projects p ON p.id = pp.project_id
+                            AND p.organization_id = pp.organization_id
+                          WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
+                          ORDER BY lower(p.name), p.id) AS project_ids,
+                   ARRAY(SELECT p.name FROM position_projects pp
+                           JOIN projects p ON p.id = pp.project_id
+                            AND p.organization_id = pp.organization_id
+                          WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
+                          ORDER BY lower(p.name), p.id) AS project_names,
+                   x.openings, x.employment_type, x.description, x.status, x.opened_on
+              FROM positions x
+              JOIN departments d ON d.id = x.department_id
+               AND d.organization_id = x.organization_id
+              JOIN organizations o ON o.id = x.organization_id
+             WHERE x.share_token = :token
+            """,
+            {"token": share_token},
         )
 
     async def hired_count(self, org: uuid.UUID, position_id: uuid.UUID) -> int:

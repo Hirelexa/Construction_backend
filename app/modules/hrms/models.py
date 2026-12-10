@@ -5,6 +5,7 @@ Every table carries ``organization_id``, and every parent link is a composite fo
 organization. Row level security backs the repository filters.
 """
 
+import secrets
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -30,6 +31,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -206,6 +208,15 @@ class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(Text, server_default="open")
     opened_on: Mapped[date] = mapped_column(Date, server_default=func.current_date())
     closed_on: Mapped[date | None] = mapped_column(Date)
+    share_token: Mapped[str] = mapped_column(
+        Text, nullable=False, unique=True, default=lambda: secrets.token_urlsafe(16)
+    )
+    job_boards: Mapped[list[str]] = mapped_column(
+        JSONB, server_default="[]", default=list, nullable=False
+    )
+    board_statuses: Mapped[dict[str, str]] = mapped_column(
+        JSONB, server_default="{}", default=dict, nullable=False
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )

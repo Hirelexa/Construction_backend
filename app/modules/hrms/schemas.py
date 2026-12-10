@@ -279,6 +279,9 @@ class LinkableUser(BaseModel):
 # --- recruitment ------------------------------------------------------------------------------
 
 
+JobBoard = Literal["indeed", "naukri", "linkedin", "other"]
+
+
 class PositionCreate(Strict):
     department_id: uuid.UUID
     title: Name
@@ -286,6 +289,7 @@ class PositionCreate(Strict):
     employment_type: EmploymentType = "full_time"
     project_ids: ProjectIds = Field(default_factory=list)
     description: LongText | None = None
+    job_boards: list[JobBoard] = Field(default_factory=list)
 
 
 class PositionUpdate(Strict):
@@ -295,6 +299,11 @@ class PositionUpdate(Strict):
     project_ids: ProjectIds | None = None  # the full list; null or [] means no project
     description: LongText | None = None
     status: PositionStatus | None = None
+    job_boards: list[JobBoard] | None = None
+
+
+class PositionPublishRequest(Strict):
+    boards: list[JobBoard] = Field(min_length=1)
 
 
 class PositionOut(BaseModel):
@@ -309,6 +318,9 @@ class PositionOut(BaseModel):
     status: PositionStatus
     opened_on: date
     closed_on: date | None
+    share_token: str
+    job_boards: list[str] = Field(default_factory=list)
+    board_statuses: dict[str, str] = Field(default_factory=dict)
     hired: int
     in_pipeline: int  # candidates still in play (not hired, not rejected)
     candidates: int
@@ -317,6 +329,37 @@ class PositionOut(BaseModel):
     @classmethod
     def _projects(cls, data: Any) -> Any:
         return _with_projects(data)
+
+
+class PublicPositionRead(BaseModel):
+    id: uuid.UUID
+    title: str
+    department_name: str
+    organization_name: str
+    employment_type: EmploymentType
+    openings: int
+    projects: list[ProjectRef]
+    description: str | None
+    opened_on: date
+    status: PositionStatus
+
+    @model_validator(mode="before")
+    @classmethod
+    def _projects(cls, data: Any) -> Any:
+        return _with_projects(data)
+
+
+class PublicCandidateApply(Strict):
+    full_name: Name
+    email: Annotated[str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
+    phone: Annotated[str, Field(min_length=5, max_length=20, pattern=r"^[0-9+\-\s()]+$")]
+    notes: LongText | None = None
+
+
+class PublicApplyResponse(BaseModel):
+    candidate_id: uuid.UUID
+    position_title: str
+    message: str
 
 
 class CandidateCreate(Strict):

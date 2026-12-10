@@ -40,6 +40,9 @@ from app.modules.hrms.schemas import (
     PositionCreate,
     PositionOut,
     PositionUpdate,
+    PublicApplyResponse,
+    PublicCandidateApply,
+    PublicPositionRead,
 )
 from app.modules.hrms.sealed import FieldVault, SealedError
 
@@ -643,6 +646,8 @@ class HrmsService(HrmsBase):
             openings=data.openings,
             employment_type=data.employment_type,
             description=data.description,
+            job_boards=list(data.job_boards),
+            board_statuses={b: "pending_api_config" for b in data.job_boards},
             created_by=ctx.user.id,
             opened_on=_today(),
         )
@@ -681,6 +686,13 @@ class HrmsService(HrmsBase):
                 setattr(position, name, getattr(data, name))
         if "project_ids" in sent:
             await self.repo.set_position_projects(org, position.id, data.project_ids or [])
+        if "job_boards" in sent:
+            boards = [str(b) for b in (data.job_boards or [])]
+            position.job_boards = boards
+            existing_statuses = dict(position.board_statuses or {})
+            position.board_statuses = {
+                b: existing_statuses.get(b, "pending_api_config") for b in boards
+            }
         if "openings" in sent and data.openings is not None:
             if data.openings < hired:
                 raise UnprocessableError(f"{hired} people are already hired for this position.")
@@ -731,6 +743,65 @@ class HrmsService(HrmsBase):
         if row is None:
             raise NotFoundError("Candidate not found.")
         return CandidateOut.model_validate(dict(row))
+
+    async def publish_position(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        position_id: uuid.UUID,
+        boards: list[str],
+    ) -> PositionOut:
+        org = ctx.organization.id
+        position = await self.repo.position(org, position_id)
+        if position is None:
+            raise NotFoundError("Position not found.")
+        merged = list(dict.fromkeys([*(position.job_boards or []), *boards]))
+        statuses = dict(position.board_statuses or {})
+        for b in boards:
+            statuses[b] = "pending_api_config"
+        position.job_boards = merged
+        position.board_statuses = statuses
+        await self._audit(
+            ctx,
+            client,
+            "Position job boards queued",
+            f"{position.title}: {', '.join(boards)}",
+            position.id,
+            "position",
+        )
+        await self._commit()
+        return await self._position_out(org, position.id)
+
+    async def public_position(self, share_token: str) -> PublicPositionRead:
+        row = await self.repo.public_position_by_token(share_token)
+        if row is None or row._mapping["status"] != "open":
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        return PublicPositionRead.model_validate(dict(row._mapping))
+
+    async def public_apply(
+        self, share_token: str, data: PublicCandidateApply
+    ) -> PublicApplyResponse:
+        row = await self.repo.public_position_by_token(share_token)
+        if row is None or row._mapping["status"] != "open":
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        m = row._mapping
+        candidate = Candidate(
+            organization_id=m["organization_id"],
+            position_id=m["id"],
+            full_name=data.full_name,
+            email=data.email,
+            phone=data.phone,
+            source="share_link",
+            stage="applied",
+            notes=data.notes,
+        )
+        self.session.add(candidate)
+        await self._commit()
+        return PublicApplyResponse(
+            candidate_id=candidate.id,
+            position_title=m["title"],
+            message="Application submitted successfully.",
+        )
 
     async def create_candidate(
         self, ctx: AuthContext, client: ClientInfo, data: CandidateCreate

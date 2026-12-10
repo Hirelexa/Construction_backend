@@ -67,8 +67,12 @@ from app.modules.hrms.schemas import (
     MyAttendance,
     PositionCreate,
     PositionOut,
+    PositionPublishRequest,
     PositionStatus,
     PositionUpdate,
+    PublicApplyResponse,
+    PublicCandidateApply,
+    PublicPositionRead,
     Punch,
     PunchResult,
     WorkerKind,
@@ -340,6 +344,42 @@ async def update_position(
     client: ClientDep,
 ) -> PositionOut:
     return await service.update_position(auth, client, position_id, data)
+
+
+@router.post(
+    "/positions/{position_id}/publish",
+    response_model=PositionOut,
+    dependencies=[Recruiter],
+)
+async def publish_position(
+    position_id: uuid.UUID,
+    data: PositionPublishRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> PositionOut:
+    return await service.publish_position(auth, client, position_id, list(data.boards))
+
+
+@router.get(
+    "/public/positions/{share_token}",
+    response_model=PublicPositionRead,
+    responses={404: {"model": ErrorResponse}},
+)
+async def get_public_position(share_token: str, service: ServiceDep) -> PublicPositionRead:
+    return await service.public_position(share_token)
+
+
+@router.post(
+    "/public/positions/{share_token}/apply",
+    response_model=PublicApplyResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={404: {"model": ErrorResponse}},
+)
+async def apply_public_position(
+    share_token: str, data: PublicCandidateApply, service: ServiceDep
+) -> PublicApplyResponse:
+    return await service.public_apply(share_token, data)
 
 
 @router.get("/candidates", response_model=CandidatePage, dependencies=[Viewer])
