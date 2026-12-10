@@ -166,8 +166,8 @@ on:* S-5. *Later epic if the team wants to ship the first release without it.*
 | SITE-004 | Attendance verification | MISSING | replaced by SITE-ATT-007 | S-9 |
 | SITE-005 | Muster roll approval | MISSING | replaced by SITE-ATT-009 | S-13…S-15 |
 | SITE-008 | Overtime approval | MISSING | replaced by SITE-ATT-008 | S-10 |
-| SITE-006 | Manpower request | MISSING | later | later |
-| SITE-007 | Worker transfer | MISSING | later | later |
+| SITE-006 | Manpower request | DONE | `portals/site/ManpowerRequestsPage.tsx`: shortages on own sites, request workers; HR decides in Workers & deployments > Requisitions (`/hrms/manpower-requisitions`) | done |
+| SITE-007 | Worker transfer | DONE | `portals/site/TransfersPage.tsx`: move a deployed worker to an active work order of the same contractor; HR approves in Workers & deployments > Transfers (`/hrms/workforce/transfers`) | done |
 | SITE-009 | Daily progress | MISSING | becomes S-18 | S-18 |
 | SITE-010 | Timesheet verification | PARTIAL | `TimesheetsPage.tsx` approves timesheets, not site scoped | later |
 | SITE-011 | Safety checklist | MISSING | later | later |
