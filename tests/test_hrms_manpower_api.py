@@ -79,7 +79,8 @@ async def assign_manager(client: AsyncClient, world: World, site_id: str) -> Non
 
 async def second_order(
     client: AsyncClient, contractor_id: str, number: str, name: str
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """A new project with one site and an active work order of ``contractor_id``."""
     project = await post(client, PROJECTS, {"name": name, "status": "active"})
     order = await post(
         client,
@@ -93,7 +94,12 @@ async def second_order(
         },
     )
     await post(client, f"{WF}/work-orders/{order['id']}/activate", {}, 200)
-    return project, order
+    site = await post(
+        client,
+        f"{BASE}/work-sites",
+        {"project_id": project["id"], "name": f"{name} gate", "latitude": 1, "longitude": 1},
+    )
+    return project, order, site["id"]
 
 
 def plan_body(world: World, **extra: Any) -> dict[str, Any]:
@@ -201,7 +207,7 @@ async def test_a_site_manager_sees_and_requests_only_for_their_own_site(
     }
     elsewhere = await client.post(REQS, json={**request, "work_site_id": tower})
     assert elsewhere.status_code == 403
-    assert (await client.post(REQS, json=request)).status_code == 403  # project wide
+    assert (await client.post(REQS, json=request)).status_code == 422  # a site is required
     created = await post(client, REQS, {**request, "work_site_id": gate})
     assert (created["status"], created["trade_name"], created["work_site_name"]) == (
         "pending",
@@ -229,6 +235,7 @@ async def test_hr_approves_rejects_and_fulfils_requisitions(client: AsyncClient)
     world = await build_world(client, allocate=False)
     body = {
         "project_id": world.project["id"],
+        "work_site_id": await make_site(client, world),
         "trade_id": world.trade["id"],
         "required_count": 2,
         "needed_from": today().isoformat(),
@@ -266,21 +273,28 @@ async def test_hr_approves_rejects_and_fulfils_requisitions(client: AsyncClient)
 
 async def allocations_of(client: AsyncClient, worker_id: str) -> dict[str, dict[str, Any]]:
     rows = (await client.get(f"{WF}/allocations", params={"worker_id": worker_id})).json()
-    return {r["work_order_id"]: r for r in rows["items"]}
+    return {r["id"]: r for r in rows["items"]}
+
+
+async def test_plan_options_list_the_projects_sites_activities_and_shifts(
+    client: AsyncClient,
+) -> None:
+    world = await build_world(client, allocate=False)
+    await make_site(client, world)
+    options = (
+        await client.get(f"{PLANS}/options", params={"project_id": world.project["id"]})
+    ).json()
+    assert [s["name"] for s in options["sites"]] == ["Gate 1"]
+    assert [s["name"] for s in options["shifts"]] == ["Day"]
+    assert options["activities"] == []
 
 
 async def test_an_approved_transfer_ends_the_old_allocation_and_starts_the_new_one(
     client: AsyncClient,
 ) -> None:
-    world = await build_world(client)
-    allocation: dict[str, Any] = world.allocation  # type: ignore[attr-defined]
-    oak, order = await second_order(client, world.contractor["id"], "WO-002", "Oak")
-    oak_site = (
-        await client.post(
-            f"{BASE}/work-sites",
-            json={"project_id": oak["id"], "name": "Oak gate", "latitude": 1, "longitude": 1},
-        )
-    ).json()["id"]
+    world = await build_world(client, allocate=False)
+    allocation = await allocate_to(client, world, await make_site(client, world))
+    _, order, oak_site = await second_order(client, world.contractor["id"], "WO-002", "Oak")
 
     deployed = (await client.get(f"{TRANSFERS}/deployed")).json()
     assert [d["worker_name"] for d in deployed["items"]] == ["Ravi Kumar"]
@@ -300,13 +314,15 @@ async def test_an_approved_transfer_ends_the_old_allocation_and_starts_the_new_o
     }
     backdated = {**body, "effective_date": (today() - timedelta(days=1)).isoformat()}
     assert (await client.post(TRANSFERS, json=backdated)).status_code == 422
+    no_site = {k: v for k, v in body.items() if k != "to_site_id"}
+    assert (await client.post(TRANSFERS, json=no_site)).status_code == 422
     transfer = await post(client, TRANSFERS, body)
     assert (transfer["status"], transfer["to_project_name"], transfer["to_site_name"]) == (
         "requested",
         "Oak",
         "Oak gate",
     )
-    assert transfer["from_work_order_no"] == "WO-001"
+    assert (transfer["from_work_order_no"], transfer["from_site_name"]) == ("WO-001", "Gate 1")
     assert (await client.post(TRANSFERS, json=body)).status_code == 409  # one open at a time
     assert (await client.get(f"{TRANSFERS}/deployed")).json()["items"][0]["transfer_open"]
 
@@ -314,17 +330,16 @@ async def test_an_approved_transfer_ends_the_old_allocation_and_starts_the_new_o
         client, f"{TRANSFERS}/{transfer['id']}/decision", {"decision": "approve"}, 200
     )
     assert approved["status"] == "approved"
-    assert approved["to_allocation_id"] is not None
     rows = await allocations_of(client, world.worker["id"])
-    old, new = rows[world.work_order["id"]], rows[order["id"]]
+    old, new = rows[allocation["id"]], rows[approved["to_allocation_id"]]
     assert old["end_date"] == (effective - timedelta(days=1)).isoformat()
     assert old["status"] == "active"  # still on site until the day before
-    assert (new["start_date"], new["status"], new["work_site_id"]) == (
+    assert (new["start_date"], new["status"], new["work_site_id"], new["work_order_id"]) == (
         effective.isoformat(),
         "active",
         oak_site,
+        order["id"],
     )
-    assert new["id"] == approved["to_allocation_id"]
     again = await client.post(
         f"{TRANSFERS}/{transfer['id']}/decision", json={"decision": "approve"}
     )
@@ -332,75 +347,79 @@ async def test_an_approved_transfer_ends_the_old_allocation_and_starts_the_new_o
 
 
 async def test_a_transfer_from_today_ends_the_old_allocation_at_once(client: AsyncClient) -> None:
-    world = await build_world(client)
-    allocation: dict[str, Any] = world.allocation  # type: ignore[attr-defined]
-    site = await make_site(client, world)
+    world = await build_world(client, allocate=False)
+    allocation = await allocate_to(client, world, await make_site(client, world))
+    tower = await make_site(client, world, "Tower B")
     transfer = await post(
         client,
         TRANSFERS,
         {
             "from_allocation_id": allocation["id"],
             "to_work_order_id": world.work_order["id"],
-            "to_site_id": site,
+            "to_site_id": tower,
             "effective_date": today().isoformat(),
-            "reason": "Move to the gate",
+            "reason": "Move to the tower",
         },
     )
-    await post(client, f"{TRANSFERS}/{transfer['id']}/decision", {"decision": "approve"}, 200)
-    rows = (await client.get(f"{WF}/allocations", params={"worker_id": world.worker["id"]})).json()[
-        "items"
-    ]
-    by_id = {r["id"]: r for r in rows}
-    old = by_id[allocation["id"]]
+    approved = await post(
+        client, f"{TRANSFERS}/{transfer['id']}/decision", {"decision": "approve"}, 200
+    )
+    rows = await allocations_of(client, world.worker["id"])
+    old = rows[allocation["id"]]
     assert (old["status"], old["end_date"]) == (
         "ended",
         (today() - timedelta(days=1)).isoformat(),
     )
-    new = next(r for r in rows if r["id"] != allocation["id"])
-    assert (new["work_site_id"], new["start_date"]) == (site, today().isoformat())
+    new = rows[approved["to_allocation_id"]]
+    assert (new["work_site_id"], new["start_date"]) == (tower, today().isoformat())
+
+
+async def test_a_deployment_without_a_site_cannot_be_transferred(client: AsyncClient) -> None:
+    world = await build_world(client)  # deployed without a site
+    allocation: dict[str, Any] = world.allocation  # type: ignore[attr-defined]
+    _, order, oak_site = await second_order(client, world.contractor["id"], "WO-002", "Oak")
+    assert (await client.get(f"{TRANSFERS}/deployed")).json()["items"] == []
+    response = await client.post(
+        TRANSFERS,
+        json={
+            "from_allocation_id": allocation["id"],
+            "to_work_order_id": order["id"],
+            "to_site_id": oak_site,
+            "effective_date": today().isoformat(),
+            "reason": "Oak needs masons",
+        },
+    )
+    assert response.status_code == 422
 
 
 async def test_transfers_stay_with_the_same_contractor_and_need_hr(
     client: AsyncClient, session: AsyncSession
 ) -> None:
-    world = await build_world(client)
-    allocation: dict[str, Any] = world.allocation  # type: ignore[attr-defined]
+    world = await build_world(client, allocate=False)
     gate = await make_site(client, world)
-    other = await post(
-        client, f"{BASE}/labour/contractors", {"name": "Bright Builders", "trade": "Masonry"}
-    )
-    _, foreign = await second_order(client, other["id"], "WO-009", "Pine")
-    _, oak_order = await second_order(client, world.contractor["id"], "WO-002", "Oak")
+    allocation = await allocate_to(client, world, gate)
+    other = await post(client, f"{BASE}/labour/contractors", {"name": "Bright", "trade": "Masonry"})
+    _, foreign, pine_site = await second_order(client, other["id"], "WO-009", "Pine")
+    _, oak_order, oak_site = await second_order(client, world.contractor["id"], "WO-002", "Oak")
     body = {
         "from_allocation_id": allocation["id"],
         "to_work_order_id": foreign["id"],
+        "to_site_id": pine_site,
         "effective_date": (today() + timedelta(days=1)).isoformat(),
         "reason": "Short at Pine",
     }
     assert (await client.post(TRANSFERS, json=body)).status_code == 422
-    same_place = {**body, "to_work_order_id": world.work_order["id"]}
+    same_place = {**body, "to_work_order_id": world.work_order["id"], "to_site_id": gate}
     assert (await client.post(TRANSFERS, json=same_place)).status_code == 422
+    wrong_site = {**body, "to_work_order_id": oak_order["id"], "to_site_id": gate}
+    assert (await client.post(TRANSFERS, json=wrong_site)).status_code == 422
+    to_oak = {**body, "to_work_order_id": oak_order["id"], "to_site_id": oak_site}
 
-    # The site manager of the project raises one, cannot approve it, and may cancel it.
+    # The site manager of the gate raises one, cannot approve it, and may cancel it.
     await assign_manager(client, world, gate)
-    await post(client, f"{WF}/allocations/{allocation['id']}/end", {"end_date": str(WORK_DAY)}, 200)
-    moved = await post(
-        client,
-        f"{WF}/allocations",
-        {
-            "worker_id": world.worker["id"],
-            "work_order_id": world.work_order["id"],
-            "work_site_id": gate,
-            "start_date": today().isoformat(),
-        },
-    )
     await let_site_manager_request(session)
     admin = await as_user(client, "manager@acme.test")
-    raised = await post(
-        client,
-        TRANSFERS,
-        {**body, "from_allocation_id": moved["id"], "to_work_order_id": oak_order["id"]},
-    )
+    raised = await post(client, TRANSFERS, to_oak)
     refused = await client.post(
         f"{TRANSFERS}/{raised['id']}/decision", json={"decision": "approve"}
     )
@@ -412,12 +431,8 @@ async def test_transfers_stay_with_the_same_contractor_and_need_hr(
     assert cancelled["status"] == "cancelled"
     back(client, admin)
 
-    # HR rejects with a reason.
-    again = await post(
-        client,
-        TRANSFERS,
-        {**body, "from_allocation_id": moved["id"], "to_work_order_id": oak_order["id"]},
-    )
+    # HR rejects with a reason; nothing moves.
+    again = await post(client, TRANSFERS, to_oak)
     no_note = await client.post(f"{TRANSFERS}/{again['id']}/decision", json={"decision": "reject"})
     assert no_note.status_code == 422
     rejected = await post(
@@ -427,8 +442,5 @@ async def test_transfers_stay_with_the_same_contractor_and_need_hr(
         200,
     )
     assert rejected["status"] == "rejected"
-    rows = (await client.get(f"{WF}/allocations", params={"worker_id": world.worker["id"]})).json()[
-        "items"
-    ]
-    still = next(r for r in rows if r["id"] == moved["id"])
-    assert (still["status"], still["end_date"]) == ("active", None)  # nothing moved
+    still = (await allocations_of(client, world.worker["id"]))[allocation["id"]]
+    assert (still["status"], still["end_date"]) == ("active", None)

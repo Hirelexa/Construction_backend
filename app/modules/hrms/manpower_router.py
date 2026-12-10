@@ -19,6 +19,7 @@ from app.modules.hrms.manpower_schemas import (
     CoverageRead,
     DeployedWorker,
     PlanCreate,
+    PlanOptions,
     PlanRead,
     PlanStatus,
     PlanUpdate,
@@ -108,6 +109,16 @@ async def plan_coverage(
         work_site_id=work_site_id,
         limit=page.limit,
         offset=page.offset,
+    )
+
+
+@router.get("/manpower-plans/options", response_model=PlanOptions, responses=NOT_FOUND)
+async def plan_options(
+    caller: EitherDep, session: SessionDep, service: ServiceDep, project_id: uuid.UUID
+) -> PlanOptions:
+    """Sites in the caller's scope, activities and shifts, for the plan and request forms."""
+    return await service.plan_options(
+        caller.organization_id, await site_scope(session, caller), project_id
     )
 
 

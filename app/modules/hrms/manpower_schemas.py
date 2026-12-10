@@ -110,7 +110,7 @@ class CoverageRead(BaseModel):
 
 class RequisitionCreate(_In):
     project_id: uuid.UUID
-    work_site_id: uuid.UUID | None = None
+    work_site_id: uuid.UUID
     activity_id: uuid.UUID | None = None
     trade_id: uuid.UUID
     skill_level: SkillLevel | None = None
@@ -139,8 +139,8 @@ class RequisitionRead(_Out):
     id: uuid.UUID
     project_id: uuid.UUID
     project_name: str = ""
-    work_site_id: uuid.UUID | None
-    work_site_name: str | None = None
+    work_site_id: uuid.UUID
+    work_site_name: str = ""
     activity_id: uuid.UUID | None
     activity_name: str | None = None
     trade_id: uuid.UUID
@@ -168,7 +168,7 @@ class RequisitionRead(_Out):
 class TransferCreate(_In):
     from_allocation_id: uuid.UUID
     to_work_order_id: uuid.UUID
-    to_site_id: uuid.UUID | None = None
+    to_site_id: uuid.UUID
     effective_date: date
     reason: Words
 
@@ -197,10 +197,10 @@ class TransferRead(_Out):
     from_project_name: str = ""
     to_project_id: uuid.UUID
     to_project_name: str = ""
-    from_site_id: uuid.UUID | None
-    from_site_name: str | None = None
-    to_site_id: uuid.UUID | None
-    to_site_name: str | None = None
+    from_site_id: uuid.UUID
+    from_site_name: str = ""
+    to_site_id: uuid.UUID
+    to_site_name: str = ""
     from_work_order_no: str = ""
     to_work_order_id: uuid.UUID
     to_work_order_no: str = ""
@@ -249,3 +249,17 @@ class TransferTarget(BaseModel):
     start_date: date
     end_date: date | None
     sites: list[SiteOption]
+
+
+class ActivityOption(BaseModel):
+    id: uuid.UUID
+    code: str
+    name: str
+
+
+class PlanOptions(BaseModel):
+    """What a plan line or request of one project can point at."""
+
+    sites: list[SiteOption]
+    activities: list[ActivityOption]
+    shifts: list[SiteOption]

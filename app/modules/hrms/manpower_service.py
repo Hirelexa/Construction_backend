@@ -27,10 +27,12 @@ from app.modules.hrms.alerts import event_key, tell_hr, tell_site_managers
 from app.modules.hrms.audit import Audit
 from app.modules.hrms.manpower_models import ManpowerPlan, ManpowerRequisition, WorkerTransfer
 from app.modules.hrms.manpower_schemas import (
+    ActivityOption,
     CoverageLine,
     CoverageRead,
     DeployedWorker,
     PlanCreate,
+    PlanOptions,
     PlanRead,
     PlanUpdate,
     RequisitionCreate,
@@ -132,7 +134,7 @@ class ManpowerService:
             RequisitionRead.model_validate(r).model_copy(
                 update={
                     "project_name": projects.get(r.project_id, ""),
-                    "work_site_name": sites.get(r.work_site_id) if r.work_site_id else None,
+                    "work_site_name": sites.get(r.work_site_id, ""),
                     "activity_name": activities.get(r.activity_id) if r.activity_id else None,
                     "trade_name": trades.get(r.trade_id, ""),
                 }
@@ -193,8 +195,8 @@ class ManpowerService:
                         "worker_name": worker.full_name if worker else "",
                         "from_project_name": projects.get(r.from_project_id, ""),
                         "to_project_name": projects.get(r.to_project_id, ""),
-                        "from_site_name": sites.get(r.from_site_id) if r.from_site_id else None,
-                        "to_site_name": sites.get(r.to_site_id) if r.to_site_id else None,
+                        "from_site_name": sites.get(r.from_site_id, ""),
+                        "to_site_name": sites.get(r.to_site_id, ""),
                         "from_work_order_no": from_orders.get(r.from_allocation_id, ""),
                         "to_work_order_no": to_orders.get(r.to_work_order_id, ""),
                     }
@@ -486,6 +488,54 @@ class ManpowerService:
             offset=offset,
         )
 
+    async def plan_options(
+        self, org: uuid.UUID, scope: SiteScope, project_id: uuid.UUID
+    ) -> PlanOptions:
+        """The sites, activities and shifts a plan line or request of ``project_id`` can name."""
+        if not scope.allows(project_id):
+            raise NotFoundError("Project not found.")
+        sites = (
+            await self.session.scalars(
+                select(WorkSite)
+                .where(
+                    WorkSite.organization_id == org,
+                    WorkSite.project_id == project_id,
+                    WorkSite.is_active.is_(True),
+                )
+                .order_by(WorkSite.name)
+                .limit(200)
+            )
+        ).all()
+        activities = (
+            await self.session.scalars(
+                select(ConstructionActivity)
+                .where(
+                    ConstructionActivity.organization_id == org,
+                    ConstructionActivity.project_id == project_id,
+                    ConstructionActivity.status == "active",
+                )
+                .order_by(ConstructionActivity.code)
+                .limit(500)
+            )
+        ).all()
+        shifts = (
+            await self.session.scalars(
+                select(HrmsShift)
+                .where(HrmsShift.organization_id == org, HrmsShift.status == "active")
+                .order_by(HrmsShift.name)
+                .limit(100)
+            )
+        ).all()
+        return PlanOptions(
+            sites=[
+                SiteOption(id=site.id, name=site.name)
+                for site in sites
+                if _in_scope(scope, project_id, site.id)
+            ],
+            activities=[ActivityOption(id=a.id, code=a.code, name=a.name) for a in activities],
+            shifts=[SiteOption(id=shift.id, name=shift.name) for shift in shifts],
+        )
+
     # ---- manpower requisitions -----------------------------------------------------------------
 
     async def _requisition(self, org: uuid.UUID, requisition_id: uuid.UUID) -> ManpowerRequisition:
@@ -660,6 +710,8 @@ class ManpowerService:
             WorkerAllocation.organization_id == org,
             WorkerAllocation.status == "active",
             or_(WorkerAllocation.end_date.is_(None), WorkerAllocation.end_date >= on),
+            # A transfer starts from a site; deployments without one cannot be moved.
+            WorkerAllocation.work_site_id.is_not(None),
         ]
         if project_id is not None:
             filters.append(WorkerAllocation.project_id == project_id)
@@ -830,10 +882,14 @@ class ManpowerService:
         org: uuid.UUID,
         allocation: WorkerAllocation,
         work_order_id: uuid.UUID,
-        site_id: uuid.UUID | None,
+        site_id: uuid.UUID,
         effective: date,
     ) -> tuple[ContractorWorker, ContractorWorkOrder]:
         """Every rule a transfer must meet, checked on request and again on approval."""
+        if allocation.work_site_id is None:
+            raise UnprocessableError(
+                "This deployment names no site. Set the worker's site before transferring them."
+            )
         if effective < today():
             raise UnprocessableError("A transfer cannot take effect in the past.")
         if allocation.status != "active" or (
@@ -859,12 +915,11 @@ class ManpowerService:
             order.end_date is not None and effective > order.end_date
         ):
             raise UnprocessableError("The transfer date is outside the work order's dates.")
-        if site_id is not None:
-            site = await self.session.scalar(
-                select(WorkSite).where(WorkSite.organization_id == org, WorkSite.id == site_id)
-            )
-            if site is None or site.project_id != order.project_id or not site.is_active:
-                raise UnprocessableError("The site does not belong to the work order's project.")
+        site = await self.session.scalar(
+            select(WorkSite).where(WorkSite.organization_id == org, WorkSite.id == site_id)
+        )
+        if site is None or site.project_id != order.project_id or not site.is_active:
+            raise UnprocessableError("The site does not belong to the work order's project.")
         if order.id == allocation.work_order_id and site_id == allocation.work_site_id:
             raise UnprocessableError("The worker is already deployed there.")
         return worker, order
