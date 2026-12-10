@@ -555,3 +555,116 @@ async def test_shift_handover_create_list_and_acknowledge(
     )
     assert listed.status_code == 200
     assert listed.json()["total"] == 1
+
+
+async def test_site_locations_and_activities_crud(
+    client: AsyncClient, session: AsyncSession, identity: IdentityService
+) -> None:
+    ctx = await _setup_part_c_world(client, session, identity)
+    world: World = ctx["world"]
+    site_id: str = ctx["site_id"]
+
+    # Switch to site manager (holds hrms:allocation_manage + active assignment on Cedar)
+    client.headers.clear()
+    client.headers.update(await sign_in(client, "manager@acme.test"))
+
+    # Empty location rejected (422)
+    empty_loc = await client.post(
+        f"{SITE}/locations",
+        json={"work_site_id": site_id, "tower": "   ", "floor": None, "zone": ""},
+    )
+    assert empty_loc.status_code == 422
+
+    loc = await post(
+        client,
+        f"{SITE}/locations",
+        {"work_site_id": site_id, "tower": "Tower C", "floor": "3", "zone": "West"},
+    )
+    assert loc["label"] == "Tower C / 3 / West"
+
+    dup_loc = await client.post(
+        f"{SITE}/locations",
+        json={"work_site_id": site_id, "tower": "Tower C", "floor": "3", "zone": "West"},
+    )
+    assert dup_loc.status_code == 409
+
+    patched_loc = await client.patch(
+        f"{SITE}/locations/{loc['id']}",
+        json={"zone": "East"},
+    )
+    assert patched_loc.status_code == 200
+    assert patched_loc.json()["label"] == "Tower C / 3 / East"
+
+    listed_locs = await client.get(f"{SITE}/locations", params={"work_site_id": site_id})
+    assert listed_locs.status_code == 200
+    assert any(item["id"] == loc["id"] for item in listed_locs.json())
+
+    # Out-of-scope project blocked for activities
+    oos_act = await client.post(
+        f"{SITE}/activities",
+        json={
+            "project_id": ctx["other_project"]["id"],
+            "code": "PLB-01",
+            "name": "Plumbing",
+            "wbs_ref": "WBS-9.1",
+            "uom": "m",
+            "parent_id": None,
+        },
+    )
+    assert oos_act.status_code == 403
+
+    act = await post(
+        client,
+        f"{SITE}/activities",
+        {
+            "project_id": world.project["id"],
+            "code": "MAS-01",
+            "name": "Block Masonry",
+            "wbs_ref": "WBS-2.1",
+            "uom": "sqm",
+            "parent_id": None,
+        },
+    )
+    assert act["status"] == "active"
+
+    dup_act = await client.post(
+        f"{SITE}/activities",
+        json={
+            "project_id": world.project["id"],
+            "code": "MAS-01",
+            "name": "Duplicate",
+            "wbs_ref": None,
+            "uom": "sqm",
+            "parent_id": None,
+        },
+    )
+    assert dup_act.status_code == 409
+
+    # Cycle/self-parent rejected
+    self_parent = await client.patch(
+        f"{SITE}/activities/{act['id']}",
+        json={"parent_id": act["id"]},
+    )
+    assert self_parent.status_code == 422
+
+    child_act = await post(
+        client,
+        f"{SITE}/activities",
+        {
+            "project_id": world.project["id"],
+            "code": "MAS-02",
+            "name": "Internal Plastering",
+            "wbs_ref": "WBS-2.2",
+            "uom": "sqm",
+            "parent_id": act["id"],
+        },
+    )
+    cycle = await client.patch(
+        f"{SITE}/activities/{act['id']}",
+        json={"parent_id": child_act["id"]},
+    )
+    assert cycle.status_code == 422
+
+    listed_acts = await client.get(f"{SITE}/activities", params={"project_id": world.project["id"]})
+    assert listed_acts.status_code == 200
+    assert any(item["id"] == child_act["id"] for item in listed_acts.json())

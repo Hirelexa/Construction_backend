@@ -21,6 +21,12 @@ from app.modules.hrms.progress_schemas import (
     ProductivityRow,
     ProgressCreate,
     ProgressRead,
+    SiteActivityCreate,
+    SiteActivityRead,
+    SiteActivityUpdate,
+    SiteLocationCreate,
+    SiteLocationRead,
+    SiteLocationUpdate,
 )
 from app.modules.hrms.progress_service import SiteProgressService
 from app.modules.hrms.scope import site_scope
@@ -55,6 +61,22 @@ HandoverUser = Annotated[ModuleCaller, require_module_caller("hrms", "hrms:hando
 HandoverReader = Annotated[
     ModuleCaller,
     require_module_caller("hrms", "hrms:handover_manage", "hrms:view", any_of=True),
+]
+SiteSetupUser = Annotated[
+    ModuleCaller,
+    require_module_caller("hrms", "hrms:allocation_manage", "hrms:manage", any_of=True),
+]
+SiteSetupReader = Annotated[
+    ModuleCaller,
+    require_module_caller(
+        "hrms",
+        "hrms:allocation_manage",
+        "hrms:manage",
+        "hrms:attendance_record",
+        "hrms:progress_record",
+        "hrms:view",
+        any_of=True,
+    ),
 ]
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": ErrorResponse}}
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
@@ -239,4 +261,106 @@ async def acknowledge_handover(
         body,
         scope,
         Audit(session, caller),
+    )
+
+
+@router.get("/site/locations", response_model=list[SiteLocationRead])
+async def list_site_locations(
+    caller: SiteSetupReader,
+    session: SessionDep,
+    service: ServiceDep,
+    work_site_id: uuid.UUID | None = None,
+) -> list[SiteLocationRead]:
+    scope = await site_scope(session, caller)
+    return await service.list_locations(caller.organization_id, scope, work_site_id=work_site_id)
+
+
+@router.post(
+    "/site/locations",
+    response_model=SiteLocationRead,
+    status_code=status.HTTP_201_CREATED,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def create_site_location(
+    body: SiteLocationCreate,
+    caller: SiteSetupUser,
+    session: SessionDep,
+    service: ServiceDep,
+) -> SiteLocationRead:
+    scope = await site_scope(session, caller)
+    return await service.create_location(
+        caller.organization_id, body, scope, Audit(session, caller)
+    )
+
+
+@router.patch(
+    "/site/locations/{location_id}",
+    response_model=SiteLocationRead,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def update_site_location(
+    location_id: uuid.UUID,
+    body: SiteLocationUpdate,
+    caller: SiteSetupUser,
+    session: SessionDep,
+    service: ServiceDep,
+) -> SiteLocationRead:
+    scope = await site_scope(session, caller)
+    return await service.update_location(
+        caller.organization_id, location_id, body, scope, Audit(session, caller)
+    )
+
+
+@router.get("/site/activities", response_model=list[SiteActivityRead])
+async def list_site_activities(
+    caller: SiteSetupReader,
+    session: SessionDep,
+    service: ServiceDep,
+    project_id: uuid.UUID | None = None,
+    activity_status: Annotated[
+        Literal["active", "archived"] | None, Query(alias="status")
+    ] = "active",
+) -> list[SiteActivityRead]:
+    scope = await site_scope(session, caller)
+    return await service.list_activities(
+        caller.organization_id,
+        scope,
+        project_id=project_id,
+        activity_status=activity_status,
+    )
+
+
+@router.post(
+    "/site/activities",
+    response_model=SiteActivityRead,
+    status_code=status.HTTP_201_CREATED,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def create_site_activity(
+    body: SiteActivityCreate,
+    caller: SiteSetupUser,
+    session: SessionDep,
+    service: ServiceDep,
+) -> SiteActivityRead:
+    scope = await site_scope(session, caller)
+    return await service.create_activity(
+        caller.organization_id, body, scope, Audit(session, caller)
+    )
+
+
+@router.patch(
+    "/site/activities/{activity_id}",
+    response_model=SiteActivityRead,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def update_site_activity(
+    activity_id: uuid.UUID,
+    body: SiteActivityUpdate,
+    caller: SiteSetupUser,
+    session: SessionDep,
+    service: ServiceDep,
+) -> SiteActivityRead:
+    scope = await site_scope(session, caller)
+    return await service.update_activity(
+        caller.organization_id, activity_id, body, scope, Audit(session, caller)
     )

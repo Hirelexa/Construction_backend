@@ -32,6 +32,12 @@ from app.modules.hrms.progress_schemas import (
     ProductivityRow,
     ProgressCreate,
     ProgressRead,
+    SiteActivityCreate,
+    SiteActivityRead,
+    SiteActivityUpdate,
+    SiteLocationCreate,
+    SiteLocationRead,
+    SiteLocationUpdate,
 )
 from app.modules.hrms.scope import SiteScope
 from app.modules.hrms.site_models import ConstructionActivity, SiteLocation, WorkerAttendance
@@ -774,3 +780,245 @@ class SiteProgressService:
             if item.id == row.id:
                 return item
         raise NotFoundError("Shift handover not found.")
+
+    # ---- site locations & construction activities (Site setup) -------------------------------
+
+    async def list_locations(
+        self, org: uuid.UUID, scope: SiteScope, *, work_site_id: uuid.UUID | None = None
+    ) -> list[SiteLocationRead]:
+        stmt = (
+            select(SiteLocation, WorkSite.project_id)
+            .join(WorkSite, WorkSite.id == SiteLocation.work_site_id)
+            .where(SiteLocation.organization_id == org)
+            .order_by(SiteLocation.tower, SiteLocation.floor, SiteLocation.zone)
+        )
+        if work_site_id is not None:
+            stmt = stmt.where(SiteLocation.work_site_id == work_site_id)
+        rows = (await self.session.execute(stmt)).all()
+        return [
+            SiteLocationRead(
+                id=loc.id,
+                work_site_id=loc.work_site_id,
+                tower=loc.tower,
+                floor=loc.floor,
+                zone=loc.zone,
+                label=_location_label(loc) or "",
+                created_at=loc.created_at,
+            )
+            for loc, project_id in rows
+            if scope.allows(project_id, loc.work_site_id)
+        ]
+
+    async def create_location(
+        self,
+        org: uuid.UUID,
+        data: SiteLocationCreate,
+        scope: SiteScope,
+        audit: Audit,
+    ) -> SiteLocationRead:
+        work_site = await self.session.scalar(
+            select(WorkSite).where(
+                WorkSite.id == data.work_site_id,
+                WorkSite.organization_id == org,
+                WorkSite.is_active.is_(True),
+            )
+        )
+        if work_site is None:
+            raise NotFoundError("Active work site not found.")
+        scope.require(work_site.project_id, work_site.id)
+
+        row = SiteLocation(
+            organization_id=org,
+            work_site_id=work_site.id,
+            tower=data.tower,
+            floor=data.floor,
+            zone=data.zone,
+        )
+        self.session.add(row)
+        try:
+            await self.session.flush()
+            label = _location_label(row) or ""
+            await audit("Site location created", label, row.id, "site_location")
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("This site location already exists.") from exc
+        return SiteLocationRead(
+            id=row.id,
+            work_site_id=row.work_site_id,
+            tower=row.tower,
+            floor=row.floor,
+            zone=row.zone,
+            label=label,
+            created_at=row.created_at,
+        )
+
+    async def update_location(
+        self,
+        org: uuid.UUID,
+        location_id: uuid.UUID,
+        data: SiteLocationUpdate,
+        scope: SiteScope,
+        audit: Audit,
+    ) -> SiteLocationRead:
+        pair = (
+            await self.session.execute(
+                select(SiteLocation, WorkSite.project_id)
+                .join(WorkSite, WorkSite.id == SiteLocation.work_site_id)
+                .where(SiteLocation.id == location_id, SiteLocation.organization_id == org)
+            )
+        ).first()
+        if pair is None:
+            raise NotFoundError("Site location not found.")
+        row, project_id = pair
+        scope.require(project_id, row.work_site_id)
+
+        updates = data.model_dump(exclude_unset=True)
+        for field, value in updates.items():
+            setattr(row, field, value)
+        if not any((row.tower, row.floor, row.zone)):
+            raise UnprocessableError("Specify at least a tower, floor, or zone.")
+
+        try:
+            label = _location_label(row) or ""
+            await audit("Site location updated", label, row.id, "site_location")
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("This site location already exists.") from exc
+        return SiteLocationRead(
+            id=row.id,
+            work_site_id=row.work_site_id,
+            tower=row.tower,
+            floor=row.floor,
+            zone=row.zone,
+            label=label,
+            created_at=row.created_at,
+        )
+
+    async def _validate_activity_parent(
+        self,
+        org: uuid.UUID,
+        project_id: uuid.UUID,
+        parent_id: uuid.UUID | None,
+        *,
+        self_id: uuid.UUID | None = None,
+    ) -> None:
+        if parent_id is None:
+            return
+        if self_id is not None and parent_id == self_id:
+            raise UnprocessableError("An activity cannot be its own parent.")
+        cursor: uuid.UUID | None = parent_id
+        seen: set[uuid.UUID] = {self_id} if self_id is not None else set()
+        while cursor is not None:
+            if cursor in seen:
+                raise UnprocessableError("Parent activity cannot form a cycle.")
+            seen.add(cursor)
+            parent = await self.session.scalar(
+                select(ConstructionActivity).where(
+                    ConstructionActivity.id == cursor,
+                    ConstructionActivity.organization_id == org,
+                    ConstructionActivity.project_id == project_id,
+                )
+            )
+            if parent is None:
+                raise UnprocessableError("Parent activity must belong to the same project.")
+            cursor = parent.parent_id
+
+    async def list_activities(
+        self,
+        org: uuid.UUID,
+        scope: SiteScope,
+        *,
+        project_id: uuid.UUID | None = None,
+        activity_status: str | None = "active",
+    ) -> list[SiteActivityRead]:
+        filters: list[Any] = [ConstructionActivity.organization_id == org]
+        if project_id is not None:
+            filters.append(ConstructionActivity.project_id == project_id)
+        if activity_status is not None:
+            filters.append(ConstructionActivity.status == activity_status)
+        rows = (
+            await self.session.scalars(
+                select(ConstructionActivity).where(*filters).order_by(ConstructionActivity.code)
+            )
+        ).all()
+        return [
+            SiteActivityRead.model_validate(row) for row in rows if scope.allows(row.project_id)
+        ]
+
+    async def create_activity(
+        self,
+        org: uuid.UUID,
+        data: SiteActivityCreate,
+        scope: SiteScope,
+        audit: Audit,
+    ) -> SiteActivityRead:
+        project = await self.session.scalar(
+            select(Project).where(Project.id == data.project_id, Project.organization_id == org)
+        )
+        if project is None:
+            raise NotFoundError("Project not found.")
+        scope.require(project.id)
+        await self._validate_activity_parent(org, project.id, data.parent_id)
+
+        row = ConstructionActivity(
+            organization_id=org,
+            project_id=project.id,
+            code=data.code,
+            name=data.name,
+            wbs_ref=data.wbs_ref,
+            uom=data.uom,
+            parent_id=data.parent_id,
+            status="active",
+        )
+        self.session.add(row)
+        try:
+            await self.session.flush()
+            await audit(
+                "Construction activity created",
+                f"{row.code} · {row.name}",
+                row.id,
+                "construction_activity",
+            )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError(
+                "An activity with this code already exists for this project."
+            ) from exc
+        return SiteActivityRead.model_validate(row)
+
+    async def update_activity(
+        self,
+        org: uuid.UUID,
+        activity_id: uuid.UUID,
+        data: SiteActivityUpdate,
+        scope: SiteScope,
+        audit: Audit,
+    ) -> SiteActivityRead:
+        row = await self.session.scalar(
+            select(ConstructionActivity).where(
+                ConstructionActivity.id == activity_id,
+                ConstructionActivity.organization_id == org,
+            )
+        )
+        if row is None:
+            raise NotFoundError("Construction activity not found.")
+        scope.require(row.project_id)
+
+        updates = data.model_dump(exclude_unset=True)
+        if "parent_id" in updates:
+            await self._validate_activity_parent(
+                org, row.project_id, updates["parent_id"], self_id=row.id
+            )
+        for field, value in updates.items():
+            setattr(row, field, value)
+        await audit(
+            "Construction activity updated",
+            f"{row.code} · {row.name}",
+            row.id,
+            "construction_activity",
+        )
+        await self.session.commit()
+        return SiteActivityRead.model_validate(row)
