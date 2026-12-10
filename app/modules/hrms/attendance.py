@@ -18,7 +18,7 @@ from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.auth.interface import module_permissions
 from app.modules.hrms.base import HrmsBase
-from app.modules.hrms.models import AttendanceRecord, WorkSite
+from app.modules.hrms.models import AttendanceRecord, Employee, WorkSite
 from app.modules.hrms.repository import Row
 from app.modules.hrms.schemas import (
     AttendanceCorrection,
@@ -27,6 +27,7 @@ from app.modules.hrms.schemas import (
     DailyRow,
     DailySummary,
     ManualAttendance,
+    ManualAttendanceBulk,
     MyAttendance,
     Punch,
     PunchResult,
@@ -282,6 +283,43 @@ class AttendanceService(HrmsBase):
         if end is not None and end - start > timedelta(hours=24):
             raise UnprocessableError("A record cannot run longer than 24 hours.")
 
+    async def _create_manual_record(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        employee: Employee,
+        *,
+        work_site_id: uuid.UUID | None,
+        check_in_at: datetime,
+        check_out_at: datetime | None,
+        reason: str,
+    ) -> AttendanceRecord:
+        now = datetime.now(UTC)
+        record = AttendanceRecord(
+            organization_id=ctx.organization.id,
+            employee_id=employee.id,
+            work_site_id=work_site_id,
+            work_date=work_date_of(check_in_at),
+            check_in_at=check_in_at,
+            check_out_at=check_out_at,
+            source="manual",
+            note=reason,
+            corrected_by=ctx.user.id,
+            corrected_at=now,
+            corrected_reason=reason,
+        )
+        self.session.add(record)
+        await self._flush()
+        await self._audit(
+            ctx,
+            client,
+            "Attendance entered by hand",
+            f"{employee.employee_code}: {reason}",
+            record.id,
+            "attendance",
+        )
+        return record
+
     async def add_manual(
         self, ctx: AuthContext, client: ClientInfo, data: ManualAttendance
     ) -> AttendanceRecordOut:
@@ -294,33 +332,56 @@ class AttendanceService(HrmsBase):
         self._check_times(data.check_in_at, data.check_out_at)
         if await self.repo.overlaps(org, employee.id, data.check_in_at, data.check_out_at, None):
             raise ConflictError("This person already has attendance covering part of that time.")
-        now = datetime.now(UTC)
-        record = AttendanceRecord(
-            organization_id=org,
-            employee_id=employee.id,
-            work_site_id=data.work_site_id,
-            work_date=work_date_of(data.check_in_at),
-            check_in_at=data.check_in_at,
-            check_out_at=data.check_out_at,
-            source="manual",
-            note=data.reason,
-            corrected_by=ctx.user.id,
-            corrected_at=now,
-            corrected_reason=data.reason,
-        )
-        self.session.add(record)
-        await self._flush()
-        await self._audit(
+        record = await self._create_manual_record(
             ctx,
             client,
-            "Attendance entered by hand",
-            f"{employee.employee_code}: {data.reason}",
-            record.id,
-            "attendance",
+            employee,
+            work_site_id=data.work_site_id,
+            check_in_at=data.check_in_at,
+            check_out_at=data.check_out_at,
+            reason=data.reason,
         )
         record_id = record.id
         await self._commit()
         return await self._record_out(org, record_id)
+
+    async def add_manual_bulk(
+        self, ctx: AuthContext, client: ClientInfo, data: ManualAttendanceBulk
+    ) -> list[AttendanceRecordOut]:
+        org = ctx.organization.id
+        if len(set(data.employee_ids)) != len(data.employee_ids):
+            raise UnprocessableError("Choose each employee only once.")
+        if data.work_site_id and await self.repo.site(org, data.work_site_id) is None:
+            raise UnprocessableError("The site does not exist.")
+        self._check_times(data.check_in_at, data.check_out_at)
+
+        employees: list[Employee] = []
+        for employee_id in data.employee_ids:
+            employee = await self.repo.employee(org, employee_id)
+            if employee is None:
+                raise UnprocessableError("The employee does not exist.")
+            if await self.repo.overlaps(
+                org, employee.id, data.check_in_at, data.check_out_at, None
+            ):
+                raise ConflictError(
+                    f"{employee.employee_code} already has attendance covering part of that time."
+                )
+            employees.append(employee)
+
+        records = [
+            await self._create_manual_record(
+                ctx,
+                client,
+                employee,
+                work_site_id=data.work_site_id,
+                check_in_at=data.check_in_at,
+                check_out_at=data.check_out_at,
+                reason=data.reason,
+            )
+            for employee in employees
+        ]
+        await self._commit()
+        return [await self._record_out(org, record.id) for record in records]
 
     async def correct(
         self,

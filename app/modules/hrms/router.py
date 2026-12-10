@@ -59,6 +59,7 @@ from app.modules.hrms.schemas import (
     HrmsDashboard,
     LinkableUser,
     ManualAttendance,
+    ManualAttendanceBulk,
     MyAttendance,
     PositionCreate,
     PositionOut,
@@ -464,6 +465,18 @@ async def add_manual_attendance(
     data: ManualAttendance, service: AttendanceDep, auth: CurrentAuth, client: ClientDep
 ) -> AttendanceRecordOut:
     return await service.add_manual(auth, client, data)
+
+
+@router.post(
+    "/attendance/manual/bulk",
+    response_model=list[AttendanceRecordOut],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Attendant],
+)
+async def add_manual_attendance_bulk(
+    data: ManualAttendanceBulk, service: AttendanceDep, auth: CurrentAuth, client: ClientDep
+) -> list[AttendanceRecordOut]:
+    return await service.add_manual_bulk(auth, client, data)
 
 
 @router.patch(

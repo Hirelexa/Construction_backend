@@ -33,6 +33,8 @@ def test_site_contractor_and_employee_roles_do_not_hold_view() -> None:
 def test_the_site_manager_records_attendance_but_cannot_verify_or_lock() -> None:
     sm = role("site_manager")
     assert {"hrms:attendance_record", "hrms:muster_generate", "hrms:overtime_approve"} <= sm
+    assert "hrms:leave_own" in sm
+    assert "hrms:attendance_view_own" not in sm
     assert not sm & {"hrms:muster_verify", "hrms:muster_lock", "hrms:wage_rate_view"}
 
 

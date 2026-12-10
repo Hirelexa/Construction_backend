@@ -52,7 +52,7 @@ class ContractorTradeRead(BaseModel):
     id: uuid.UUID
     code: str
     name: str
-    skill_category: str
+    skill_category: str | None
 
 
 class ContractorProfileRead(BaseModel):
@@ -89,7 +89,11 @@ class ContractorWorkerCreate(BaseModel):
     full_name: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)
     ]
-    trade_id: uuid.UUID
+    trade_id: uuid.UUID | None = None
+    custom_trade_name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+        | None
+    ) = None
     skill_level: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)
     ]
@@ -101,6 +105,12 @@ class ContractorWorkerCreate(BaseModel):
         Annotated[Decimal, Field(ge=0, le=80, max_digits=4, decimal_places=1)] | None
     ) = None
 
+    @model_validator(mode="after")
+    def _trade_selection(self) -> "ContractorWorkerCreate":
+        if (self.trade_id is None) == (self.custom_trade_name is None):
+            raise ValueError("Select an existing trade or provide a custom trade, not both.")
+        return self
+
 
 class ContractorWorkerUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -110,6 +120,10 @@ class ContractorWorkerUpdate(BaseModel):
         | None
     ) = None
     trade_id: uuid.UUID | None = None
+    custom_trade_name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+        | None
+    ) = None
     skill_level: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)] | None
     ) = None
@@ -125,8 +139,23 @@ class ContractorWorkerUpdate(BaseModel):
     def _has_changes(self) -> "ContractorWorkerUpdate":
         if not self.model_fields_set:
             raise ValueError("Provide at least one field to update.")
-        if any(getattr(self, field) is None for field in self.model_fields_set):
-            raise ValueError("Worker fields cannot be null.")
+        if self.trade_id is not None and self.custom_trade_name is not None:
+            raise ValueError("Choose an existing trade or a custom trade, not both.")
+        if (
+            "trade_id" in self.model_fields_set
+            and self.trade_id is None
+            and not self.custom_trade_name
+        ):
+            raise ValueError("Provide a custom trade name when no trade is selected.")
+        if (
+            "custom_trade_name" in self.model_fields_set
+            and self.custom_trade_name is None
+            and self.trade_id is None
+        ):
+            raise ValueError("A worker must have an existing or custom trade.")
+        for field in ("full_name",):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null.")
         return self
 
 
@@ -136,9 +165,9 @@ class ContractorWorkerRead(BaseModel):
     contractor_id: uuid.UUID
     full_name: str
     mobile: str | None
-    trade_id: uuid.UUID
+    trade_id: uuid.UUID | None
     trade_name: str
-    skill_level: str
+    skill_level: str | None
     experience_years: float | None
     status: str
     created_at: datetime
@@ -353,7 +382,7 @@ async def contractor_workers(
     total = await session.scalar(select(func.count()).select_from(ContractorWorker).where(*filters))
     rows = await session.execute(
         select(ContractorWorker, Trade.name)
-        .join(
+        .outerjoin(
             Trade,
             (Trade.id == ContractorWorker.trade_id)
             & (Trade.organization_id == ContractorWorker.organization_id),
@@ -371,7 +400,7 @@ async def contractor_workers(
             full_name=worker.full_name,
             mobile=worker.mobile,
             trade_id=worker.trade_id,
-            trade_name=trade_name,
+            trade_name=worker.custom_trade_name or trade_name or "—",
             skill_level=worker.skill_level,
             experience_years=worker.experience_years,
             status=worker.status,
@@ -404,21 +433,24 @@ async def register_contractor_worker(
     )
     if contractor is None:
         raise NotFoundError("Active contractor not found.")
-    trade = await session.scalar(
-        select(Trade).where(
-            Trade.id == data.trade_id,
-            Trade.organization_id == auth.organization.id,
-            Trade.status == "active",
+    trade = None
+    if data.trade_id is not None:
+        trade = await session.scalar(
+            select(Trade).where(
+                Trade.id == data.trade_id,
+                Trade.organization_id == auth.organization.id,
+                Trade.status == "active",
+            )
         )
-    )
-    if trade is None:
-        raise NotFoundError("Active trade not found.")
+        if trade is None:
+            raise NotFoundError("Active trade not found.")
     row = ContractorWorker(
         organization_id=auth.organization.id,
         contractor_id=data.contractor_id,
         worker_code=f"CW-{uuid.uuid4().hex[:12].upper()}",
         full_name=data.full_name,
-        trade_id=data.trade_id,
+        trade_id=trade.id if trade is not None else None,
+        custom_trade_name=data.custom_trade_name,
         skill_level=data.skill_level,
         mobile=data.mobile,
         date_of_birth=data.date_of_birth,
@@ -429,6 +461,18 @@ async def register_contractor_worker(
         submitted_by_account=auth.account.id if auth.account is not None else None,
     )
     session.add(row)
+    trade_name = row.custom_trade_name or (trade.name if trade is not None else "Custom trade")
+    await tell_hr(
+        session,
+        auth.organization.id,
+        "hrms:worker_verify",
+        kind="worker_submitted",
+        title="Worker awaiting HR verification",
+        body=f"{row.worker_code}: {row.full_name} ({trade_name})",
+        link="/hrms/workforce",
+        key=event_key("worker-submitted", row.id),
+        actor=auth.user.id,
+    )
     try:
         await session.commit()
     except IntegrityError as exc:
@@ -442,7 +486,7 @@ async def register_contractor_worker(
         full_name=row.full_name,
         mobile=row.mobile,
         trade_id=row.trade_id,
-        trade_name=trade.name,
+        trade_name=data.custom_trade_name or (trade.name if trade is not None else "—"),
         skill_level=row.skill_level,
         experience_years=row.experience_years,
         status=row.status,
@@ -476,21 +520,32 @@ async def update_contractor_worker(
         raise ConflictError("Only workers pending verification can be edited.")
     changes = data.model_dump(exclude_unset=True)
     trade_name = None
-    if "trade_id" in changes:
+    if changes.get("custom_trade_name") is not None:
+        row.trade_id = None
+        row.custom_trade_name = " ".join(changes["custom_trade_name"].split())
+        changes.pop("trade_id", None)
+        changes.pop("custom_trade_name")
+    elif "trade_id" in changes:
+        trade_id = changes.pop("trade_id")
         trade = await session.scalar(
             select(Trade).where(
-                Trade.id == changes["trade_id"],
+                Trade.id == trade_id,
                 Trade.organization_id == auth.organization.id,
                 Trade.status == "active",
             )
         )
         if trade is None:
             raise NotFoundError("Active trade not found.")
+        row.trade_id = trade.id
+        row.custom_trade_name = None
         trade_name = trade.name
+        changes.pop("custom_trade_name", None)
     for field, value in changes.items():
         setattr(row, field, value)
     await session.commit()
     await session.refresh(row)
+    if trade_name is None and row.custom_trade_name is not None:
+        trade_name = row.custom_trade_name
     if trade_name is None:
         trade_name = await session.scalar(
             select(Trade.name).where(

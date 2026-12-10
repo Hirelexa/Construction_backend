@@ -112,7 +112,7 @@ class WorkforceService:
     ) -> ContractorWorker:
         if await self.repo.contractor(org, data.contractor_id) is None:
             raise NotFoundError("Contractor not found.")
-        if await self.repo.get(Trade, org, data.trade_id) is None:
+        if data.trade_id is not None and await self.repo.get(Trade, org, data.trade_id) is None:
             raise NotFoundError("Trade not found.")
         if data.mobile and await self.repo.worker_by_mobile(org, data.mobile):
             raise ConflictError("A worker with this mobile number already exists.")
@@ -172,8 +172,18 @@ class WorkforceService:
         if contractors is not None and row.status not in ("pending_verification", "active"):
             raise ConflictError("This worker's details can no longer be changed.")
         changes = data.model_dump(exclude_unset=True)
-        if "trade_id" in changes and await self.repo.get(Trade, org, changes["trade_id"]) is None:
-            raise NotFoundError("Trade not found.")
+        if changes.get("custom_trade_name") is not None:
+            row.trade_id = None
+            row.custom_trade_name = " ".join(changes["custom_trade_name"].split())
+            changes.pop("trade_id", None)
+            changes.pop("custom_trade_name")
+        elif "trade_id" in changes:
+            trade_id = changes.pop("trade_id")
+            if trade_id is None or await self.repo.get(Trade, org, trade_id) is None:
+                raise NotFoundError("Trade not found.")
+            row.trade_id = trade_id
+            row.custom_trade_name = None
+            changes.pop("custom_trade_name", None)
         if (
             changes.get("mobile")
             and changes["mobile"] != row.mobile
@@ -334,14 +344,56 @@ class WorkforceService:
         row = await self.get_worker(org, worker_id)
         if row.status != "pending_verification":
             raise ConflictError("Only a worker pending verification can be verified or rejected.")
+        proposed_trade = row.custom_trade_name
+        if approve and row.trade_id is None:
+            if proposed_trade is None:
+                raise ConflictError("A trade must be assigned before the worker can be verified.")
+            row.trade_id = (await self._approve_custom_trade(org, proposed_trade)).id
+            row.custom_trade_name = None
         row.status = "active" if approve else "blocked"
         row.verified_by = account_id
         row.verified_at = datetime.now(UTC)
         await audit(
-            "Worker verified" if approve else "Worker rejected", row.worker_code, row.id, "worker"
+            "Worker verified" if approve else "Worker rejected",
+            (
+                f"{row.worker_code}; approved custom trade: {proposed_trade}"
+                if approve and proposed_trade
+                else row.worker_code
+            ),
+            row.id,
+            "worker",
         )
         await self.session.commit()
         return row
+
+    async def _approve_custom_trade(self, org: uuid.UUID, name: str) -> Trade:
+        normalized_name = " ".join(name.split())
+        trade = await self.session.scalar(
+            select(Trade).where(
+                Trade.organization_id == org,
+                func.lower(func.trim(Trade.name)) == normalized_name.casefold(),
+                Trade.status == "active",
+            )
+        )
+        if trade is not None:
+            return trade
+        trade = await self.session.scalar(
+            select(Trade).where(
+                Trade.organization_id == org,
+                func.lower(func.trim(Trade.name)) == normalized_name.casefold(),
+            )
+        )
+        if trade is not None:
+            trade.status = "active"
+            return trade
+        trade = Trade(
+            organization_id=org,
+            code=f"CUSTOM-{uuid.uuid4().hex[:12].upper()}",
+            name=normalized_name,
+        )
+        self.session.add(trade)
+        await self.session.flush()
+        return trade
 
     # ---- work orders and rates -----------------------------------------------------------------
 

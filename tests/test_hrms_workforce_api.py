@@ -80,6 +80,33 @@ async def test_worker_must_be_verified_before_allocation_and_rates_cannot_overla
     )
 
 
+async def test_hr_can_register_and_verify_a_worker_with_a_custom_trade(
+    client: AsyncClient,
+) -> None:
+    world = await build_world(client, allocate=False)
+    worker = await post(
+        client,
+        f"{WF}/workers",
+        {
+            "contractor_id": world.contractor["id"],
+            "full_name": "Nina Thomas",
+            "trade_id": None,
+            "custom_trade_name": "Boxer",
+            "skill_level": "semi-skilled",
+        },
+    )
+    assert worker["status"] == "pending_verification"
+    assert worker["trade_id"] is None
+    assert worker["custom_trade_name"] == "Boxer"
+    assert worker["skill_level"] == "semi-skilled"
+
+    verified = await post(client, f"{WF}/workers/{worker['id']}/verify", {}, 200)
+    assert verified["status"] == "active"
+    assert verified["custom_trade_name"] is None
+    trades = (await client.get(f"{WF}/trades?limit=100")).json()["items"]
+    assert any(trade["name"] == "Boxer" for trade in trades)
+
+
 async def test_attendance_through_muster_roll_lock(
     client: AsyncClient, session: AsyncSession
 ) -> None:
