@@ -6,6 +6,7 @@ through a status change that records the day. Recruitment turns a position into 
 hired candidate becomes an employee in the same step.
 """
 
+import base64
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -648,6 +649,7 @@ class HrmsService(HrmsBase):
             description=data.description,
             job_boards=list(data.job_boards),
             board_statuses={b: "pending_api_config" for b in data.job_boards},
+            application_questions=[q.model_dump() for q in data.application_questions],
             created_by=ctx.user.id,
             opened_on=_today(),
         )
@@ -693,6 +695,8 @@ class HrmsService(HrmsBase):
             position.board_statuses = {
                 b: existing_statuses.get(b, "pending_api_config") for b in boards
             }
+        if "application_questions" in sent and data.application_questions is not None:
+            position.application_questions = [q.model_dump() for q in data.application_questions]
         if "openings" in sent and data.openings is not None:
             if data.openings < hired:
                 raise UnprocessableError(f"{hired} people are already hired for this position.")
@@ -774,17 +778,42 @@ class HrmsService(HrmsBase):
 
     async def public_position(self, share_token: str) -> PublicPositionRead:
         row = await self.repo.public_position_by_token(share_token)
-        if row is None or row._mapping["status"] != "open":
+        if row is None:
             raise NotFoundError("Position not found or no longer accepting applications.")
-        return PublicPositionRead.model_validate(dict(row._mapping))
+        m = dict(row)
+        if m.get("status") != "open":
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        return PublicPositionRead.model_validate(m)
 
     async def public_apply(
-        self, share_token: str, data: PublicCandidateApply
+        self,
+        share_token: str,
+        data: PublicCandidateApply,
+        *,
+        answers: dict[str, str] | None = None,
+        resume_filename: str | None = None,
+        resume_content_type: str | None = None,
+        resume_data: bytes | None = None,
+        file_attachments: list[dict[str, Any]] | None = None,
     ) -> PublicApplyResponse:
         row = await self.repo.public_position_by_token(share_token)
-        if row is None or row._mapping["status"] != "open":
+        if row is None:
             raise NotFoundError("Position not found or no longer accepting applications.")
-        m = row._mapping
+        m = dict(row)
+        if m.get("status") != "open":
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        ans = dict(answers or {})
+        attachments = list(file_attachments or [])
+        attached_qids = {str(a.get("question_id", "")) for a in attachments}
+        for q in m.get("application_questions") or []:
+            qid = str(q.get("id", ""))
+            if not q.get("required"):
+                continue
+            if q.get("type") == "file":
+                if qid not in attached_qids:
+                    raise UnprocessableError(f"Please upload a file for: {q.get('label', qid)}")
+            elif not ans.get(qid, "").strip():
+                raise UnprocessableError(f"Please answer: {q.get('label', qid)}")
         candidate = Candidate(
             organization_id=m["organization_id"],
             position_id=m["id"],
@@ -794,6 +823,11 @@ class HrmsService(HrmsBase):
             source="share_link",
             stage="applied",
             notes=data.notes,
+            answers=ans,
+            resume_filename=resume_filename,
+            resume_content_type=resume_content_type,
+            resume_data=resume_data,
+            file_attachments=attachments,
         )
         self.session.add(candidate)
         await self._commit()
@@ -802,6 +836,33 @@ class HrmsService(HrmsBase):
             position_title=m["title"],
             message="Application submitted successfully.",
         )
+
+    async def candidate_resume(
+        self, ctx: AuthContext, candidate_id: uuid.UUID
+    ) -> tuple[str, str, bytes]:
+        candidate = await self.repo.candidate(ctx.organization.id, candidate_id)
+        if candidate is None or candidate.resume_data is None:
+            raise NotFoundError("Resume not found.")
+        return (
+            candidate.resume_filename or "resume",
+            candidate.resume_content_type or "application/octet-stream",
+            candidate.resume_data,
+        )
+
+    async def candidate_attachment(
+        self, ctx: AuthContext, candidate_id: uuid.UUID, question_id: str
+    ) -> tuple[str, str, bytes]:
+        candidate = await self.repo.candidate(ctx.organization.id, candidate_id)
+        if candidate is None:
+            raise NotFoundError("Candidate not found.")
+        for item in candidate.file_attachments or []:
+            if str(item.get("question_id")) == question_id and item.get("data_b64"):
+                return (
+                    str(item.get("filename") or "attachment"),
+                    str(item.get("content_type") or "application/octet-stream"),
+                    base64.b64decode(str(item["data_b64"])),
+                )
+        raise NotFoundError("Attachment not found.")
 
     async def create_candidate(
         self, ctx: AuthContext, client: ClientInfo, data: CandidateCreate

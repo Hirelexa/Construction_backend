@@ -280,6 +280,19 @@ class LinkableUser(BaseModel):
 
 
 JobBoard = Literal["indeed", "naukri", "linkedin", "other"]
+QuestionType = Literal["text", "textarea", "file"]
+
+
+class ApplicationQuestion(Strict):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    label: Annotated[str, Field(min_length=1, max_length=200)]
+    type: QuestionType = "text"
+    required: bool = False
+
+
+class AttachmentRef(BaseModel):
+    question_id: str
+    filename: str
 
 
 class PositionCreate(Strict):
@@ -290,6 +303,7 @@ class PositionCreate(Strict):
     project_ids: ProjectIds = Field(default_factory=list)
     description: LongText | None = None
     job_boards: list[JobBoard] = Field(default_factory=list)
+    application_questions: list[ApplicationQuestion] = Field(default_factory=list)
 
 
 class PositionUpdate(Strict):
@@ -300,6 +314,7 @@ class PositionUpdate(Strict):
     description: LongText | None = None
     status: PositionStatus | None = None
     job_boards: list[JobBoard] | None = None
+    application_questions: list[ApplicationQuestion] | None = None
 
 
 class PositionPublishRequest(Strict):
@@ -321,6 +336,7 @@ class PositionOut(BaseModel):
     share_token: str
     job_boards: list[str] = Field(default_factory=list)
     board_statuses: dict[str, str] = Field(default_factory=dict)
+    application_questions: list[ApplicationQuestion] = Field(default_factory=list)
     hired: int
     in_pipeline: int  # candidates still in play (not hired, not rejected)
     candidates: int
@@ -342,6 +358,7 @@ class PublicPositionRead(BaseModel):
     description: str | None
     opened_on: date
     status: PositionStatus
+    application_questions: list[ApplicationQuestion] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -422,6 +439,9 @@ class CandidateOut(BaseModel):
     source: str | None
     stage: CandidateStage
     notes: str | None
+    answers: dict[str, str] = Field(default_factory=dict)
+    resume_filename: str | None = None
+    attachment_files: list[AttachmentRef] = Field(default_factory=list)
     rejected_reason: str | None
     employee_id: uuid.UUID | None
     stage_changed_at: datetime

@@ -90,6 +90,7 @@ SELECT x.id, x.title, x.department_id, d.name AS department_name,
               ORDER BY lower(p.name), p.id) AS project_names,
        x.openings, x.employment_type, x.description, x.status,
        x.opened_on, x.closed_on, x.share_token, x.job_boards, x.board_statuses,
+       x.application_questions,
        (SELECT count(*) FROM candidates c WHERE c.position_id = x.id
           AND c.organization_id = x.organization_id AND c.stage = 'hired') AS hired,
        (SELECT count(*) FROM candidates c WHERE c.position_id = x.id
@@ -103,7 +104,18 @@ SELECT x.id, x.title, x.department_id, d.name AS department_name,
 
 CANDIDATE_SELECT = """
 SELECT c.id, c.position_id, x.title AS position_title, d.name AS department_name,
-       c.full_name, c.email, c.phone, c.source, c.stage, c.notes, c.rejected_reason,
+       c.full_name, c.email, c.phone, c.source, c.stage, c.notes, c.answers,
+       c.resume_filename,
+       (SELECT COALESCE(
+            jsonb_agg(
+                jsonb_build_object(
+                    'question_id', f->>'question_id',
+                    'filename', f->>'filename'
+                )
+            ),
+            '[]'::jsonb
+        ) FROM jsonb_array_elements(c.file_attachments) f) AS attachment_files,
+       c.rejected_reason,
        c.employee_id, c.stage_changed_at, c.created_at
   FROM candidates c
   JOIN positions x ON x.id = c.position_id AND x.organization_id = c.organization_id
@@ -491,7 +503,8 @@ class HrmsRepository:
                             AND p.organization_id = pp.organization_id
                           WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
                           ORDER BY lower(p.name), p.id) AS project_names,
-                   x.openings, x.employment_type, x.description, x.status, x.opened_on
+                   x.openings, x.employment_type, x.description, x.status, x.opened_on,
+                   x.application_questions
               FROM positions x
               JOIN departments d ON d.id = x.department_id
                AND d.organization_id = x.organization_id

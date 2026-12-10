@@ -9,6 +9,7 @@ import secrets
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     CHAR,
@@ -217,6 +218,9 @@ class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     board_statuses: Mapped[dict[str, str]] = mapped_column(
         JSONB, server_default="{}", default=dict, nullable=False
     )
+    application_questions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default="[]", default=list, nullable=False
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -275,6 +279,15 @@ class Candidate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     source: Mapped[str | None] = mapped_column(Text)
     stage: Mapped[str] = mapped_column(Text, server_default="applied")
     notes: Mapped[str | None] = mapped_column(Text)
+    answers: Mapped[dict[str, str]] = mapped_column(
+        JSONB, server_default="{}", default=dict, nullable=False
+    )
+    resume_filename: Mapped[str | None] = mapped_column(Text)
+    resume_content_type: Mapped[str | None] = mapped_column(Text)
+    resume_data: Mapped[bytes | None] = mapped_column(LargeBinary)
+    file_attachments: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default="[]", default=list, nullable=False
+    )
     rejected_reason: Mapped[str | None] = mapped_column(Text)
     employee_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     stage_changed_at: Mapped[datetime] = mapped_column(
