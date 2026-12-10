@@ -5,13 +5,13 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.hrms.audit import Audit
-from app.modules.hrms.labour_safety_models import MusterRoll
+from app.modules.hrms.labour_safety_models import LabourContractor, MusterRoll
 from app.modules.hrms.scope import SiteScope
 from app.modules.hrms.sealed import FieldVault, SealedError
 from app.modules.hrms.site_models import ConstructionActivity, SiteLocation, WorkerAttendance
@@ -96,6 +96,28 @@ class WorkforceService:
             Trade,
             [Trade.organization_id == org],
             [Trade.status, Trade.name],
+            limit,
+            offset,
+        )
+
+    async def list_contractor_options(
+        self,
+        org: uuid.UUID,
+        *,
+        contractor_ids: set[uuid.UUID] | None,
+        contractor_status: str | None = None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[LabourContractor], int]:
+        filters: list[ColumnElement[bool]] = [LabourContractor.organization_id == org]
+        if contractor_ids is not None:
+            filters.append(LabourContractor.id.in_(contractor_ids) if contractor_ids else false())
+        if contractor_status is not None:
+            filters.append(LabourContractor.status == contractor_status)
+        return await self.repo.page(
+            LabourContractor,
+            filters,
+            [LabourContractor.status, LabourContractor.name],
             limit,
             offset,
         )

@@ -41,6 +41,13 @@ class TradeRead(_Out):
     status: str
 
 
+class ContractorOptionRead(_Out):
+    id: uuid.UUID
+    name: str
+    trade: str
+    status: str
+
+
 class TradeUpdate(_In):
     name: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
