@@ -1001,3 +1001,44 @@ class LeadScoringModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+
+
+class LeadDocument(UUIDPrimaryKeyMixin, Base):
+    """Files attached to a lead (ID proofs, enquiry forms, floor-plan markups)."""
+
+    __tablename__ = "lead_documents"
+    __table_args__ = (
+        CheckConstraint("size_bytes > 0 AND size_bytes <= 10485760", name="size_bytes"),
+        CheckConstraint(
+            "content_type IN ('application/pdf', 'image/png', 'image/jpeg')",
+            name="content_type",
+        ),
+        UniqueConstraint("storage_key", name="uq_lead_documents_storage_key"),
+        UniqueConstraint("id", "organization_id", name="uq_lead_documents_id_organization_id"),
+        Index("ix_lead_documents_lead", "lead_id", text("created_at DESC")),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_documents_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["lead_id", "organization_id"],
+            ["leads.id", "leads.organization_id"],
+            ondelete="CASCADE",
+            name="fk_lead_documents_lead_id_leads",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    lead_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    file_name: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(50))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    storage_key: Mapped[str] = mapped_column(String(100))
+    sha256: Mapped[str] = mapped_column(String(64))
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()

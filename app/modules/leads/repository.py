@@ -63,6 +63,7 @@ from app.modules.leads.models import (
     LeadCampaignMember,
     LeadCaptureForm,
     LeadCounter,
+    LeadDocument,
     LeadDuplicate,
     LeadFavourite,
     LeadImport,
@@ -112,6 +113,18 @@ OPPORTUNITIES = table(
     column("organization_id", Uuid),
     column("lead_id", Uuid),
     column("stage_id", Uuid),
+)
+OUTREACH_MESSAGES = table(
+    "outreach_messages",
+    column("id", Uuid),
+    column("organization_id", Uuid),
+    column("lead_id", Uuid),
+    column("channel", String),
+    column("status", String),
+    column("subject", String),
+    column("body", String),
+    column("queued_at", DateTime(timezone=True)),
+    column("sent_at", DateTime(timezone=True)),
 )
 OPPORTUNITY_STAGES = table(
     "opportunity_stages",
@@ -1526,6 +1539,85 @@ class LeadRepository:
                 )
             )
         )
+
+    async def get_lead(
+        self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID, viewer: Viewer
+    ) -> Lead | None:
+        statement = select(Lead).where(
+            Lead.id == lead_id, Lead.organization_id == org, Lead.project_id == project
+        )
+        if not viewer.see_all:
+            statement = statement.where(
+                or_(Lead.owner_id == viewer.user_id, Lead.created_by == viewer.user_id)
+            )
+        return await self.session.scalar(statement)
+
+    async def project_name(self, org: uuid.UUID, project_id: uuid.UUID) -> str | None:
+        return await self.session.scalar(
+            select(PROJECTS.c.name).where(
+                PROJECTS.c.organization_id == org, PROJECTS.c.id == project_id
+            )
+        )
+
+    async def list_documents(self, org: uuid.UUID, lead_id: uuid.UUID) -> Sequence[Row[Any]]:
+        statement = (
+            select(
+                LeadDocument.id,
+                LeadDocument.lead_id,
+                LeadDocument.file_name,
+                LeadDocument.content_type,
+                LeadDocument.size_bytes,
+                LeadDocument.uploaded_by,
+                USERS.c.name.label("uploaded_by_name"),
+                LeadDocument.created_at,
+            )
+            .outerjoin(USERS, USERS.c.id == LeadDocument.uploaded_by)
+            .where(LeadDocument.organization_id == org, LeadDocument.lead_id == lead_id)
+            .order_by(LeadDocument.created_at.desc())
+        )
+        return (await self.session.execute(statement)).all()
+
+    async def get_document(
+        self, org: uuid.UUID, lead_id: uuid.UUID, document_id: uuid.UUID
+    ) -> LeadDocument | None:
+        return await self.session.scalar(
+            select(LeadDocument).where(
+                LeadDocument.organization_id == org,
+                LeadDocument.lead_id == lead_id,
+                LeadDocument.id == document_id,
+            )
+        )
+
+    async def add_document(self, doc: LeadDocument) -> None:
+        self.session.add(doc)
+
+    async def delete_document(self, doc: LeadDocument) -> None:
+        await self.session.delete(doc)
+
+    async def list_outreach_for_lead(
+        self, org: uuid.UUID, lead_id: uuid.UUID, limit: int = 50
+    ) -> Sequence[Any]:
+        statement = (
+            select(
+                OUTREACH_MESSAGES.c.id,
+                OUTREACH_MESSAGES.c.channel,
+                OUTREACH_MESSAGES.c.status,
+                OUTREACH_MESSAGES.c.subject,
+                OUTREACH_MESSAGES.c.body,
+                func.coalesce(OUTREACH_MESSAGES.c.sent_at, OUTREACH_MESSAGES.c.queued_at).label(
+                    "created_at"
+                ),
+            )
+            .where(
+                OUTREACH_MESSAGES.c.organization_id == org,
+                OUTREACH_MESSAGES.c.lead_id == lead_id,
+            )
+            .order_by(
+                func.coalesce(OUTREACH_MESSAGES.c.sent_at, OUTREACH_MESSAGES.c.queued_at).desc()
+            )
+            .limit(limit)
+        )
+        return (await self.session.execute(statement)).all()
 
 
 # --- lists and segments ------------------------------------------------------------------------
