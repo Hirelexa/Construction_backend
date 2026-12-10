@@ -10,16 +10,20 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    CHAR,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     SmallInteger,
+    String,
     Text,
     UniqueConstraint,
     Uuid,
@@ -105,6 +109,15 @@ class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         _fk("manager_id", to="employees"),
         Index("ix_employees_department", "department_id"),
         Index("ix_employees_status", "organization_id", "status"),
+        CheckConstraint(
+            "num_nonnulls(pan_encrypted, pan_key_id, pan_hash, pan_last4) IN (0, 4)",
+            name="pan_sealed",
+        ),
+        CheckConstraint(
+            "num_nonnulls(bank_account_encrypted, bank_account_key_id, "
+            "bank_account_hash, bank_account_last4) IN (0, 4)",
+            name="bank_sealed",
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -127,9 +140,53 @@ class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     emergency_contact_name: Mapped[str | None] = mapped_column(Text)
     emergency_contact_phone: Mapped[str | None] = mapped_column(Text)
     notes: Mapped[str | None] = mapped_column(Text)
+    date_of_birth: Mapped[date | None] = mapped_column(Date)
+    gender: Mapped[str | None] = mapped_column(String(20))
+    blood_group: Mapped[str | None] = mapped_column(String(10))
+    personal_email: Mapped[str | None] = mapped_column(String(200))
+    alternate_phone: Mapped[str | None] = mapped_column(String(30))
+    permanent_address: Mapped[str | None] = mapped_column(Text)
+    probation_end_date: Mapped[date | None] = mapped_column(Date)
+    grade: Mapped[str | None] = mapped_column(String(40))
+    statutory_uan: Mapped[str | None] = mapped_column(String(20))
+    pf_no: Mapped[str | None] = mapped_column(String(30))
+    esic_no: Mapped[str | None] = mapped_column(String(30))
+    bank_name: Mapped[str | None] = mapped_column(String(120))
+    bank_ifsc: Mapped[str | None] = mapped_column(String(20))
+    pan_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    pan_key_id: Mapped[int | None] = mapped_column(SmallInteger)
+    pan_hash: Mapped[str | None] = mapped_column(CHAR(64))
+    pan_last4: Mapped[str | None] = mapped_column(String(4))
+    bank_account_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    bank_account_key_id: Mapped[int | None] = mapped_column(SmallInteger)
+    bank_account_hash: Mapped[str | None] = mapped_column(CHAR(64))
+    bank_account_last4: Mapped[str | None] = mapped_column(String(4))
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+
+
+class EmployeeHistory(UUIDPrimaryKeyMixin, Base):
+    """Audit trail of employee profile, role, compensation, and status changes."""
+
+    __tablename__ = "employee_history"
+    __table_args__ = (
+        _fk("employee_id", to="employees", ondelete="CASCADE"),
+        Index("ix_employee_history_organization_id", "organization_id"),
+        Index("ix_employee_history_employee", "employee_id", text("created_at DESC")),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    employee_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    field_name: Mapped[str] = mapped_column(String(60), nullable=False)
+    previous_value: Mapped[str | None] = mapped_column(Text)
+    new_value: Mapped[str | None] = mapped_column(Text)
+    effective_date: Mapped[date | None] = mapped_column(Date)
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):

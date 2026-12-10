@@ -51,7 +51,11 @@ SELECT e.id, e.employee_code, e.full_name, e.email, e.phone, e.designation,
        (e.user_id IS NOT NULL) AS has_login,
        e.user_id, u.email AS user_email, mm.role_id AS user_role_id, mr.name AS user_role_name,
        e.address, e.emergency_contact_name,
-       e.emergency_contact_phone, e.notes, e.created_at
+       e.emergency_contact_phone, e.notes,
+       e.date_of_birth, e.gender, e.blood_group, e.personal_email, e.alternate_phone,
+       e.permanent_address, e.probation_end_date, e.grade, e.statutory_uan, e.pf_no,
+       e.esic_no, e.bank_name, e.bank_ifsc, e.pan_last4, e.bank_account_last4,
+       e.created_at
   FROM employees e
   LEFT JOIN departments d ON d.id = e.department_id AND d.organization_id = e.organization_id
   LEFT JOIN employees m ON m.id = e.manager_id AND m.organization_id = e.organization_id
@@ -389,6 +393,20 @@ class HrmsRepository:
         return await self.session.scalar(
             select(Employee).where(Employee.organization_id == org, Employee.user_id == user_id)
         )
+
+    async def employee_history(
+        self, org: uuid.UUID, employee_id: uuid.UUID
+    ) -> list[dict[str, Any]]:
+        rows = await self._all(
+            "SELECT h.id, h.employee_id, h.event_type, h.field_name, h.previous_value, "
+            "h.new_value, h.effective_date, h.changed_by, u.name AS changed_by_name, h.created_at "
+            "FROM employee_history h "
+            "LEFT JOIN users u ON u.id = h.changed_by "
+            "WHERE h.organization_id = :org AND h.employee_id = :id "
+            "ORDER BY h.created_at DESC",
+            {"org": org, "id": employee_id},
+        )
+        return [dict(r) for r in rows]
 
     async def reports_to_chain(self, org: uuid.UUID, employee_id: uuid.UUID) -> list[uuid.UUID]:
         """The person and everyone above them, nearest first (to stop a reporting loop)."""

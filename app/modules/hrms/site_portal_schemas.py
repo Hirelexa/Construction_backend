@@ -66,6 +66,11 @@ class SiteHomeSummary(_Out):
     musters_returned: int
     replacements_open: int
     invoices_to_verify: int
+    planned_manpower: int = 0
+    deployed_manpower: int = 0
+    manpower_shortage: int = 0
+    active_contractors: int = 0
+    open_safety_issues: int = 0
 
 
 class SiteOption(_Out):

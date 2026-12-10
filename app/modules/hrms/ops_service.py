@@ -2,17 +2,19 @@
 
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.hrms.alerts import event_key, tell_hr, tell_user
 from app.modules.hrms.ops_models import (
     BiometricSyncBatch,
     HrmsAppraisal,
+    HrmsHoliday,
+    HrmsLeaveAdjustment,
     HrmsLeavePolicy,
     HrmsLeaveRequest,
     HrmsPayRun,
@@ -29,10 +31,15 @@ from app.modules.hrms.ops_schemas import (
     BiometricSyncBatchCreate,
     GhostSignalRead,
     GhostSignalsOut,
+    HolidayCreate,
+    LeaveAdjustmentCreate,
+    LeaveBalanceRow,
     LeavePolicyCreate,
     LeaveRequestCreate,
     LeaveReview,
+    MyAppraisalSelfReview,
     MyLeaveRequestCreate,
+    MyTimesheetCreate,
     PayRunCreate,
     PayRunStatusUpdate,
     RosterCreate,
@@ -41,6 +48,7 @@ from app.modules.hrms.ops_schemas import (
     ShiftCreate,
     ShiftUpdate,
     TimesheetCreate,
+    TimesheetRead,
     TimesheetStatusUpdate,
 )
 from app.modules.projects.interface import project_exists
@@ -169,6 +177,10 @@ class HrmsOpsService:
             start_date=data.start_date,
             end_date=data.end_date,
             days_count=data.days_count,
+            is_half_day=data.is_half_day,
+            half_day_session=data.half_day_session,
+            handover_to=data.handover_to,
+            contact_during_leave=data.contact_during_leave,
             reason=data.reason,
         )
 
@@ -195,6 +207,10 @@ class HrmsOpsService:
             start_date=data.start_date,
             end_date=data.end_date,
             days_count=data.days_count,
+            is_half_day=data.is_half_day,
+            half_day_session=data.half_day_session,
+            handover_to=data.handover_to,
+            contact_during_leave=data.contact_during_leave,
             reason=data.reason,
             actor_user_id=user_id,
             manager_user_id=manager_user_id,
@@ -212,6 +228,10 @@ class HrmsOpsService:
         start_date: date,
         end_date: date,
         days_count: Decimal | None,
+        is_half_day: bool = False,
+        half_day_session: str | None = None,
+        handover_to: str | None = None,
+        contact_during_leave: str | None = None,
         reason: str | None,
         actor_user_id: uuid.UUID | None = None,
         manager_user_id: uuid.UUID | None = None,
@@ -221,11 +241,32 @@ class HrmsOpsService:
             raise NotFoundError("Leave policy not found.")
         if policy.status != "active":
             raise UnprocessableError("Leave policy is inactive.")
+        if is_half_day and not policy.allow_half_day:
+            raise UnprocessableError("Half-day leave is not enabled for this policy.")
         if await self.repo.has_overlapping_leave(
             organization_id, employee_code, start_date, end_date
         ):
             raise ConflictError("Employee already has a pending or approved leave on these dates.")
-        days = (days_count or Decimal((end_date - start_date).days + 1)).quantize(Decimal("0.1"))
+        holidays = await self.repo.holiday_dates_for_employee(
+            organization_id, employee_id, start_date, end_date
+        )
+        if is_half_day:
+            if start_date in holidays:
+                raise UnprocessableError("Selected half-day falls on a holiday (0 working days).")
+            days = Decimal("0.5")
+        else:
+            working_days = sum(
+                1
+                for offset in range((end_date - start_date).days + 1)
+                if (start_date + timedelta(days=offset)) not in holidays
+            )
+            if working_days <= 0:
+                raise UnprocessableError("Selected dates contain 0 working days (all holidays).")
+            days = (
+                min(days_count, Decimal(working_days))
+                if days_count is not None
+                else Decimal(working_days)
+            ).quantize(Decimal("0.1"))
         row = HrmsLeaveRequest(
             organization_id=organization_id,
             policy_id=policy_id,
@@ -236,6 +277,10 @@ class HrmsOpsService:
             start_date=start_date,
             end_date=end_date,
             days_count=days,
+            is_half_day=is_half_day,
+            half_day_session=half_day_session if is_half_day else None,
+            handover_to=handover_to,
+            contact_during_leave=contact_during_leave,
             reason=reason,
         )
         await self.repo.add(row)
@@ -305,10 +350,17 @@ class HrmsOpsService:
         reviewer_id: uuid.UUID,
         request_id: uuid.UUID,
         data: LeaveReview,
+        *,
+        scoped_employee_ids: set[uuid.UUID] | None = None,
     ) -> HrmsLeaveRequest:
         row = await self.repo.get_leave_request(organization_id, request_id)
         if row is None:
             raise NotFoundError("Leave request not found.")
+        if scoped_employee_ids is not None:
+            if row.user_id == reviewer_id:
+                raise ForbiddenError("You cannot approve or reject your own leave request.")
+            if row.employee_id is None or row.employee_id not in scoped_employee_ids:
+                raise ForbiddenError("This leave request is outside your team or site scope.")
         if row.status != "pending":
             raise UnprocessableError("Only pending leave requests can be reviewed.")
         if data.status == "approved":
@@ -359,10 +411,26 @@ class HrmsOpsService:
         status: str | None,
         limit: int,
         offset: int,
-    ) -> tuple[Sequence[HrmsTimesheet], int]:
-        return await self.repo.list_timesheets(
-            organization_id, project_id=project_id, status=status, limit=limit, offset=offset
+        scoped_project_ids: set[uuid.UUID] | None = None,
+    ) -> tuple[list[TimesheetRead], int]:
+        rows, total = await self.repo.list_scoped_timesheets(
+            organization_id,
+            project_ids=scoped_project_ids,
+            project_id=project_id,
+            status=status,
+            limit=limit,
+            offset=offset,
         )
+        hours_map = await self.repo.attendance_hours_map(
+            organization_id, [(r.employee_code, r.work_date) for r in rows]
+        )
+        items = [
+            TimesheetRead.model_validate(r).model_copy(
+                update={"attendance_hours": hours_map.get((r.employee_code, r.work_date))}
+            )
+            for r in rows
+        ]
+        return items, total
 
     async def update_timesheet_status(
         self,
@@ -370,14 +438,21 @@ class HrmsOpsService:
         approver_id: uuid.UUID,
         timesheet_id: uuid.UUID,
         data: TimesheetStatusUpdate,
+        *,
+        scoped_project_ids: set[uuid.UUID] | None = None,
     ) -> HrmsTimesheet:
         row = await self.repo.get_timesheet(organization_id, timesheet_id)
         if row is None:
             raise NotFoundError("Timesheet entry not found.")
+        if scoped_project_ids is not None and row.project_id not in scoped_project_ids:
+            raise ForbiddenError("Timesheet is outside your site scope.")
         if row.status == "approved":
             raise UnprocessableError("Approved timesheets cannot be modified.")
         row.status = data.status
-        if data.status == "approved":
+        if data.status == "rejected":
+            row.rejection_note = data.rejection_note
+        elif data.status == "approved":
+            row.rejection_note = None
             row.approved_by = approver_id
             row.approved_at = datetime.now(UTC)
         await self.session.commit()
@@ -620,3 +695,185 @@ class HrmsOpsService:
                 "investigation, never automatic action."
             ),
         )
+
+    # --- Holidays & Leave Balances ------------------------------------------------------------
+
+    async def list_holidays(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        year: int | None = None,
+        project_id: uuid.UUID | None = None,
+    ) -> Sequence[HrmsHoliday]:
+        return await self.repo.list_holidays(organization_id, year=year, project_id=project_id)
+
+    async def create_holiday(self, organization_id: uuid.UUID, data: HolidayCreate) -> HrmsHoliday:
+        if data.project_id is not None:
+            await self._require_project(organization_id, data.project_id)
+        row = HrmsHoliday(organization_id=organization_id, **data.model_dump())
+        await self.repo.add(row)
+        await self.session.commit()
+        return row
+
+    async def delete_holiday(self, organization_id: uuid.UUID, holiday_id: uuid.UUID) -> None:
+        row = await self.repo.get_holiday(organization_id, holiday_id)
+        if row is None:
+            raise NotFoundError("Holiday not found.")
+        await self.session.delete(row)
+        await self.session.commit()
+
+    async def create_leave_adjustment(
+        self, organization_id: uuid.UUID, actor_id: uuid.UUID, data: LeaveAdjustmentCreate
+    ) -> HrmsLeaveAdjustment:
+        policy = await self.repo.get_leave_policy(organization_id, data.policy_id)
+        if policy is None:
+            raise NotFoundError("Leave policy not found.")
+        row = HrmsLeaveAdjustment(
+            organization_id=organization_id,
+            created_by=actor_id,
+            **data.model_dump(),
+        )
+        await self.repo.add(row)
+        await self.session.commit()
+        return row
+
+    async def compute_leave_balances(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        year: int,
+        employee_id: uuid.UUID | None = None,
+    ) -> list[LeaveBalanceRow]:
+        policies, _ = await self.repo.list_leave_policies(organization_id, limit=100, offset=0)
+        active_policies = [p for p in policies if p.status == "active"]
+        employees = await self.repo.list_active_employees(organization_id)
+        if employee_id is not None:
+            employees = [e for e in employees if e.id == employee_id]
+        adjustments = await self.repo.list_leave_adjustments(
+            organization_id, year=year, employee_id=employee_id
+        )
+        requests = await self.repo.list_year_leave_requests(organization_id, year)
+
+        adj_map: dict[tuple[uuid.UUID, uuid.UUID], tuple[Decimal, Decimal]] = {}
+        for a in adjustments:
+            key = (a.employee_id, a.policy_id)
+            prev_open, prev_adj = adj_map.get(key, (Decimal("0.0"), Decimal("0.0")))
+            adj_map[key] = (
+                a.opening_balance if a.opening_balance > 0 else prev_open,
+                prev_adj + a.adjustment_days,
+            )
+
+        used_map: dict[tuple[str, uuid.UUID], Decimal] = {}
+        pending_map: dict[tuple[str, uuid.UUID], Decimal] = {}
+        for r in requests:
+            req_key = (r.employee_code, r.policy_id)
+            if r.status == "approved":
+                used_map[req_key] = used_map.get(req_key, Decimal("0.0")) + r.days_count
+            elif r.status == "pending":
+                pending_map[req_key] = pending_map.get(req_key, Decimal("0.0")) + r.days_count
+
+        rows: list[LeaveBalanceRow] = []
+        for emp in employees:
+            for pol in active_policies:
+                opening, adj = adj_map.get(
+                    (emp.id, pol.id), (pol.annual_quota_days, Decimal("0.0"))
+                )
+                used = used_map.get((emp.employee_code, pol.id), Decimal("0.0"))
+                pending = pending_map.get((emp.employee_code, pol.id), Decimal("0.0"))
+                available = max(Decimal("0.0"), opening + adj - used - pending)
+                rows.append(
+                    LeaveBalanceRow(
+                        employee_id=emp.id,
+                        employee_code=emp.employee_code,
+                        employee_name=emp.full_name,
+                        policy_id=pol.id,
+                        policy_code=pol.code,
+                        policy_name=pol.name,
+                        year=year,
+                        opening_balance=opening,
+                        adjusted_days=adj,
+                        used_days=used,
+                        pending_days=pending,
+                        available_days=available,
+                    )
+                )
+        return rows
+
+    # --- Employee /me/* Timesheets & Appraisals -----------------------------------------------
+
+    async def create_my_timesheet(
+        self, organization_id: uuid.UUID, user_id: uuid.UUID, data: MyTimesheetCreate
+    ) -> HrmsTimesheet:
+        employee = await self.repo.employee_for_user(organization_id, user_id)
+        if employee is None or employee.status == "exited":
+            raise UnprocessableError("Your login is not linked to an active employee record.")
+        await self._require_project(organization_id, data.project_id)
+        assigned_projects = await self.repo.employee_project_ids(organization_id, employee.id)
+        if assigned_projects and data.project_id not in assigned_projects:
+            raise ForbiddenError("You are not assigned to this project.")
+        if await self.repo.get_timesheet_by_day(
+            organization_id, data.project_id, employee.employee_code, data.work_date
+        ):
+            raise ConflictError("Timesheet entry for this site and date already exists.")
+        initial_status = "submitted" if data.submit else "draft"
+        row = HrmsTimesheet(
+            organization_id=organization_id,
+            project_id=data.project_id,
+            employee_code=employee.employee_code,
+            employee_name=employee.full_name,
+            employee_id=employee.id,
+            user_id=user_id,
+            work_date=data.work_date,
+            task_category=data.task_category,
+            regular_hours=data.regular_hours,
+            overtime_hours=data.overtime_hours,
+            activity_id=data.activity_id,
+            notes=data.notes,
+            status=initial_status,
+        )
+        await self.repo.add(row)
+        await self.session.commit()
+        return row
+
+    async def list_my_timesheets(
+        self, organization_id: uuid.UUID, user_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[Sequence[HrmsTimesheet], int]:
+        employee = await self.repo.employee_for_user(organization_id, user_id)
+        if employee is None:
+            raise NotFoundError("Your login is not linked to an employee record.")
+        return await self.repo.list_my_timesheets(
+            organization_id, employee.id, employee.employee_code, limit=limit, offset=offset
+        )
+
+    async def list_my_appraisals(
+        self, organization_id: uuid.UUID, user_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[Sequence[HrmsAppraisal], int]:
+        employee = await self.repo.employee_for_user(organization_id, user_id)
+        if employee is None:
+            raise NotFoundError("Your login is not linked to an employee record.")
+        return await self.repo.list_my_appraisals(
+            organization_id, employee.id, employee.employee_code, limit=limit, offset=offset
+        )
+
+    async def submit_my_appraisal_self_review(
+        self,
+        organization_id: uuid.UUID,
+        user_id: uuid.UUID,
+        appraisal_id: uuid.UUID,
+        data: MyAppraisalSelfReview,
+    ) -> HrmsAppraisal:
+        employee = await self.repo.employee_for_user(organization_id, user_id)
+        if employee is None:
+            raise NotFoundError("Your login is not linked to an employee record.")
+        row = await self.repo.get_appraisal(organization_id, appraisal_id)
+        if row is None or (
+            row.employee_id != employee.id and row.employee_code != employee.employee_code
+        ):
+            raise NotFoundError("Appraisal not found.")
+        if row.status != "self_review":
+            raise ConflictError("Self-review is locked once the cycle moves past self_review.")
+        row.self_rating = data.self_rating
+        row.self_assessment_notes = data.self_assessment_notes
+        row.self_submitted_at = datetime.now(UTC)
+        await self.session.commit()
+        return row

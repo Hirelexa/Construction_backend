@@ -16,7 +16,7 @@ from app.modules.auth.dependencies import AuthContext, ClientInfo, ensure_org_or
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.service import AuditContext
 from app.modules.hrms.base import HrmsBase
-from app.modules.hrms.models import Candidate, Department, Employee, Position
+from app.modules.hrms.models import Candidate, Department, Employee, EmployeeHistory, Position
 from app.modules.hrms.repository import EmployeeFilters, Row
 from app.modules.hrms.schemas import (
     CandidateCreate,
@@ -30,7 +30,9 @@ from app.modules.hrms.schemas import (
     DepartmentUpdate,
     EmployeeCreate,
     EmployeeDetail,
+    EmployeeHistoryOut,
     EmployeePage,
+    EmployeeRevealResponse,
     EmployeeRow,
     EmployeeStatusChange,
     EmployeeUpdate,
@@ -39,10 +41,21 @@ from app.modules.hrms.schemas import (
     PositionOut,
     PositionUpdate,
 )
+from app.modules.hrms.sealed import FieldVault, SealedError
 
 CODE_PREFIX = "EMP-"
 # Fields a person may clear with ``null``; the rest must always hold a value.
 EMPLOYEE_REQUIRED = {"full_name", "employment_type", "worker_kind", "joined_on"}
+TRACKED_HISTORY_FIELDS = (
+    "designation",
+    "department_id",
+    "grade",
+    "status",
+    "employment_type",
+    "worker_kind",
+    "manager_id",
+    "probation_end_date",
+)
 
 
 def _today() -> date:
@@ -187,6 +200,100 @@ class HrmsService(HrmsBase):
             raise NotFoundError("Employee not found.")
         return EmployeeDetail.model_validate(dict(row))
 
+    async def employee_history(
+        self, ctx: AuthContext, employee_id: uuid.UUID
+    ) -> list[EmployeeHistoryOut]:
+        org = ctx.organization.id
+        if await self.repo.employee(org, employee_id) is None:
+            raise NotFoundError("Employee not found.")
+        rows = await self.repo.employee_history(org, employee_id)
+        return [EmployeeHistoryOut.model_validate(r) for r in rows]
+
+    @staticmethod
+    def apply_sealed_fields(
+        employee: Employee,
+        vault: FieldVault,
+        *,
+        pan: str | None = None,
+        pan_sent: bool = False,
+        bank_account: str | None = None,
+        bank_sent: bool = False,
+    ) -> None:
+        if pan_sent:
+            if pan:
+                try:
+                    sealed = vault.seal("employee.pan", pan)
+                except SealedError as exc:
+                    raise UnprocessableError(str(exc)) from exc
+                employee.pan_encrypted = sealed.encrypted
+                employee.pan_key_id = sealed.key_id
+                employee.pan_hash = sealed.digest
+                employee.pan_last4 = sealed.last4
+            else:
+                employee.pan_encrypted = None
+                employee.pan_key_id = None
+                employee.pan_hash = None
+                employee.pan_last4 = None
+        if bank_sent:
+            if bank_account:
+                try:
+                    sealed = vault.seal("employee.bank_account", bank_account)
+                except SealedError as exc:
+                    raise UnprocessableError(str(exc)) from exc
+                employee.bank_account_encrypted = sealed.encrypted
+                employee.bank_account_key_id = sealed.key_id
+                employee.bank_account_hash = sealed.digest
+                employee.bank_account_last4 = sealed.last4
+            else:
+                employee.bank_account_encrypted = None
+                employee.bank_account_key_id = None
+                employee.bank_account_hash = None
+                employee.bank_account_last4 = None
+
+    async def reveal_sensitive(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        employee_id: uuid.UUID,
+        field: str,
+        reason: str,
+        vault: FieldVault,
+    ) -> EmployeeRevealResponse:
+        org = ctx.organization.id
+        employee = await self.repo.employee(org, employee_id)
+        if employee is None:
+            raise NotFoundError("Employee not found.")
+        if field == "pan":
+            if employee.pan_encrypted is None or employee.pan_key_id is None:
+                raise NotFoundError("PAN is not recorded for this employee.")
+            try:
+                value = vault.open("employee.pan", employee.pan_encrypted, employee.pan_key_id)
+            except SealedError as exc:
+                raise UnprocessableError(str(exc)) from exc
+            out = EmployeeRevealResponse(field="pan", value=value)
+        else:
+            if employee.bank_account_encrypted is None or employee.bank_account_key_id is None:
+                raise NotFoundError("Bank account is not recorded for this employee.")
+            try:
+                value = vault.open(
+                    "employee.bank_account",
+                    employee.bank_account_encrypted,
+                    employee.bank_account_key_id,
+                )
+            except SealedError as exc:
+                raise UnprocessableError(str(exc)) from exc
+            out = EmployeeRevealResponse(field="bank_account", value=value)
+        await self._audit(
+            ctx,
+            client,
+            "Employee sensitive field revealed",
+            f"{employee.employee_code} ({field}): {reason}",
+            employee.id,
+            "employee",
+        )
+        await self._commit()
+        return out
+
     async def _check_links(
         self,
         org: uuid.UUID,
@@ -304,6 +411,7 @@ class HrmsService(HrmsBase):
         data: EmployeeCreate,
         *,
         invitations: InvitationService | None = None,
+        vault: FieldVault | None = None,
     ) -> tuple[EmployeeDetail, Email | None]:
         org = ctx.organization.id
         await self._check_links(
@@ -327,9 +435,33 @@ class HrmsService(HrmsBase):
             invitations=invitations,
         )
         employee = await self._new_employee(
-            ctx, data.model_dump(exclude={"invite_module_role_id", "project_ids"})
+            ctx,
+            data.model_dump(
+                exclude={"invite_module_role_id", "project_ids", "pan", "bank_account"}
+            ),
         )
+        if vault is not None and (data.pan is not None or data.bank_account is not None):
+            self.apply_sealed_fields(
+                employee,
+                vault,
+                pan=data.pan,
+                pan_sent=data.pan is not None,
+                bank_account=data.bank_account,
+                bank_sent=data.bank_account is not None,
+            )
         await self.repo.set_employee_projects(org, employee.id, data.project_ids)
+        self.session.add(
+            EmployeeHistory(
+                organization_id=org,
+                employee_id=employee.id,
+                event_type="joined",
+                field_name="status",
+                previous_value=None,
+                new_value=employee.status,
+                effective_date=employee.joined_on,
+                changed_by=ctx.user.id,
+            )
+        )
         await self._audit(
             ctx,
             client,
@@ -349,6 +481,7 @@ class HrmsService(HrmsBase):
         data: EmployeeUpdate,
         *,
         invitations: InvitationService | None = None,
+        vault: FieldVault | None = None,
     ) -> tuple[EmployeeDetail, Email | None]:
         org = ctx.organization.id
         employee = await self.repo.employee(org, employee_id)
@@ -371,10 +504,35 @@ class HrmsService(HrmsBase):
         if employee.exited_on is not None and joined > employee.exited_on:
             raise UnprocessableError("The joining date is after the exit date.")
         for name, value in changes.items():
-            if name != "project_ids":
-                setattr(employee, name, value)
+            if name in ("project_ids", "pan", "bank_account"):
+                continue
+            if name in TRACKED_HISTORY_FIELDS:
+                prev = getattr(employee, name)
+                if prev != value:
+                    self.session.add(
+                        EmployeeHistory(
+                            organization_id=org,
+                            employee_id=employee.id,
+                            event_type="updated",
+                            field_name=name,
+                            previous_value=str(prev) if prev is not None else None,
+                            new_value=str(value) if value is not None else None,
+                            effective_date=_today(),
+                            changed_by=ctx.user.id,
+                        )
+                    )
+            setattr(employee, name, value)
         if "project_ids" in sent:
             await self.repo.set_employee_projects(org, employee.id, changes["project_ids"] or [])
+        if vault is not None and ("pan" in sent or "bank_account" in sent):
+            self.apply_sealed_fields(
+                employee,
+                vault,
+                pan=changes.get("pan"),
+                pan_sent="pan" in sent,
+                bank_account=changes.get("bank_account"),
+                bank_sent="bank_account" in sent,
+            )
         await self._flush()
         if data.invite_module_role_id is not None and employee.status == "exited":
             raise UnprocessableError("An employee who has left cannot be invited.")
@@ -411,6 +569,19 @@ class HrmsService(HrmsBase):
             raise NotFoundError("Employee not found.")
         if data.status == employee.status:
             raise ConflictError(f"The employee is already {employee.status.replace('_', ' ')}.")
+        prev_status = employee.status
+        self.session.add(
+            EmployeeHistory(
+                organization_id=org,
+                employee_id=employee.id,
+                event_type="status_change",
+                field_name="status",
+                previous_value=prev_status,
+                new_value=data.status,
+                effective_date=data.exited_on or _today(),
+                changed_by=ctx.user.id,
+            )
+        )
         if data.status == "exited":
             left = data.exited_on or _today()
             if left < employee.joined_on:

@@ -63,13 +63,19 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
             "sensitive_view",
             "sensitive_reveal",
             "access_manage",
+            "team_leave_approve",
+            "timesheet_own",
+            "timesheet_approve",
+            "safety_site",
+            "appraisal_own",
         ),
     ),
     HrmsRole(
         key="site_manager",
         name="Site Manager",
         description=(
-            "Records daily labour attendance, submits muster rolls, and requests own leave."
+            "Records daily labour attendance, submits muster rolls, approves site team leave "
+            "and timesheets, manages site safety, and requests own leave."
         ),
         permissions=_p(
             "worker_initiate",
@@ -77,6 +83,9 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
             "attendance_record",
             "attendance_bulk",
             "leave_own",
+            "team_leave_approve",
+            "timesheet_approve",
+            "safety_site",
             "overtime_approve",
             "correction_initiate",
             "muster_generate",
@@ -101,7 +110,7 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
         key="employee",
         name="Employee",
         description="Employee self service.",
-        permissions=_p("attendance_view_own", "leave_own"),
+        permissions=_p("attendance_view_own", "leave_own", "timesheet_own", "appraisal_own"),
     ),
 )
 

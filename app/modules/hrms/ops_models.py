@@ -126,6 +126,11 @@ class HrmsLeavePolicy(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     code: Mapped[str] = mapped_column(String(20))
     annual_quota_days: Mapped[Decimal] = mapped_column(Numeric(5, 1))
     is_paid: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    allow_half_day: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    allow_carry_forward: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
+    max_carry_forward_days: Mapped[Decimal | None] = mapped_column(Numeric(5, 1))
     status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
 
 
@@ -136,6 +141,11 @@ class HrmsLeaveRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("end_date >= start_date", name="date_order"),
         CheckConstraint("days_count > 0", name="days_count"),
+        CheckConstraint("NOT is_half_day OR start_date = end_date", name="half_day_single_day"),
+        CheckConstraint(
+            "half_day_session IS NULL OR half_day_session IN ('first_half', 'second_half')",
+            name="half_day_session",
+        ),
         CheckConstraint(f"status IN ({_sql_in(LEAVE_STATUSES)})", name="status"),
         ForeignKeyConstraint(
             ["policy_id", "organization_id"],
@@ -158,6 +168,10 @@ class HrmsLeaveRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     start_date: Mapped[date] = mapped_column(Date)
     end_date: Mapped[date] = mapped_column(Date)
     days_count: Mapped[Decimal] = mapped_column(Numeric(5, 1))
+    is_half_day: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    half_day_session: Mapped[str | None] = mapped_column(String(16))
+    handover_to: Mapped[str | None] = mapped_column(String(120))
+    contact_during_leave: Mapped[str | None] = mapped_column(String(40))
     reason: Mapped[str | None] = mapped_column(String(300))
     status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -187,6 +201,12 @@ class HrmsTimesheet(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="uq_hrms_timesheets_employee_day",
         ),
         _project_fk("hrms_timesheets"),
+        ForeignKeyConstraint(
+            ["activity_id", "organization_id"],
+            ["construction_activities.id", "construction_activities.organization_id"],
+            ondelete="SET NULL",
+            name="fk_hrms_timesheets_activity_id_construction_activities",
+        ),
         Index("ix_hrms_timesheets_organization_id", "organization_id"),
         Index("ix_hrms_timesheets_project_date", "project_id", "work_date"),
     )
@@ -206,6 +226,8 @@ class HrmsTimesheet(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Numeric(5, 2), default=Decimal("0.00"), server_default=text("0")
     )
     notes: Mapped[str | None] = mapped_column(String(300))
+    activity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    rejection_note: Mapped[str | None] = mapped_column(String(300))
     status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft")
     approved_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
@@ -359,6 +381,8 @@ class HrmsAppraisal(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     reviewer_name: Mapped[str] = mapped_column(String(120))
     goals_summary: Mapped[str | None] = mapped_column(String(500))
     self_rating: Mapped[int | None] = mapped_column(SmallInteger)
+    self_assessment_notes: Mapped[str | None] = mapped_column(String(1000))
+    self_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     manager_rating: Mapped[int | None] = mapped_column(SmallInteger)
     remarks: Mapped[str | None] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(
@@ -401,5 +425,75 @@ class BiometricSyncBatch(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     reconciled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+
+class HrmsHoliday(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Organization-wide or project-specific public/site holiday calendar."""
+
+    __tablename__ = "hrms_holidays"
+    __table_args__ = (
+        CheckConstraint(f"status IN ({_sql_in(SIMPLE_STATUSES)})", name="status"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_hrms_holidays_project_id_projects",
+        ),
+        Index("ix_hrms_holidays_organization_id", "organization_id"),
+        Index("ix_hrms_holidays_org_date", "organization_id", "holiday_date"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    holiday_date: Mapped[date] = mapped_column(Date, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    is_optional: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
+
+
+class HrmsLeaveAdjustment(UUIDPrimaryKeyMixin, Base):
+    """Manual opening balance or mid-year leave adjustment per employee & policy."""
+
+    __tablename__ = "hrms_leave_adjustments"
+    __table_args__ = (
+        CheckConstraint("year >= 2000 AND year <= 2100", name="year"),
+        ForeignKeyConstraint(
+            ["employee_id", "organization_id"],
+            ["employees.id", "employees.organization_id"],
+            ondelete="CASCADE",
+            name="fk_hrms_leave_adjustments_employee_id_employees",
+        ),
+        ForeignKeyConstraint(
+            ["policy_id", "organization_id"],
+            ["hrms_leave_policies.id", "hrms_leave_policies.organization_id"],
+            ondelete="CASCADE",
+            name="fk_hrms_leave_adjustments_policy_id_hrms_leave_policies",
+        ),
+        Index("ix_hrms_leave_adjustments_organization_id", "organization_id"),
+        Index(
+            "ix_hrms_leave_adjustments_emp_policy_year",
+            "employee_id",
+            "policy_id",
+            "year",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    employee_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    policy_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    year: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    opening_balance: Mapped[Decimal] = mapped_column(
+        Numeric(5, 1), default=Decimal("0.0"), server_default=text("0")
+    )
+    adjustment_days: Mapped[Decimal] = mapped_column(
+        Numeric(5, 1), default=Decimal("0.0"), server_default=text("0")
+    )
+    reason: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
