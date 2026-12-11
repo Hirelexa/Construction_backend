@@ -89,6 +89,26 @@ async def capture_lead(repo: LeadRepository, cmd: CaptureCommand) -> CaptureResu
         if rule is not None and rule.auto_assign:
             owner_id = await repo.next_assignee(org, rule)
 
+    contact_id: uuid.UUID | None = None
+    if phone:
+        from sqlalchemy import text as sa_text
+
+        full_name = f"{cmd.first_name} {cmd.last_name}".strip() or phone
+        c_row = (
+            await repo.session.execute(
+                sa_text(
+                    "INSERT INTO crm_contacts (id, organization_id, primary_phone_e164, email, full_name) "
+                    "VALUES (:id, :oid, :ph, :em, :nm) "
+                    "ON CONFLICT (organization_id, primary_phone_e164) DO UPDATE "
+                    "SET full_name = COALESCE(NULLIF(EXCLUDED.full_name, ''), crm_contacts.full_name) "
+                    "RETURNING id"
+                ),
+                {"id": uuid.uuid4(), "oid": org, "ph": phone, "em": email, "nm": full_name[:160]},
+            )
+        ).first()
+        if c_row:
+            contact_id = c_row[0]
+
     lead_id = uuid.uuid4()
     values: dict[str, Any] = {
         "id": lead_id,
@@ -105,6 +125,10 @@ async def capture_lead(repo: LeadRepository, cmd: CaptureCommand) -> CaptureResu
         "sub_source_id": cmd.sub_source_id,
         "campaign": cmd.campaign,
         "owner_id": owner_id,
+        "lead_owner_id": owner_id,
+        "contact_id": contact_id,
+        "first_touch_source_id": cmd.source_id,
+        "latest_touch_source_id": cmd.source_id,
         "created_by": cmd.created_by,
         "created_via": cmd.via,
         "import_id": cmd.import_id,
@@ -139,6 +163,19 @@ async def capture_lead(repo: LeadRepository, cmd: CaptureCommand) -> CaptureResu
             _activity(cmd, lead_id, "duplicate", "Possible duplicate: same email, different phone")
         )
     await repo.add_activities(activities)
+    from app.modules.leads.models import LeadTouchpoint
+
+    repo.session.add(
+        LeadTouchpoint(
+            organization_id=org,
+            lead_id=lead_id,
+            contact_id=contact_id,
+            source_id=cmd.source_id,
+            sub_source_id=cmd.sub_source_id,
+            touch_type="first",
+            payload={"via": cmd.via, "campaign": cmd.campaign},
+        )
+    )
     if owner_id is not None:
         name = f"{cmd.first_name} {cmd.last_name}".strip() or format_number(number)
         await notify_assigned(
@@ -179,4 +216,23 @@ async def _duplicate(
     else:
         await repo.touch(lead_id)
     await repo.add_activities(activities)
+    from sqlalchemy import text as sa_text
+
+    from app.modules.leads.models import LeadTouchpoint
+
+    repo.session.add(
+        LeadTouchpoint(
+            organization_id=cmd.organization_id,
+            lead_id=lead_id,
+            source_id=cmd.source_id,
+            sub_source_id=cmd.sub_source_id,
+            touch_type="reengaged",
+            payload={"via": cmd.via, "campaign": cmd.campaign},
+        )
+    )
+    if cmd.source_id is not None:
+        await repo.session.execute(
+            sa_text("UPDATE leads SET latest_touch_source_id = :sid WHERE id = :lid"),
+            {"sid": cmd.source_id, "lid": lead_id},
+        )
     return CaptureResult("duplicate", lead_id, format_number(lead_number), restored=restored)

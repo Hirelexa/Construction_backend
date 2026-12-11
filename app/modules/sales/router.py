@@ -581,3 +581,111 @@ async def submit_booking_request(
     )
     await service.session.commit()
     return {"event_id": str(ev.id), "status": "submitted"}
+
+
+@router.get("/opportunities/{opportunity_id}/negotiations", dependencies=[Viewer])
+async def list_negotiations(
+    project_id: uuid.UUID,
+    opportunity_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> list[dict[str, object]]:
+    """List discount/price negotiation rounds on an opportunity (E5 / S13)."""
+    from sqlalchemy import text
+
+    rows = (
+        await service.session.execute(
+            text(
+                "SELECT id, unit_id, requested_discount, approved_discount, status, notes, created_at "
+                "FROM opportunity_negotiations "
+                "WHERE organization_id = :oid AND project_id = :pid AND opportunity_id = :opid "
+                "ORDER BY created_at DESC"
+            ),
+            {"oid": auth.organization.id, "pid": project_id, "opid": opportunity_id},
+        )
+    ).all()
+    return [
+        {
+            "id": str(r[0]),
+            "unit_id": str(r[1]) if r[1] else None,
+            "requested_discount": str(r[2]),
+            "approved_discount": str(r[3]) if r[3] is not None else None,
+            "status": r[4],
+            "notes": r[5],
+            "created_at": r[6].isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.post("/opportunities/{opportunity_id}/negotiations", status_code=201, dependencies=[Editor])
+async def create_negotiation(
+    project_id: uuid.UUID,
+    opportunity_id: uuid.UUID,
+    body: dict[str, Any],
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, object]:
+    """Log a requested discount/negotiation round (E5 / S13)."""
+    from decimal import Decimal
+
+    from sqlalchemy import text
+
+    neg_id = uuid.uuid4()
+    req_disc = Decimal(str(body.get("requested_discount") or 0))
+    await service.session.execute(
+        text(
+            "INSERT INTO opportunity_negotiations "
+            "(id, organization_id, project_id, opportunity_id, unit_id, requested_discount, status, notes) "
+            "VALUES (:id, :oid, :pid, :opid, :uid, :rd, 'pending', :notes)"
+        ),
+        {
+            "id": neg_id,
+            "oid": auth.organization.id,
+            "pid": project_id,
+            "opid": opportunity_id,
+            "uid": body.get("unit_id"),
+            "rd": req_disc,
+            "notes": body.get("notes"),
+        },
+    )
+    await service.session.commit()
+    return {"id": str(neg_id), "requested_discount": str(req_disc), "status": "pending"}
+
+
+@router.patch("/negotiations/{negotiation_id}", dependencies=[Manager])
+async def decide_negotiation(
+    project_id: uuid.UUID,
+    negotiation_id: uuid.UUID,
+    body: dict[str, Any],
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, object]:
+    """Approve or reject a discount negotiation request (E5 / S13)."""
+    from decimal import Decimal
+
+    from sqlalchemy import text
+
+    decision = "approved" if body.get("status") == "approved" else "rejected"
+    approved_disc = (
+        Decimal(str(body["approved_discount"]))
+        if body.get("approved_discount") is not None
+        else None
+    )
+    await service.session.execute(
+        text(
+            "UPDATE opportunity_negotiations "
+            "SET status = :st, approved_discount = :ad, approver_id = :uid "
+            "WHERE id = :nid AND project_id = :pid AND organization_id = :oid"
+        ),
+        {
+            "st": decision,
+            "ad": approved_disc,
+            "uid": auth.user.id,
+            "nid": negotiation_id,
+            "pid": project_id,
+            "oid": auth.organization.id,
+        },
+    )
+    await service.session.commit()
+    return {"id": str(negotiation_id), "status": decision}

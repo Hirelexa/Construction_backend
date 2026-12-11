@@ -22,6 +22,7 @@ from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
     SettingsDep,
+    require_any_permission,
     require_module_permission,
 )
 from app.modules.marketing.errors import PayloadTooLargeError, UnsupportedMediaTypeError
@@ -92,6 +93,7 @@ def spend_filters(
 
 
 FiltersDep = Annotated[SpendFilters, Depends(spend_filters)]
+FinanceOrConnector = require_any_permission("finance:expenses", "marketing:connect")
 
 
 # --- reads (marketing:view) -------------------------------------------------------------------
@@ -316,7 +318,7 @@ async def remove_asset(
     "/spend",
     response_model=SpendDetail,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Spender],
+    dependencies=[FinanceOrConnector],
     responses=CONFLICT,
 )
 async def create_spend(
@@ -478,6 +480,37 @@ async def create_ad_connection(
         "account_ref": conn.account_ref,
         "status": conn.status,
     }
+
+
+@router.get("/channels-grouped", dependencies=[Viewer])
+async def channels_grouped(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, list[dict[str, object]]]:
+    """Group project channels into physical, digital, partner, and other (E3 / S8)."""
+    from sqlalchemy import text
+
+    rows = (
+        await service.session.execute(
+            text(
+                "SELECT id, name, kind, is_active FROM lead_sources "
+                "WHERE organization_id = :oid ORDER BY lower(name)"
+            ),
+            {"oid": auth.organization.id},
+        )
+    ).all()
+    grouped: dict[str, list[dict[str, object]]] = {
+        "physical": [],
+        "digital": [],
+        "partner": [],
+        "other": [],
+    }
+    for r in rows:
+        kind = str(r[2] or "other").lower()
+        bucket = kind if kind in grouped else "other"
+        grouped[bucket].append({"id": str(r[0]), "name": r[1], "kind": r[2], "is_active": r[3]})
+    return grouped
 
 
 @router.get("/assets/{asset_id}/versions", dependencies=[Viewer])
