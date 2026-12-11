@@ -34,7 +34,7 @@ from app.modules.hrms.manpower_schemas import (
     TransferStatus,
     TransferTarget,
 )
-from app.modules.hrms.manpower_service import ManpowerService, today
+from app.modules.hrms.manpower_service import PLANNER, ManpowerService, today
 from app.modules.hrms.scope import site_scope
 
 router = APIRouter(
@@ -174,6 +174,7 @@ async def list_requisitions(
         await site_scope(session, caller),
         project_id=project_id,
         status=requisition_status,
+        planner=caller.can(PLANNER),
         limit=page.limit,
         offset=page.offset,
     )
@@ -195,6 +196,7 @@ async def create_requisition(
         await site_scope(session, caller),
         body,
         Audit(session, caller),
+        planner=caller.can(PLANNER),
     )
 
 
@@ -230,6 +232,7 @@ async def list_transfers(
         caller.account_id,
         await site_scope(session, caller),
         status=transfer_status,
+        planner=caller.can(PLANNER),
         limit=page.limit,
         offset=page.offset,
     )
@@ -282,6 +285,7 @@ async def request_transfer(
         await site_scope(session, caller),
         body,
         Audit(session, caller),
+        planner=caller.can(PLANNER),
     )
 
 

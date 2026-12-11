@@ -145,7 +145,12 @@ async def test_hr_plans_headcount_and_sees_planned_deployed_present_and_shortage
     assert lines[("skilled", None)]["deployed"] == 0  # the worker has no skill level
     at_site = lines[(None, site)]
     assert (at_site["deployed"], at_site["present"], at_site["shortage"]) == (1, 1, 0)
-    assert (coverage["required"], coverage["deployed"], coverage["shortage"]) == (6, 2, 4)
+    # The trade summary counts the worker once although two Mason lines match them.
+    assert [
+        (t["trade_name"], t["planned"], t["deployed"], t["present"], t["shortage"])
+        for t in coverage["trades"]
+    ] == [("Mason", 6, 1, 1, 5)]
+    assert (coverage["required"], coverage["deployed"], coverage["shortage"]) == (6, 1, 5)
 
     # A plan line that has not started yet is not counted.
     future = (WORK_DAY + timedelta(days=30)).isoformat()
@@ -221,13 +226,39 @@ async def test_a_site_manager_sees_and_requests_only_for_their_own_site(
     assert approve.status_code == 403
     back(client, admin)
 
-    # HR raises one for the tower; the site manager does not see it.
-    await post(client, REQS, {**request, "work_site_id": tower})
+    assert created["can_cancel"] is True
+    hr_inbox = (await client.get("/api/v1/notifications")).json()["items"]
+    assert any(
+        n["kind"] == "manpower_requested" and n["link"] == "/hrms/workforce?tab=requisitions"
+        for n in hr_inbox
+    )
+
+    # HR raises one for the tower (the site manager does not see it) and one for the gate (seen,
+    # but only HR or its requester may cancel it).
+    at_tower = await post(client, REQS, {**request, "work_site_id": tower})
+    hr_gate = await post(client, REQS, {**request, "work_site_id": gate})
     admin = await as_user(client, "manager@acme.test")
-    seen = (await client.get(REQS)).json()
-    assert [r["id"] for r in seen["items"]] == [created["id"]]
+    seen = {r["id"]: r for r in (await client.get(REQS)).json()["items"]}
+    assert set(seen) == {created["id"], hr_gate["id"]}
+    assert (seen[created["id"]]["can_cancel"], seen[hr_gate["id"]]["can_cancel"]) == (True, False)
+    refused = await client.post(f"{REQS}/{hr_gate['id']}/decision", json={"decision": "cancel"})
+    assert refused.status_code == 404
     cancelled = await post(client, f"{REQS}/{created['id']}/decision", {"decision": "cancel"}, 200)
-    assert cancelled["status"] == "cancelled"
+    assert (cancelled["status"], cancelled["can_cancel"]) == ("cancelled", False)
+    back(client, admin)
+
+    # Deciding tells only the managers of the request's site.
+    for row, note in ((hr_gate, "Gate approved"), (at_tower, "Tower approved")):
+        await post(
+            client, f"{REQS}/{row['id']}/decision", {"decision": "approve", "note": note}, 200
+        )
+    admin = await as_user(client, "manager@acme.test")
+    told = [
+        n["body"]
+        for n in (await client.get("/api/v1/notifications")).json()["items"]
+        if n["kind"] == "manpower_approved"
+    ]
+    assert told == ["Gate approved"]
     back(client, admin)
 
 
@@ -446,3 +477,34 @@ async def test_transfers_stay_with_the_same_contractor_and_need_hr(
     assert rejected["status"] == "rejected"
     still = (await allocations_of(client, world.worker["id"]))[allocation["id"]]
     assert (still["status"], still["end_date"]) == ("active", None)
+
+
+async def test_a_transfer_cannot_take_effect_before_the_deployment_starts(
+    client: AsyncClient,
+) -> None:
+    world = await build_world(client, allocate=False)
+    gate = await make_site(client, world)
+    tower = await make_site(client, world, "Tower B")
+    starts = today() + timedelta(days=5)
+    allocation = await post(
+        client,
+        f"{WF}/allocations",
+        {
+            "worker_id": world.worker["id"],
+            "work_order_id": world.work_order["id"],
+            "work_site_id": gate,
+            "start_date": starts.isoformat(),
+        },
+    )
+    body = {
+        "from_allocation_id": allocation["id"],
+        "to_work_order_id": world.work_order["id"],
+        "to_site_id": tower,
+        "effective_date": (starts - timedelta(days=2)).isoformat(),
+        "reason": "Move before they start",
+    }
+    assert (await client.post(TRANSFERS, json=body)).status_code == 409
+    on_start = await post(client, TRANSFERS, {**body, "effective_date": starts.isoformat()})
+    assert on_start["can_cancel"] is True
+    hr_inbox = (await client.get("/api/v1/notifications")).json()["items"]
+    assert any(n["link"] == "/hrms/workforce?tab=transfers" for n in hr_inbox)

@@ -93,12 +93,28 @@ class CoverageLine(PlanRead):
     shortage: int
 
 
+class TradeCoverage(BaseModel):
+    """One trade across every active plan line in view. A worker who matches two overlapping
+    lines (say a project-wide line and a site line) is counted once."""
+
+    trade_id: uuid.UUID
+    trade_name: str
+    planned: int
+    deployed: int
+    present: int
+    shortage: int
+
+
 class CoverageRead(BaseModel):
+    """``required``, ``deployed``, ``present`` and ``shortage`` are the totals of ``trades``, so
+    they count each worker once. ``items`` are the plan lines of this page."""
+
     on: date
     required: int
     deployed: int
     present: int
     shortage: int
+    trades: list[TradeCoverage]
     items: list[CoverageLine]
     total: int
     limit: int
@@ -160,6 +176,8 @@ class RequisitionRead(_Out):
     fulfilled_by_account: uuid.UUID | None
     fulfilled_at: datetime | None
     created_at: datetime
+    # Whether the person reading may cancel it (HR, or the one who asked) while it is open.
+    can_cancel: bool = False
 
 
 # ---- worker transfers ---------------------------------------------------------------------------
@@ -212,6 +230,8 @@ class TransferRead(_Out):
     decided_at: datetime | None
     decision_note: str | None
     created_at: datetime
+    # Whether the person reading may cancel it (HR, or the one who asked) while it is open.
+    can_cancel: bool = False
 
 
 class SiteOption(BaseModel):

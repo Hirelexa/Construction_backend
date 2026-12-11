@@ -13,6 +13,7 @@ contractor, never backwards in time.
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -39,6 +40,7 @@ from app.modules.hrms.manpower_schemas import (
     RequisitionDecision,
     RequisitionRead,
     SiteOption,
+    TradeCoverage,
     TransferCreate,
     TransferDecision,
     TransferRead,
@@ -58,6 +60,17 @@ from app.modules.projects.models import Project
 
 PLANNER = "hrms:manpower_plan"
 PRESENT = ("present", "half_day")
+
+
+@dataclass(frozen=True)
+class Viewer:
+    """Who reads a request or transfer, to say whether they may cancel it."""
+
+    account_id: uuid.UUID
+    planner: bool
+
+    def may_cancel(self, requested_by: uuid.UUID) -> bool:
+        return self.planner or requested_by == self.account_id
 
 
 def today() -> date:
@@ -124,7 +137,7 @@ class ManpowerService:
         ]
 
     async def _requisition_reads(
-        self, rows: Sequence[ManpowerRequisition]
+        self, rows: Sequence[ManpowerRequisition], viewer: Viewer
     ) -> list[RequisitionRead]:
         projects = await self._names(Project, (r.project_id for r in rows))
         sites = await self._names(WorkSite, (r.work_site_id for r in rows))
@@ -137,12 +150,16 @@ class ManpowerService:
                     "work_site_name": sites.get(r.work_site_id, ""),
                     "activity_name": activities.get(r.activity_id) if r.activity_id else None,
                     "trade_name": trades.get(r.trade_id, ""),
+                    "can_cancel": r.status in ("pending", "approved")
+                    and viewer.may_cancel(r.requested_by_account),
                 }
             )
             for r in rows
         ]
 
-    async def _transfer_reads(self, rows: Sequence[WorkerTransfer]) -> list[TransferRead]:
+    async def _transfer_reads(
+        self, rows: Sequence[WorkerTransfer], viewer: Viewer
+    ) -> list[TransferRead]:
         if not rows:
             return []
         projects = await self._names(
@@ -199,6 +216,8 @@ class ManpowerService:
                         "to_site_name": sites.get(r.to_site_id, ""),
                         "from_work_order_no": from_orders.get(r.from_allocation_id, ""),
                         "to_work_order_no": to_orders.get(r.to_work_order_id, ""),
+                        "can_cancel": r.status == "requested"
+                        and viewer.may_cancel(r.requested_by_account),
                     }
                 )
             )
@@ -476,16 +495,124 @@ class ManpowerService:
                     shortage=max(plan.required_count - deployed, 0),
                 )
             )
+        trades = await self._trade_coverage(org, filters, on)
         return CoverageRead(
             on=on,
-            required=sum(line.required_count for line in lines),
-            deployed=sum(line.deployed for line in lines),
-            present=sum(line.present for line in lines),
-            shortage=sum(line.shortage for line in lines),
+            required=sum(t.planned for t in trades),
+            deployed=sum(t.deployed for t in trades),
+            present=sum(t.present for t in trades),
+            shortage=sum(t.shortage for t in trades),
+            trades=trades,
             items=lines,
             total=total,
             limit=limit,
             offset=offset,
+        )
+
+    async def _trade_coverage(
+        self, org: uuid.UUID, plan_filters: list[Any], on: date
+    ) -> list[TradeCoverage]:
+        """Per trade, over every plan line matching ``plan_filters``: the headcount planned, and
+        the distinct workers deployed and present who match at least one of those lines. A worker
+        matching two overlapping lines (a project-wide line and a site line) counts once."""
+
+        def matches_a_line(project: Any, site: Any, trade: Any) -> Any:
+            return (
+                select(ManpowerPlan.id)
+                .where(
+                    *plan_filters,
+                    ManpowerPlan.project_id == project,
+                    ManpowerPlan.trade_id == trade,
+                    or_(ManpowerPlan.work_site_id.is_(None), ManpowerPlan.work_site_id == site),
+                    or_(
+                        ManpowerPlan.skill_level.is_(None),
+                        func.lower(func.trim(ManpowerPlan.skill_level))
+                        == func.lower(func.trim(ContractorWorker.skill_level)),
+                    ),
+                )
+                .exists()
+            )
+
+        planned = dict(
+            (
+                await self.session.execute(
+                    select(ManpowerPlan.trade_id, func.sum(ManpowerPlan.required_count))
+                    .where(*plan_filters)
+                    .group_by(ManpowerPlan.trade_id)
+                )
+            ).all()
+        )
+        if not planned:
+            return []
+        deployed = dict(
+            (
+                await self.session.execute(
+                    select(
+                        ContractorWorker.trade_id,
+                        func.count(func.distinct(WorkerAllocation.worker_id)),
+                    )
+                    .join(
+                        ContractorWorker,
+                        and_(
+                            ContractorWorker.id == WorkerAllocation.worker_id,
+                            ContractorWorker.organization_id == WorkerAllocation.organization_id,
+                        ),
+                    )
+                    .where(
+                        WorkerAllocation.organization_id == org,
+                        _current(on),
+                        matches_a_line(
+                            WorkerAllocation.project_id,
+                            WorkerAllocation.work_site_id,
+                            ContractorWorker.trade_id,
+                        ),
+                    )
+                    .group_by(ContractorWorker.trade_id)
+                )
+            ).all()
+        )
+        present = dict(
+            (
+                await self.session.execute(
+                    select(
+                        WorkerAttendance.trade_id,
+                        func.count(func.distinct(WorkerAttendance.worker_id)),
+                    )
+                    .join(
+                        ContractorWorker,
+                        and_(
+                            ContractorWorker.id == WorkerAttendance.worker_id,
+                            ContractorWorker.organization_id == WorkerAttendance.organization_id,
+                        ),
+                    )
+                    .where(
+                        WorkerAttendance.organization_id == org,
+                        WorkerAttendance.work_date == on,
+                        WorkerAttendance.status.in_(PRESENT),
+                        matches_a_line(
+                            WorkerAttendance.project_id,
+                            WorkerAttendance.work_site_id,
+                            WorkerAttendance.trade_id,
+                        ),
+                    )
+                    .group_by(WorkerAttendance.trade_id)
+                )
+            ).all()
+        )
+        names = await self._names(Trade, planned)
+        return sorted(
+            (
+                TradeCoverage(
+                    trade_id=trade_id,
+                    trade_name=names.get(trade_id, ""),
+                    planned=int(count),
+                    deployed=int(deployed.get(trade_id, 0)),
+                    present=int(present.get(trade_id, 0)),
+                    shortage=max(int(count) - int(deployed.get(trade_id, 0)), 0),
+                )
+                for trade_id, count in planned.items()
+            ),
+            key=lambda t: t.trade_name,
         )
 
     async def plan_projects(self, org: uuid.UUID, scope: SiteScope) -> list[SiteOption]:
@@ -569,6 +696,8 @@ class ManpowerService:
         scope: SiteScope,
         data: RequisitionCreate,
         audit: Audit,
+        *,
+        planner: bool,
     ) -> RequisitionRead:
         if not _in_scope(scope, data.project_id, data.work_site_id):
             raise ForbiddenError("You can request manpower only for your own sites.")
@@ -599,13 +728,13 @@ class ManpowerService:
             kind="manpower_requested",
             title="Manpower requested",
             body=f"{data.required_count} workers from {data.needed_from} ({data.priority})",
-            link="/hrms/workforce",
+            link="/hrms/workforce?tab=requisitions",
             key=event_key("manpower-requested", row.id),
             project_id=row.project_id,
             actor=account_id,
         )
         await self.session.commit()
-        return (await self._requisition_reads([row]))[0]
+        return (await self._requisition_reads([row], Viewer(account_id, planner)))[0]
 
     async def list_requisitions(
         self,
@@ -615,6 +744,7 @@ class ManpowerService:
         *,
         project_id: uuid.UUID | None,
         status: str | None,
+        planner: bool,
         limit: int,
         offset: int,
     ) -> tuple[list[RequisitionRead], int]:
@@ -643,7 +773,7 @@ class ManpowerService:
                 .offset(offset)
             )
         ).all()
-        return await self._requisition_reads(rows), total
+        return await self._requisition_reads(rows, Viewer(account_id, planner)), total
 
     async def decide_requisition(
         self,
@@ -655,6 +785,7 @@ class ManpowerService:
         org = caller.organization_id
         row = await self._requisition(org, requisition_id)
         planner = caller.can(PLANNER)
+        viewer = Viewer(caller.account_id, planner)
         now = datetime.now(UTC)
         if data.decision == "cancel":
             if not planner and row.requested_by_account != caller.account_id:
@@ -668,7 +799,7 @@ class ManpowerService:
                 "Manpower request cancelled", data.note or "", row.id, "manpower_requisition"
             )
             await self.session.commit()
-            return (await self._requisition_reads([row]))[0]
+            return (await self._requisition_reads([row], viewer))[0]
         if not planner:
             raise ForbiddenError("Only HR decides manpower requests.")
         if data.decision == "fulfil":
@@ -693,6 +824,7 @@ class ManpowerService:
             self.session,
             org,
             row.project_id,
+            work_site_ids=(row.work_site_id,),
             kind=f"manpower_{outcome}",
             title=f"Manpower request {outcome}",
             body=data.note,
@@ -701,7 +833,7 @@ class ManpowerService:
             actor=caller.account_id,
         )
         await self.session.commit()
-        return (await self._requisition_reads([row]))[0]
+        return (await self._requisition_reads([row], viewer))[0]
 
     # ---- worker transfers ----------------------------------------------------------------------
 
@@ -903,8 +1035,10 @@ class ManpowerService:
             )
         if effective < today():
             raise UnprocessableError("A transfer cannot take effect in the past.")
-        if allocation.status != "active" or (
-            allocation.end_date is not None and allocation.end_date < effective
+        if (
+            allocation.status != "active"
+            or effective < allocation.start_date
+            or (allocation.end_date is not None and allocation.end_date < effective)
         ):
             raise ConflictError("The worker is not deployed here on the transfer date.")
         worker = await self._worker(org, allocation.worker_id)
@@ -942,6 +1076,8 @@ class ManpowerService:
         scope: SiteScope,
         data: TransferCreate,
         audit: Audit,
+        *,
+        planner: bool,
     ) -> TransferRead:
         allocation = await self._allocation_in_scope(org, scope, data.from_allocation_id)
         worker, order = await self._check_move(
@@ -977,7 +1113,7 @@ class ManpowerService:
                 kind="transfer_requested",
                 title="Worker transfer requested",
                 body=f"{worker.worker_code} to {order.work_order_no} from {data.effective_date}",
-                link="/hrms/workforce",
+                link="/hrms/workforce?tab=transfers",
                 key=event_key("transfer-requested", row.id),
                 project_id=row.from_project_id,
                 actor=account_id,
@@ -986,7 +1122,7 @@ class ManpowerService:
         except IntegrityError as exc:
             await self.session.rollback()
             raise ConflictError("A transfer is already open for this worker.") from exc
-        return (await self._transfer_reads([row]))[0]
+        return (await self._transfer_reads([row], Viewer(account_id, planner)))[0]
 
     async def list_transfers(
         self,
@@ -995,6 +1131,7 @@ class ManpowerService:
         scope: SiteScope,
         *,
         status: str | None,
+        planner: bool,
         limit: int,
         offset: int,
     ) -> tuple[list[TransferRead], int]:
@@ -1022,19 +1159,29 @@ class ManpowerService:
                 .offset(offset)
             )
         ).all()
-        return await self._transfer_reads(rows), total
+        return await self._transfer_reads(rows, Viewer(account_id, planner)), total
 
     async def _tell_transfer(self, org: uuid.UUID, row: WorkerTransfer, outcome: str) -> None:
-        for project in {row.from_project_id, row.to_project_id}:
+        """Tell the managers of the source and target sites (one message per person)."""
+        key = event_key(f"transfer-{outcome}", row.id)
+        sites_by_project: dict[uuid.UUID, set[uuid.UUID]] = {}
+        for project_id, site_id in (
+            (row.from_project_id, row.from_site_id),
+            (row.to_project_id, row.to_site_id),
+        ):
+            sites_by_project.setdefault(project_id, set()).add(site_id)
+        for project_id, site_ids in sites_by_project.items():
             await tell_site_managers(
                 self.session,
                 org,
-                project,
+                project_id,
+                work_site_ids=site_ids,
                 kind=f"transfer_{outcome}",
                 title=f"Worker transfer {outcome}",
                 body=row.decision_note,
                 link="/hrms/site/transfers",
-                key=event_key(f"transfer-{outcome}", row.id),
+                key=key,
+                actor=row.decided_by_account,
             )
 
     async def decide_transfer(
@@ -1051,6 +1198,7 @@ class ManpowerService:
             .with_for_update()
         )
         planner = caller.can(PLANNER)
+        viewer = Viewer(caller.account_id, planner)
         if row is None or (
             data.decision == "cancel"
             and not planner
@@ -1068,13 +1216,13 @@ class ManpowerService:
             row.status = "cancelled"
             await audit("Worker transfer cancelled", data.note or "", row.id, "worker_transfer")
             await self.session.commit()
-            return (await self._transfer_reads([row]))[0]
+            return (await self._transfer_reads([row], viewer))[0]
         if data.decision == "reject":
             row.status = "rejected"
             await audit("Worker transfer rejected", data.note or "", row.id, "worker_transfer")
             await self._tell_transfer(org, row, "rejected")
             await self.session.commit()
-            return (await self._transfer_reads([row]))[0]
+            return (await self._transfer_reads([row], viewer))[0]
 
         allocation = await self._allocation_in_scope(
             org, SiteScope(None), row.from_allocation_id, lock=True
@@ -1138,4 +1286,4 @@ class ManpowerService:
             raise ConflictError(
                 "The worker already has another deployment on those dates."
             ) from exc
-        return (await self._transfer_reads([row]))[0]
+        return (await self._transfer_reads([row], viewer))[0]
