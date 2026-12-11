@@ -24,6 +24,7 @@ from app.modules.hrms.workforce_models import (
     Trade,
     WorkerAllocation,
 )
+from app.modules.hrms.workforce_schemas import Mobile
 
 contractor_router = APIRouter(
     responses={
@@ -97,7 +98,7 @@ class ContractorWorkerCreate(BaseModel):
     skill_level: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)
     ]
-    mobile: Annotated[str, StringConstraints(strip_whitespace=True, max_length=20)] | None = None
+    mobile: Mobile | None = None
     date_of_birth: date | None = None
     gender: Annotated[str, StringConstraints(strip_whitespace=True, max_length=30)] | None = None
     language: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None
@@ -127,7 +128,7 @@ class ContractorWorkerUpdate(BaseModel):
     skill_level: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)] | None
     ) = None
-    mobile: Annotated[str, StringConstraints(strip_whitespace=True, max_length=20)] | None = None
+    mobile: Mobile | None = None
     date_of_birth: date | None = None
     gender: Annotated[str, StringConstraints(strip_whitespace=True, max_length=30)] | None = None
     language: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None
@@ -184,8 +185,8 @@ class ContractorAttendanceRead(BaseModel):
     contractor_id: uuid.UUID
     worker_id: uuid.UUID
     status: str
-    regular_hours: str
-    overtime_hours: str
+    regular_hours: Decimal
+    overtime_hours: Decimal
     source: str
     state: str
 

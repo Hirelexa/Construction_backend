@@ -49,3 +49,8 @@ def test_hr_manager_keeps_every_existing_key_and_verifies_and_locks() -> None:
     assert {"hrms:view", "hrms:manage", "hrms:payroll", "hrms:leave"} <= hr
     assert {"hrms:worker_verify", "hrms:muster_verify", "hrms:muster_lock"} <= hr
     assert "hrms:attendance_record" not in hr  # HR audits, the Site Manager records
+
+
+def test_safety_clearances_belong_to_hr_and_the_site_manager() -> None:
+    holders = {r.key for r in HRMS_DEFAULT_ROLES if "hrms:clearance_manage" in r.permissions}
+    assert holders == {"hr_manager", "site_manager"}

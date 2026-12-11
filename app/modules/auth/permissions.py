@@ -94,6 +94,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "payment_coordinate",
         "sensitive_view",
         "sensitive_reveal",
+        # Safety clearances, QR gate passes and zone safety checklists (spec 5.7, 5.14).
+        "clearance_manage",
         # The module head: invites people into HRMS and gives them HRMS roles.
         "access_manage",
     ),

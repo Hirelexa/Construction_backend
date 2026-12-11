@@ -409,7 +409,10 @@ async def test_worker_id_is_sealed_and_documents_drive_compliance(client: AsyncC
     doc = await post(
         client,
         f"{WF}/workers/{wid}/documents",
-        {"document_type": "safety_card", "expiry_date": (today + timedelta(days=90)).isoformat()},
+        {
+            "document_type": "Safety induction",
+            "expiry_date": (today + timedelta(days=90)).isoformat(),
+        },
     )
     assert (await client.get(f"{WF}/workers/{wid}")).json()["compliance_status"] == "pending"
     decision = f"{WF}/workers/{wid}/documents/{doc['id']}/decision"
@@ -419,7 +422,7 @@ async def test_worker_id_is_sealed_and_documents_drive_compliance(client: AsyncC
     old = await post(
         client,
         f"{WF}/workers/{wid}/documents",
-        {"document_type": "id_proof", "expiry_date": (today - timedelta(days=1)).isoformat()},
+        {"document_type": "Identity proof", "expiry_date": (today - timedelta(days=1)).isoformat()},
     )
     assert old["verification_status"] == "pending"
     assert (await client.get(f"{WF}/workers/{wid}")).json()["compliance_status"] == "expired"
@@ -428,7 +431,7 @@ async def test_worker_id_is_sealed_and_documents_drive_compliance(client: AsyncC
     await post(
         client,
         f"{WF}/workers/{wid}/documents",
-        {"document_type": "bad", "issue_date": "2026-05-02", "expiry_date": "2026-05-01"},
+        {"document_type": "Insurance", "issue_date": "2026-05-02", "expiry_date": "2026-05-01"},
         422,
     )
 
@@ -566,7 +569,7 @@ async def test_allocation_override_lookup_and_inbox(client: AsyncClient) -> None
         client,
         f"{WF}/workers/{pending['id']}/documents",
         {
-            "document_type": "id_proof",
+            "document_type": "Identity proof",
             "expiry_date": (datetime.now(UTC).date() + timedelta(days=5)).isoformat(),
         },
     )

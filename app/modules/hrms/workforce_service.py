@@ -1,5 +1,6 @@
 """Rules and transaction boundaries for trades, workers, work orders, rates and allocations."""
 
+import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -55,6 +56,29 @@ WORKER_TRANSITIONS: dict[str, tuple[tuple[str, ...], str, str]] = {
     ),
 }
 EXPIRY_WARNING_DAYS = 30
+
+
+async def document_compliance(
+    repo: WorkforceRepository, org: uuid.UUID, worker_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """Each worker's documents: ``missing``, ``expired``, ``pending`` (awaiting HR) or
+    ``compliant``."""
+    today = datetime.now(UTC).date()
+    docs: dict[uuid.UUID, list[ContractorWorkerDocument]] = {}
+    for doc in await repo.documents_of(org, worker_ids):
+        docs.setdefault(doc.worker_id, []).append(doc)
+    result: dict[uuid.UUID, str] = {}
+    for worker_id in worker_ids:
+        items = docs.get(worker_id, [])
+        if not items:
+            result[worker_id] = "missing"
+        elif any(d.expiry_date is not None and d.expiry_date < today for d in items):
+            result[worker_id] = "expired"
+        elif any(d.verification_status != "verified" for d in items):
+            result[worker_id] = "pending"
+        else:
+            result[worker_id] = "compliant"
+    return result
 
 
 class WorkforceService:
@@ -226,22 +250,7 @@ class WorkforceService:
         self, org: uuid.UUID, worker_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, str]:
         """``missing``, ``expired``, ``pending`` (awaiting HR) or ``compliant``."""
-        today = datetime.now(UTC).date()
-        docs: dict[uuid.UUID, list[ContractorWorkerDocument]] = {}
-        for doc in await self.repo.documents_of(org, worker_ids):
-            docs.setdefault(doc.worker_id, []).append(doc)
-        result: dict[uuid.UUID, str] = {}
-        for worker_id in worker_ids:
-            items = docs.get(worker_id, [])
-            if not items:
-                result[worker_id] = "missing"
-            elif any(d.expiry_date is not None and d.expiry_date < today for d in items):
-                result[worker_id] = "expired"
-            elif any(d.verification_status != "verified" for d in items):
-                result[worker_id] = "pending"
-            else:
-                result[worker_id] = "compliant"
-        return result
+        return await document_compliance(self.repo, org, worker_ids)
 
     async def add_document(
         self,
@@ -323,11 +332,16 @@ class WorkforceService:
             filters.append(ContractorWorker.status == status)
         if search:
             like = f"%{search.strip()}%"
-            filters.append(
-                or_(
-                    ContractorWorker.full_name.ilike(like), ContractorWorker.worker_code.ilike(like)
-                )
-            )
+            matches = [
+                ContractorWorker.full_name.ilike(like),
+                ContractorWorker.worker_code.ilike(like),
+            ]
+            # A phone typed with spaces or dashes still finds the worker's mobile; a worker code
+            # such as W-000012 is not a phone number.
+            digits = "".join(ch for ch in search if ch.isdigit())
+            if len(digits) >= 4 and re.fullmatch(r"[\d\s+\-().]+", search.strip()):
+                matches.append(ContractorWorker.mobile.like(f"%{digits}%"))
+            filters.append(or_(*matches))
         return await self.repo.page(
             ContractorWorker, filters, [ContractorWorker.worker_code.desc()], limit, offset
         )

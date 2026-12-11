@@ -26,6 +26,7 @@ SITE_MANAGER_PERMISSIONS = (
     "hrms:attendance_record",
     "hrms:muster_generate",
     "hrms:muster_view",
+    "hrms:clearance_manage",
 )
 
 CONTRACTOR_PERMISSIONS = (
