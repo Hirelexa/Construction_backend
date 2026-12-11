@@ -1214,3 +1214,51 @@ class ScoringOut(BaseModel):
     updated_at: datetime | None
     updated_by_name: str | None
     distribution: ScoreDistribution
+
+
+class LeadEmailCreate(Strict):
+    subject: Annotated[str, Field(min_length=1, max_length=200)]
+    body: Annotated[str, Field(min_length=1, max_length=800)]
+
+
+class LeadDocumentOut(BaseModel):
+    id: uuid.UUID
+    lead_id: uuid.UUID
+    file_name: str
+    content_type: str
+    size_bytes: int
+    uploaded_by: uuid.UUID | None
+    uploaded_by_name: str | None
+    created_at: datetime
+
+
+class LeadKeyword(BaseModel):
+    word: str
+    count: int
+
+
+class LeadInsightsOut(BaseModel):
+    professional: list[str]
+    salary: str | None
+    keywords: list[LeadKeyword]
+    activity_counts: dict[str, int]
+    bot_summary: str | None
+
+
+class DraftMessageRequest(Strict):
+    channel: Literal["whatsapp", "email"]
+
+
+class DraftMessageOut(BaseModel):
+    channel: Literal["whatsapp", "email"]
+    subject: str | None
+    body: str
+
+
+class BotConversationItem(BaseModel):
+    id: uuid.UUID
+    channel: str
+    status: str
+    subject: str | None
+    body: str
+    created_at: datetime
