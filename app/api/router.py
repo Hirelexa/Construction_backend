@@ -14,6 +14,7 @@ from app.modules.hrms.billing_router import router as hrms_billing_router
 from app.modules.hrms.contractor_workspace_router import router as hrms_contractor_router
 from app.modules.hrms.corrections_router import router as hrms_corrections_router
 from app.modules.hrms.labour_safety_router import router as hrms_ops_router
+from app.modules.hrms.progress_router import router as hrms_progress_router
 from app.modules.hrms.router import device_router as hrms_device_router
 from app.modules.hrms.router import router as hrms_router
 from app.modules.hrms.site_portal_router import router as hrms_site_portal_router
@@ -71,6 +72,7 @@ api_router.include_router(hrms_ops_router)
 api_router.include_router(hrms_workforce_router)
 api_router.include_router(hrms_site_router)
 api_router.include_router(hrms_site_portal_router)
+api_router.include_router(hrms_progress_router)
 api_router.include_router(hrms_contractor_router)
 api_router.include_router(hrms_corrections_router)
 api_router.include_router(hrms_billing_router)

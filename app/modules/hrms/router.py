@@ -19,6 +19,8 @@ from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
+    ModuleCaller,
+    require_module_caller,
     require_module_permission,
 )
 from app.modules.auth.flows_router import InvitationsDep
@@ -72,6 +74,7 @@ from app.modules.hrms.schemas import (
     WorkSiteOut,
     WorkSiteUpdate,
 )
+from app.modules.hrms.scope import site_scope
 from app.modules.hrms.service import HrmsService
 
 router = APIRouter(
@@ -97,6 +100,14 @@ Manager = require_module_permission("hrms", "hrms:manage")
 Recruiter = require_module_permission("hrms", "hrms:recruit")
 Attendant = require_module_permission("hrms", "hrms:attendance")
 Biometric = require_module_permission("hrms", "hrms:biometrics")
+WorkSiteReader = require_module_caller(
+    "hrms",
+    "hrms:view",
+    "hrms:worker_initiate",
+    "hrms:allocation_manage",
+    "hrms:attendance_record",
+    any_of=True,
+)
 
 
 def get_service(session: SessionDep) -> HrmsService:
@@ -365,12 +376,17 @@ async def hire_candidate(
 # --- work sites -----------------------------------------------------------------------------
 
 
-@router.get("/work-sites", response_model=list[WorkSiteOut], dependencies=[Viewer])
+@router.get("/work-sites", response_model=list[WorkSiteOut])
 async def list_work_sites(
-    service: AttendanceDep, auth: CurrentAuth, project_id: uuid.UUID | None = None
+    caller: Annotated[ModuleCaller, WorkSiteReader],
+    session: SessionDep,
+    service: AttendanceDep,
+    auth: CurrentAuth,
+    project_id: uuid.UUID | None = None,
 ) -> list[WorkSiteOut]:
     """The QR token is included only for people who manage HRMS."""
-    return await service.list_sites(auth, project_id=project_id)
+    scope = None if caller.can("hrms:view") else await site_scope(session, caller)
+    return await service.list_sites(auth, project_id=project_id, scope=scope)
 
 
 @router.post(

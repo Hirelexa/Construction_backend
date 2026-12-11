@@ -52,14 +52,14 @@ def _org() -> Mapped[uuid.UUID]:
 
 
 def _child_fk(
-    table: str, column: str, parent: str, *, ondelete: str = "CASCADE"
+    table: str, column: str, parent: str, *, ondelete: str = "CASCADE", name: str | None = None
 ) -> ForeignKeyConstraint:
     """A composite foreign key ``(column, organization_id)`` to ``parent (id, organization_id)``."""
     return ForeignKeyConstraint(
         [column, "organization_id"],
         [f"{parent}.id", f"{parent}.organization_id"],
         ondelete=ondelete,
-        name=f"fk_{table}_{column}_{parent}",
+        name=name or f"fk_{table}_{column}_{parent}",
     )
 
 
@@ -289,6 +289,20 @@ class WorkerAllocation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         _child_fk("worker_allocations", "work_site_id", "work_sites", ondelete="RESTRICT"),
         _child_fk("worker_allocations", "work_order_id", "contractor_work_orders"),
         _child_fk("worker_allocations", "shift_id", "hrms_shifts", ondelete="RESTRICT"),
+        _child_fk(
+            "worker_allocations",
+            "default_activity_id",
+            "construction_activities",
+            ondelete="RESTRICT",
+            name="fk_worker_allocations_default_activity",
+        ),
+        _child_fk(
+            "worker_allocations",
+            "default_location_id",
+            "site_locations",
+            ondelete="RESTRICT",
+            name="fk_worker_allocations_default_location",
+        ),
         Index("ix_worker_allocations_organization_id", "organization_id"),
         Index("ix_worker_allocations_worker_id", "worker_id"),
         Index("ix_worker_allocations_work_order_id", "work_order_id"),
@@ -300,6 +314,8 @@ class WorkerAllocation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     work_site_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     work_order_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     shift_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    default_activity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    default_location_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     supervisor_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     start_date: Mapped[date] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date)

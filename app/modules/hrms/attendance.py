@@ -35,6 +35,7 @@ from app.modules.hrms.schemas import (
     WorkSiteOut,
     WorkSiteUpdate,
 )
+from app.modules.hrms.scope import SiteScope
 
 # The day a record belongs to is the day on the clock where the work happens. One zone for now;
 # a per-organization zone is a setting to add when a second country needs it.
@@ -100,11 +101,15 @@ class AttendanceService(HrmsBase):
         return WorkSiteOut.model_validate(data)
 
     async def list_sites(
-        self, ctx: AuthContext, *, project_id: uuid.UUID | None
+        self, ctx: AuthContext, *, project_id: uuid.UUID | None, scope: SiteScope | None = None
     ) -> list[WorkSiteOut]:
         rows = await self.repo.sites(ctx.organization.id, project_id=project_id)
         show = await self._manages_hrms(ctx)
-        return [self._site_out(r, show_token=show) for r in rows]
+        return [
+            self._site_out(r, show_token=show)
+            for r in rows
+            if scope is None or scope.allows(r["project_id"], r["id"])
+        ]
 
     async def _site_response(self, ctx: AuthContext, site_id: uuid.UUID) -> WorkSiteOut:
         row = await self.repo.site_row(ctx.organization.id, site_id)
