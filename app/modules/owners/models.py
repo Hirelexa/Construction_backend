@@ -553,3 +553,33 @@ class OwnerCommunication(UUIDPrimaryKeyMixin, Base):
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     bounced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CustomerSnag(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Customer post-sales snag, modification request, or SLA-tracked complaint (E7 S18)."""
+
+    __tablename__ = "customer_snags"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("customers.id", ondelete="SET NULL")
+    )
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("units.id", ondelete="SET NULL")
+    )
+    category: Mapped[str] = mapped_column(String(24), server_default="snag", default="snag")
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    priority: Mapped[str] = mapped_column(String(16), server_default="medium", default="medium")
+    status: Mapped[str] = mapped_column(String(24), server_default="open", default="open")
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    assigned_to: Mapped[uuid.UUID | None] = _user()
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolution_notes: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID | None] = _user()

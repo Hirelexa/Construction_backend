@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Query
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
+from app.modules.analytics.command_centre import CommandCentreOut, get_command_centre
 from app.modules.analytics.schemas import (
     Attribution,
     CampaignRow,
@@ -111,3 +112,11 @@ async def campaigns(
     """The project's campaigns, newest first, each over its whole life (not limited by the
     period): its people, how far they got, its spend and what each result cost."""
     return await service.campaigns(auth, project_id, page=page)
+
+
+@router.get("/command-centre", response_model=CommandCentreOut)
+async def command_centre(
+    project_id: uuid.UUID, session: SessionDep, auth: CurrentAuth
+) -> CommandCentreOut:
+    """3-Level CRM Command Centre (Management, Manager, and Executive Workday KPIs)."""
+    return await get_command_centre(session, auth, project_id)

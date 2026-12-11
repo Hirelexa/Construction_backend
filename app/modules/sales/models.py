@@ -484,6 +484,22 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     terms_snapshot: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
     cancellation_charge: Mapped[Decimal | None] = mapped_column(MONEY)
+    workflow_step: Mapped[str] = mapped_column(
+        String(40), server_default="temp_reserve", default="temp_reserve"
+    )
+    booking_approval_status: Mapped[str] = mapped_column(
+        String(24), server_default="pending", default="pending"
+    )
+    approved_by: Mapped[uuid.UUID | None] = _user()
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    aos_registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    aos_document_number: Mapped[str | None] = mapped_column(String(80))
+    sale_deed_registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sale_deed_number: Mapped[str | None] = mapped_column(String(80))
+    handover_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    handover_checklist: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
     created_by: Mapped[uuid.UUID | None] = _user()
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
 

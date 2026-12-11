@@ -38,12 +38,14 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.owners.booking_service import BookingOwnersService
 from app.modules.owners.communications import router as communications_router
+from app.modules.owners.postsales_ops import router as postsales_ops_router
 from app.modules.owners.contract_service import ContractService
 from app.modules.owners.contracts import PLACEHOLDERS
 from app.modules.owners.crypto import PanVault
 from app.modules.owners.document_service import DocumentService
 from app.modules.owners.export import MEDIA_TYPES, ExportFormat
 from app.modules.owners.links import DocumentLinks
+from app.modules.owners.postsales_ops import router as postsales_ops_router
 from app.modules.owners.repository import BookingFilters, CustomerFilters
 from app.modules.owners.schemas import (
     ContractDetail,
@@ -885,3 +887,5 @@ async def attach_signed_copy(
 
 # Communication with owners: its own module, served under the same tag.
 router.include_router(communications_router)
+router.include_router(postsales_ops_router)
+router.include_router(postsales_ops_router)
