@@ -49,3 +49,11 @@ def test_hr_manager_keeps_every_existing_key_and_verifies_and_locks() -> None:
     assert {"hrms:view", "hrms:manage", "hrms:payroll", "hrms:leave"} <= hr
     assert {"hrms:worker_verify", "hrms:muster_verify", "hrms:muster_lock"} <= hr
     assert "hrms:attendance_record" not in hr  # HR audits, the Site Manager records
+
+
+def test_hr_plans_manpower_and_the_site_manager_only_requests_it() -> None:
+    assert {"hrms:manpower_plan", "hrms:manpower_request"} <= role("hr_manager")
+    assert "hrms:manpower_request" in role("site_manager")
+    assert "hrms:manpower_plan" not in role("site_manager")
+    for key in ("contractor", "employee"):
+        assert not role(key) & {"hrms:manpower_plan", "hrms:manpower_request"}, key

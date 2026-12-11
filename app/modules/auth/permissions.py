@@ -70,6 +70,9 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "worker_submit",
         "worker_verify",
         "allocation_manage",
+        # Manpower planning, requisitions and worker transfers (spec 5.6, SITE-006/007).
+        "manpower_request",
+        "manpower_plan",
         "attendance_record",
         "attendance_bulk",
         "attendance_audit",

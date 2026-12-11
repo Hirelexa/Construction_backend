@@ -10,6 +10,7 @@ from app.modules.automations import models as automations_models
 from app.modules.finance import models as finance_models
 from app.modules.hrms import billing_models as hrms_billing_models
 from app.modules.hrms import labour_safety_models as hrms_labour_safety_models
+from app.modules.hrms import manpower_models as hrms_manpower_models
 from app.modules.hrms import models as hrms_models
 from app.modules.hrms import ops_models as hrms_ops_models
 from app.modules.hrms import progress_models as hrms_progress_models
@@ -35,6 +36,7 @@ __all__ = [
     "finance_models",
     "hrms_billing_models",
     "hrms_labour_safety_models",
+    "hrms_manpower_models",
     "hrms_models",
     "hrms_ops_models",
     "hrms_progress_models",
