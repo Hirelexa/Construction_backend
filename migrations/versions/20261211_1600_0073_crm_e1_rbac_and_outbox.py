@@ -80,7 +80,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_crm_outbox_pending", table_name="crm_domain_events_outbox")
-    op.drop_index("ix_crm_domain_events_outbox_event_type", table_name="crm_domain_events_outbox")
-    op.drop_index("ix_crm_domain_events_outbox_org", table_name="crm_domain_events_outbox")
+    op.drop_index("ix_crm_outbox_pending", table_name="crm_domain_events_outbox", if_exists=True)
+    op.drop_index(
+        "ix_crm_domain_events_outbox_event_type",
+        table_name="crm_domain_events_outbox",
+        if_exists=True,
+    )
+    op.drop_index(
+        "ix_crm_domain_events_outbox_org", table_name="crm_domain_events_outbox", if_exists=True
+    )
     op.drop_table("crm_domain_events_outbox")

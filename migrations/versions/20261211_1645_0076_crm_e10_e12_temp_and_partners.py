@@ -25,7 +25,8 @@ def upgrade() -> None:
             "dimension_weights",
             postgresql.JSONB(astext_type=sa.Text()),
             server_default=sa.text(
-                '\'{"purchase_intent":25,"budget_fit":20,"site_visit":20,"engagement":15,"timeline":10,"decision_readiness":10}\'::jsonb'
+                "jsonb_build_object('purchase_intent', 25, 'budget_fit', 20, "
+                "'site_visit', 20, 'engagement', 15, 'timeline', 10, 'decision_readiness', 10)"
             ),
             nullable=False,
         ),

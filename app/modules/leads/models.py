@@ -129,6 +129,9 @@ class LeadSource(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     kind: Mapped[str] = mapped_column(String(20))
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
     sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    allow_direct_sales_bypass: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False
+    )
 
 
 class LeadSubSource(UUIDPrimaryKeyMixin, Base):
@@ -533,6 +536,19 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ARRAY(String(20)), server_default=text("'{}'"), default=list
     )
     purchase_timeline: Mapped[str | None] = mapped_column(String(12))
+    qualification_notes: Mapped[str | None] = mapped_column(Text)
+    loan_required: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False
+    )
+    preferred_tower_ids: Mapped[list[Any]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list
+    )
+    disqualified_reason: Mapped[str | None] = mapped_column(Text)
+    temperature_score: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    temperature_band: Mapped[str] = mapped_column(String(10), server_default="Cold", default="Cold")
+    score_factors: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
     city: Mapped[str | None] = mapped_column(String(80))
     nri: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     company: Mapped[str | None] = mapped_column(String(150))
@@ -667,6 +683,11 @@ class LeadIntakeEvent(UUIDPrimaryKeyMixin, Base):
     payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    dedup_outcome: Mapped[str | None] = mapped_column(String(30))
+    signature_valid: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("true"), default=True
     )
 
 
@@ -1034,6 +1055,14 @@ class LeadScoringModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     weights: Mapped[dict[str, Any]] = mapped_column(JSONB)
     high_from: Mapped[int] = mapped_column(SmallInteger, server_default="70", default=70)
     medium_from: Mapped[int] = mapped_column(SmallInteger, server_default="40", default=40)
+    dimension_weights: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        server_default=text(
+            "jsonb_build_object('purchase_intent', 25, 'budget_fit', 20, "
+            "'site_visit', 20, 'engagement', 15, 'timeline', 10, 'decision_readiness', 10)"
+        ),
+        default=dict,
+    )
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -1077,6 +1106,33 @@ class LeadTouchpoint(UUIDPrimaryKeyMixin, Base):
         JSONB, server_default=text("'{}'::jsonb"), default=dict
     )
     arrived_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class LeadTemperatureHistory(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "lead_temperature_history"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+    previous_score: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    new_score: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    previous_band: Mapped[str] = mapped_column(String(10), nullable=False)
+    new_band: Mapped[str] = mapped_column(String(10), nullable=False)
+    trigger_source: Mapped[str] = mapped_column(String(20), server_default="auto", default="auto")
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    factor_delta: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
