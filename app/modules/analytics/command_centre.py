@@ -80,7 +80,7 @@ async def get_command_centre(
             .where(
                 Opportunity.organization_id == org_id,
                 Opportunity.project_id == project_id,
-                Opportunity.status == "open",
+                Opportunity.outcome == "open",
             )
         )
     ) or 0
@@ -106,10 +106,10 @@ async def get_command_centre(
     ) or Decimal(0)
     collected_rev = (
         await session.scalar(
-            select(func.coalesce(func.sum(Invoice.paid_amount), 0)).where(
+            select(func.coalesce(func.sum(Invoice.received_amount), 0)).where(
                 Invoice.organization_id == org_id,
                 Invoice.project_id == project_id,
-                Invoice.status != "void",
+                Invoice.voided_at.is_(None),
             )
         )
     ) or Decimal(0)
@@ -213,7 +213,9 @@ async def get_command_centre(
             .where(
                 Invoice.organization_id == org_id,
                 Invoice.project_id == project_id,
-                Invoice.status == "overdue",
+                Invoice.voided_at.is_(None),
+                Invoice.received_amount < Invoice.total_amount,
+                Invoice.due_date < func.current_date(),
             )
         )
     ) or 0

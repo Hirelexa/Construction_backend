@@ -38,7 +38,6 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.owners.booking_service import BookingOwnersService
 from app.modules.owners.communications import router as communications_router
-from app.modules.owners.postsales_ops import router as postsales_ops_router
 from app.modules.owners.contract_service import ContractService
 from app.modules.owners.contracts import PLACEHOLDERS
 from app.modules.owners.crypto import PanVault

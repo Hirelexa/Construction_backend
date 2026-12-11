@@ -439,7 +439,8 @@ async def run_payment_reminders(
             select(Invoice).where(
                 Invoice.organization_id == auth.organization.id,
                 Invoice.project_id == project_id,
-                Invoice.status.in_(("issued", "overdue", "partial")),
+                Invoice.voided_at.is_(None),
+                Invoice.received_amount < Invoice.total_amount,
             )
         )
     )
@@ -447,7 +448,7 @@ async def run_payment_reminders(
     sent_count = 0
     for inv in invoices:
         for rule in rules:
-            target_date = inv.due_on + timedelta(days=rule.offset_days)
+            target_date = inv.due_date + timedelta(days=rule.offset_days)
             if today >= target_date:
                 exists = await session.scalar(
                     select(FinancePaymentReminderLog.id).where(
@@ -548,17 +549,20 @@ async def get_inflow_projections(
             select(Invoice).where(
                 Invoice.organization_id == auth.organization.id,
                 Invoice.project_id == project_id,
-                Invoice.status.in_(("issued", "overdue", "partial")),
+                Invoice.voided_at.is_(None),
+                Invoice.received_amount < Invoice.total_amount,
             )
         )
     )
     total_inv = Decimal(0)
     for inv in invoices:
-        bal = max(Decimal(0), (inv.total_amount or Decimal(0)) - (inv.paid_amount or Decimal(0)))
+        bal = max(
+            Decimal(0), (inv.total_amount or Decimal(0)) - (inv.received_amount or Decimal(0))
+        )
         total_inv += bal
-        key = inv.due_on.strftime("%Y-%m") if inv.due_on else months[0]
+        key = inv.due_date.strftime("%Y-%m") if inv.due_date else months[0]
         if key not in buckets:
-            key = months[0] if inv.due_on and inv.due_on < today else months[-1]
+            key = months[0] if inv.due_date and inv.due_date < today else months[-1]
         buckets[key]["invoice"] += bal
 
     demands = list(
@@ -583,7 +587,7 @@ async def get_inflow_projections(
             select(UnitMilestone).where(
                 UnitMilestone.organization_id == auth.organization.id,
                 UnitMilestone.project_id == project_id,
-                UnitMilestone.status.in_(("not_started", "in_progress", "submitted_for_approval")),
+                UnitMilestone.status.in_(("yet_to_start", "in_progress", "submitted_for_approval")),
             )
         )
     )
@@ -591,7 +595,7 @@ async def get_inflow_projections(
     for ms in milestones:
         amt = getattr(ms, "amount", None) or Decimal(0)
         total_ms += amt
-        dt = ms.forecast_date or ms.baseline_date or today
+        dt = ms.revised_forecast_date or ms.baseline_date or today
         key = dt.strftime("%Y-%m")
         if key not in buckets:
             key = months[0] if dt < today else months[-1]
