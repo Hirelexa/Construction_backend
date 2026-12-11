@@ -163,10 +163,33 @@ class SpendAttachment(UUIDPrimaryKeyMixin, Base):
     uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+    asset_group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    title: Mapped[str | None] = mapped_column(String(200))
+    asset_type: Mapped[str] = mapped_column(String(30), server_default="brochure", default="brochure")
+    version_number: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    is_current: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    approval_status: Mapped[str] = mapped_column(
+        String(24), server_default="approved", default="approved"
+    )
+    valid_from: Mapped[date | None] = mapped_column(Date)
+    valid_until: Mapped[date | None] = mapped_column(Date)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
+
+
+class AdChannelConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "ad_channel_connections"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    platform: Mapped[str] = mapped_column(String(40), nullable=False)
+    account_ref: Mapped[str] = mapped_column(String(160), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), server_default="connected", default="connected")
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    credentials_encrypted: Mapped[str | None] = mapped_column(Text)
 
 
 class MarketingAsset(UUIDPrimaryKeyMixin, Base):
@@ -226,7 +249,30 @@ class MarketingAsset(UUIDPrimaryKeyMixin, Base):
     uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+    asset_group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    title: Mapped[str | None] = mapped_column(String(200))
+    asset_type: Mapped[str] = mapped_column(String(30), server_default="brochure", default="brochure")
+    version_number: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    is_current: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    approval_status: Mapped[str] = mapped_column(
+        String(24), server_default="approved", default="approved"
+    )
+    valid_from: Mapped[date | None] = mapped_column(Date)
+    valid_until: Mapped[date | None] = mapped_column(Date)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
+
+
+class AdChannelConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "ad_channel_connections"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    platform: Mapped[str] = mapped_column(String(40), nullable=False)
+    account_ref: Mapped[str] = mapped_column(String(160), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), server_default="connected", default="connected")
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    credentials_encrypted: Mapped[str | None] = mapped_column(Text)

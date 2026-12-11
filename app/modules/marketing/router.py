@@ -420,3 +420,109 @@ async def remove_attachment(
 ) -> Response:
     await service.remove_attachment(auth, project_id, entry_id, attachment_id, client)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/ad-connections", dependencies=[Viewer])
+async def list_ad_connections(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> list[dict[str, object]]:
+    from sqlalchemy import select
+
+    from app.modules.marketing.models import AdChannelConnection
+
+    rows = (
+        await service.session.scalars(
+            select(AdChannelConnection)
+            .where(
+                AdChannelConnection.project_id == project_id,
+                AdChannelConnection.organization_id == auth.organization.id,
+            )
+            .order_by(AdChannelConnection.created_at.desc())
+        )
+    ).all()
+    return [
+        {
+            "id": str(r.id),
+            "platform": r.platform,
+            "account_ref": r.account_ref,
+            "status": r.status,
+            "last_synced_at": r.last_synced_at.isoformat() if r.last_synced_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/ad-connections", status_code=status.HTTP_201_CREATED, dependencies=[AssetManager])
+async def create_ad_connection(
+    project_id: uuid.UUID,
+    body: dict[str, str],
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, object]:
+    from app.modules.marketing.models import AdChannelConnection
+
+    conn = AdChannelConnection(
+        organization_id=auth.organization.id,
+        project_id=project_id,
+        platform=(body.get("platform") or "meta")[:40],
+        account_ref=(body.get("account_ref") or "default")[:160],
+        status="connected",
+    )
+    service.session.add(conn)
+    await service.session.commit()
+    return {
+        "id": str(conn.id),
+        "platform": conn.platform,
+        "account_ref": conn.account_ref,
+        "status": conn.status,
+    }
+
+
+@router.get("/assets/{asset_id}/versions", dependencies=[Viewer])
+async def list_asset_versions(
+    project_id: uuid.UUID,
+    asset_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> list[dict[str, object]]:
+    from sqlalchemy import select
+
+    from app.modules.marketing.models import MarketingAsset
+
+    asset = await service.session.scalar(
+        select(MarketingAsset).where(
+            MarketingAsset.id == asset_id,
+            MarketingAsset.project_id == project_id,
+            MarketingAsset.organization_id == auth.organization.id,
+        )
+    )
+    if asset is None:
+        return []
+    group_id = asset.asset_group_id or asset.id
+    rows = (
+        await service.session.scalars(
+            select(MarketingAsset)
+            .where(
+                MarketingAsset.project_id == project_id,
+                MarketingAsset.organization_id == auth.organization.id,
+                MarketingAsset.asset_group_id == group_id,
+                MarketingAsset.deleted_at.is_(None),
+            )
+            .order_by(MarketingAsset.version_number.desc())
+        )
+    ).all()
+    return [
+        {
+            "id": str(r.id),
+            "file_name": r.file_name,
+            "title": r.title,
+            "asset_type": r.asset_type,
+            "version_number": r.version_number,
+            "is_current": r.is_current,
+            "approval_status": r.approval_status,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]

@@ -410,6 +410,50 @@ async def get_lead(
     return await service.detail(auth, project_id, lead_id, include=wanted)
 
 
+@router.get("/leads/{lead_id}/touchpoints", dependencies=[Viewer])
+async def list_lead_touchpoints(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> list[dict[str, object]]:
+    """Multi-touch attribution timeline for a lead (S4)."""
+    from sqlalchemy import select
+
+    from app.modules.leads.models import Lead, LeadSource, LeadTouchpoint
+
+    lead = await service.session.scalar(
+        select(Lead).where(
+            Lead.id == lead_id,
+            Lead.project_id == project_id,
+            Lead.organization_id == auth.organization.id,
+        )
+    )
+    if lead is None:
+        return []
+    rows = (
+        await service.session.execute(
+            select(LeadTouchpoint, LeadSource.name)
+            .outerjoin(LeadSource, LeadSource.id == LeadTouchpoint.source_id)
+            .where(
+                LeadTouchpoint.lead_id == lead_id,
+                LeadTouchpoint.organization_id == auth.organization.id,
+            )
+            .order_by(LeadTouchpoint.arrived_at.desc())
+        )
+    ).all()
+    return [
+        {
+            "id": str(tp.id),
+            "touch_type": tp.touch_type,
+            "source_name": src_name,
+            "arrived_at": tp.arrived_at.isoformat(),
+            "payload": tp.payload,
+        }
+        for tp, src_name in rows
+    ]
+
+
 @router.patch(
     "/leads/{lead_id}", response_model=LeadDetail, dependencies=[Editor], responses=CONFLICT
 )
