@@ -184,8 +184,8 @@ class ContractorAttendanceRead(BaseModel):
     contractor_id: uuid.UUID
     worker_id: uuid.UUID
     status: str
-    regular_hours: str
-    overtime_hours: str
+    regular_hours: Decimal
+    overtime_hours: Decimal
     source: str
     state: str
 
