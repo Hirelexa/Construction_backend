@@ -14,6 +14,7 @@ from app.modules.hrms import models as hrms_models
 from app.modules.hrms import ops_models as hrms_ops_models
 from app.modules.hrms import site_models as hrms_site_models
 from app.modules.hrms import workforce_models as hrms_workforce_models
+from app.modules.inventory import milestone_models as inventory_milestone_models
 from app.modules.inventory import models as inventory_models
 from app.modules.leads import models as leads_models
 from app.modules.marketing import models as marketing_models
@@ -37,6 +38,7 @@ __all__ = [
     "hrms_ops_models",
     "hrms_site_models",
     "hrms_workforce_models",
+    "inventory_milestone_models",
     "inventory_models",
     "leads_models",
     "marketing_models",

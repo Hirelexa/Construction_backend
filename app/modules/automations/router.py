@@ -19,6 +19,11 @@ from app.modules.auth.dependencies import (
     SettingsDep,
     require_module_permission,
 )
+from app.modules.automations.outbox import (
+    OutboxEventOut,
+    OutboxProcessor,
+    OutboxProcessReport,
+)
 from app.modules.automations.schemas import (
     AutomationCreate,
     AutomationOut,
@@ -208,3 +213,32 @@ async def automation_runs(
 ) -> Page[RunOut]:
     """Newest first; the leads left alone when it was switched on (baseline) are not listed."""
     return await service.runs(auth, project_id, automation_id, list(status_ or []), page)
+
+
+@router.get("/outbox-events", response_model=Page[OutboxEventOut], dependencies=[Viewer])
+async def list_outbox_events(
+    project_id: uuid.UUID,
+    session: SessionDep,
+    auth: CurrentAuth,
+    page: PageQuery,
+    status_: Annotated[str | None, Query(alias="status", max_length=16)] = None,
+    event_type: Annotated[str | None, Query(max_length=64)] = None,
+) -> Page[OutboxEventOut]:
+    """List transactional CRM domain events queued for this project (newest first)."""
+    return await OutboxProcessor(session).list_events(
+        auth, project_id, page, status=status_, event_type=event_type
+    )
+
+
+@router.post("/outbox-events/process", response_model=OutboxProcessReport, dependencies=[Manager])
+async def process_project_outbox(
+    project_id: uuid.UUID,
+    session: SessionDep,
+    auth: CurrentAuth,
+) -> OutboxProcessReport:
+    """Drain pending/retrying outbox events for this project."""
+    processor = OutboxProcessor(session)
+    await processor._assert_project(auth.organization.id, project_id)
+    return await processor.process_batch(
+        project_id=project_id, organization_id=auth.organization.id
+    )
