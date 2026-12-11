@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +56,17 @@ WORKER_TRANSITIONS: dict[str, tuple[tuple[str, ...], str, str]] = {
     ),
 }
 EXPIRY_WARNING_DAYS = 30
+
+
+def worker_matches(search: str) -> ColumnElement[bool]:
+    """A worker whose name or code contains ``search``, or whose mobile does when ``search`` looks
+    like a phone number (typed with spaces or dashes is fine; a code like W-000012 is not one)."""
+    like = f"%{search.strip()}%"
+    matches = [ContractorWorker.full_name.ilike(like), ContractorWorker.worker_code.ilike(like)]
+    digits = "".join(ch for ch in search if ch.isdigit())
+    if len(digits) >= 4 and re.fullmatch(r"[\d\s+\-().]+", search.strip()):
+        matches.append(ContractorWorker.mobile.like(f"%{digits}%"))
+    return or_(*matches)
 
 
 async def document_compliance(
@@ -330,18 +341,8 @@ class WorkforceService:
             filters.append(ContractorWorker.contractor_id == contractor_id)
         if status:
             filters.append(ContractorWorker.status == status)
-        if search:
-            like = f"%{search.strip()}%"
-            matches = [
-                ContractorWorker.full_name.ilike(like),
-                ContractorWorker.worker_code.ilike(like),
-            ]
-            # A phone typed with spaces or dashes still finds the worker's mobile; a worker code
-            # such as W-000012 is not a phone number.
-            digits = "".join(ch for ch in search if ch.isdigit())
-            if len(digits) >= 4 and re.fullmatch(r"[\d\s+\-().]+", search.strip()):
-                matches.append(ContractorWorker.mobile.like(f"%{digits}%"))
-            filters.append(or_(*matches))
+        if search and search.strip():
+            filters.append(worker_matches(search))
         return await self.repo.page(
             ContractorWorker, filters, [ContractorWorker.worker_code.desc()], limit, offset
         )

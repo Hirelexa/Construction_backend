@@ -8,7 +8,7 @@ import uuid
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
@@ -19,6 +19,7 @@ from app.modules.hrms.clearance_schemas import (
     ChecklistCreate,
     ChecklistRead,
     ChecklistStatus,
+    ClearancePage,
     ClearanceRead,
     ClearanceUpdate,
     GatePassCreate,
@@ -72,7 +73,7 @@ ServiceDep = Annotated[ClearanceService, Depends(get_service)]
 # ---- clearances ---------------------------------------------------------------------------------
 
 
-@router.get("/workforce/clearances", response_model=Page[ClearanceRead])
+@router.get("/workforce/clearances", response_model=ClearancePage)
 async def readiness_matrix(
     caller: Reader,
     session: SessionDep,
@@ -81,9 +82,10 @@ async def readiness_matrix(
     project_id: uuid.UUID | None = None,
     contractor_id: uuid.UUID | None = None,
     only_warnings: bool = False,
-) -> Page[ClearanceRead]:
+    q: Annotated[str | None, Query(max_length=60)] = None,
+) -> ClearancePage:
     """Every worker deployed today with their readiness: the site's readiness matrix."""
-    items, total = await service.readiness_matrix(
+    return await service.readiness_matrix(
         caller.organization_id,
         await site_scope(session, caller),
         project_id=project_id,
@@ -92,8 +94,8 @@ async def readiness_matrix(
         only_warnings=only_warnings,
         limit=page.limit,
         offset=page.offset,
+        search=q,
     )
-    return Page[ClearanceRead](items=items, total=total, limit=page.limit, offset=page.offset)
 
 
 @router.get(
@@ -150,6 +152,7 @@ async def list_gate_passes(
     worker_id: uuid.UUID | None = None,
     contractor_id: uuid.UUID | None = None,
     pass_status: GatePassStatus | None = None,
+    q: Annotated[str | None, Query(max_length=60)] = None,
 ) -> Page[GatePassRead]:
     items, total = await service.list_passes(
         caller.organization_id,
@@ -161,6 +164,7 @@ async def list_gate_passes(
         status=pass_status,
         limit=page.limit,
         offset=page.offset,
+        search=q,
     )
     return Page[GatePassRead](items=items, total=total, limit=page.limit, offset=page.offset)
 
@@ -236,6 +240,7 @@ async def contractor_gate_passes(
     page: PageQuery,
     project_id: uuid.UUID | None = None,
     pass_status: GatePassStatus | None = None,
+    q: Annotated[str | None, Query(max_length=60)] = None,
 ) -> Page[GatePassRead]:
     mine = require_contractors(await contractor_scope(session, caller))
     items, total = await service.list_passes(
@@ -248,21 +253,23 @@ async def contractor_gate_passes(
         status=pass_status,
         limit=page.limit,
         offset=page.offset,
+        search=q,
     )
     return Page[GatePassRead](items=items, total=total, limit=page.limit, offset=page.offset)
 
 
-@router.get("/contractor/clearances", response_model=Page[ClearanceRead])
+@router.get("/contractor/clearances", response_model=ClearancePage)
 async def contractor_clearances(
     caller: Contractor,
     session: SessionDep,
     service: ServiceDep,
     page: PageQuery,
     project_id: uuid.UUID | None = None,
-) -> Page[ClearanceRead]:
+    q: Annotated[str | None, Query(max_length=60)] = None,
+) -> ClearancePage:
     """Which of the contractor's deployed workers are cleared, and what each one still needs."""
     mine = require_contractors(await contractor_scope(session, caller))
-    items, total = await service.readiness_matrix(
+    return await service.readiness_matrix(
         caller.organization_id,
         EVERY_PROJECT,  # the contractor scope is their own firm
         project_id=project_id,
@@ -271,8 +278,8 @@ async def contractor_clearances(
         only_warnings=False,
         limit=page.limit,
         offset=page.offset,
+        search=q,
     )
-    return Page[ClearanceRead](items=items, total=total, limit=page.limit, offset=page.offset)
 
 
 # ---- zone safety checklists ---------------------------------------------------------------------

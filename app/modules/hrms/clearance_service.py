@@ -17,7 +17,7 @@ from sqlalchemy import ColumnElement, and_, false, func, or_, select, true, upda
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.models import User
 from app.modules.hrms.attendance import today
 from app.modules.hrms.audit import Audit
@@ -30,6 +30,7 @@ from app.modules.hrms.clearance_schemas import (
     ChecklistCreate,
     ChecklistItem,
     ChecklistRead,
+    ClearancePage,
     ClearanceRead,
     ClearanceUpdate,
     GatePassBrief,
@@ -40,9 +41,14 @@ from app.modules.hrms.labour_safety_models import LabourContractor
 from app.modules.hrms.models import WorkSite
 from app.modules.hrms.scope import SiteScope
 from app.modules.hrms.site_models import SiteLocation
-from app.modules.hrms.workforce_models import ContractorWorker, Trade, WorkerAllocation
+from app.modules.hrms.workforce_models import (
+    ContractorWorker,
+    ContractorWorkerDocument,
+    Trade,
+    WorkerAllocation,
+)
 from app.modules.hrms.workforce_repository import WorkforceRepository
-from app.modules.hrms.workforce_service import document_compliance
+from app.modules.hrms.workforce_service import document_compliance, worker_matches
 from app.modules.projects.models import Project
 
 MAX_PASS_DAYS = 366
@@ -177,6 +183,26 @@ class ClearanceService:
         )
         return found is not None
 
+    async def _require_in_scope(
+        self, org: uuid.UUID, worker_id: uuid.UUID, project_id: uuid.UUID, scope: SiteScope
+    ) -> None:
+        """A site-scoped caller may see or change a worker's clearance only when one of the
+        worker's allocations on the project is at a site they hold. HR is not limited."""
+        scope.require(project_id)
+        if scope.unrestricted:
+            return
+        sites = (
+            await self.session.scalars(
+                select(WorkerAllocation.work_site_id).where(
+                    WorkerAllocation.organization_id == org,
+                    WorkerAllocation.worker_id == worker_id,
+                    WorkerAllocation.project_id == project_id,
+                )
+            )
+        ).all()
+        if not any(scope.allows(project_id, site) for site in sites):
+            raise ForbiddenError
+
     async def _project_for(
         self, org: uuid.UUID, worker_id: uuid.UUID, project_id: uuid.UUID | None
     ) -> uuid.UUID:
@@ -273,7 +299,7 @@ class ClearanceService:
     ) -> ClearanceRead:
         worker = await self._worker(org, worker_id, contractors)
         project = await self._project_for(org, worker.id, project_id)
-        scope.require(project)
+        await self._require_in_scope(org, worker.id, project, scope)
         return (await self._readiness(org, [(worker, project)]))[0]
 
     async def update_clearance(
@@ -289,6 +315,7 @@ class ClearanceService:
         scope.require(data.project_id)
         if not await self._ever_on_project(org, worker.id, data.project_id):
             raise UnprocessableError("This worker has never been allocated to that project.")
+        await self._require_in_scope(org, worker.id, data.project_id, scope)
         row = await self.session.scalar(
             select(WorkerSafetyClearance).where(
                 WorkerSafetyClearance.organization_id == org,
@@ -316,6 +343,9 @@ class ClearanceService:
             raise UnprocessableError("A passed induction needs its date.")
         if row.induction_date is not None and row.induction_date > on:
             raise UnprocessableError("The induction date cannot be in the future.")
+        if row.medical_fitness in ("pending", "unfit"):
+            # Only a fit (or since expired) certificate has a valid-to date.
+            row.medical_valid_to = None
         if row.medical_fitness == "fit":
             if row.medical_valid_to is None:
                 raise UnprocessableError("A fit medical certificate needs a valid-to date.")
@@ -339,6 +369,42 @@ class ClearanceService:
         await self.session.commit()
         return (await self._readiness(org, [(worker, data.project_id)]))[0]
 
+    def _cleared_sql(
+        self, org: uuid.UUID, worker: Any, project: Any, on: date
+    ) -> ColumnElement[bool]:
+        """``readiness_warnings`` as SQL: true when the worker is cleared on the project. Documents
+        all verified and in date, induction passed, medical fit and in date, PPE issued."""
+        doc = ContractorWorkerDocument
+        # Document expiry is judged on the UTC date, as ``document_compliance`` does.
+        docs_today = datetime.now(UTC).date()
+        has_documents = (
+            select(doc.id).where(doc.organization_id == org, doc.worker_id == worker).exists()
+        )
+        bad_documents = (
+            select(doc.id)
+            .where(
+                doc.organization_id == org,
+                doc.worker_id == worker,
+                or_(doc.expiry_date < docs_today, doc.verification_status != "verified"),
+            )
+            .exists()
+        )
+        c = WorkerSafetyClearance
+        ready = (
+            select(c.id)
+            .where(
+                c.organization_id == org,
+                c.worker_id == worker,
+                c.project_id == project,
+                c.induction_status == "passed",
+                c.medical_fitness == "fit",
+                or_(c.medical_valid_to.is_(None), c.medical_valid_to >= on),
+                c.ppe_issued.is_(True),
+            )
+            .exists()
+        )
+        return and_(has_documents, ~bad_documents, ready)
+
     async def readiness_matrix(
         self,
         org: uuid.UUID,
@@ -350,8 +416,11 @@ class ClearanceService:
         only_warnings: bool,
         limit: int,
         offset: int,
-    ) -> tuple[list[ClearanceRead], int]:
-        """The workers deployed today, one row per worker and project, with their readiness."""
+        search: str | None = None,
+    ) -> ClearancePage:
+        """The workers deployed today, one row per worker and project, with their readiness.
+        Filtering, counting and paging all happen in SQL; only the page is read in full.
+        ``deployed`` and ``cleared`` count everyone in view, whatever ``only_warnings`` is."""
         on = today()
         filters: list[ColumnElement[bool]] = [
             WorkerAllocation.organization_id == org,
@@ -366,28 +435,55 @@ class ClearanceService:
             filters.append(ContractorWorker.contractor_id == contractor_id)
         if contractors is not None:
             filters.append(ContractorWorker.contractor_id.in_(contractors))
+        if search and search.strip():
+            filters.append(worker_matches(search))
+        pairs = (
+            select(
+                WorkerAllocation.worker_id.label("worker_id"),
+                WorkerAllocation.project_id.label("project_id"),
+            )
+            .join(
+                ContractorWorker,
+                and_(
+                    ContractorWorker.id == WorkerAllocation.worker_id,
+                    ContractorWorker.organization_id == WorkerAllocation.organization_id,
+                ),
+            )
+            .where(*filters)
+            .distinct()
+            .subquery()
+        )
+        cleared_sql = self._cleared_sql(org, pairs.c.worker_id, pairs.c.project_id, on)
+        deployed, cleared = (
+            await self.session.execute(
+                select(func.count(), func.count().filter(cleared_sql)).select_from(pairs)
+            )
+        ).one()
+        statement = (
+            select(ContractorWorker, pairs.c.project_id)
+            .join(pairs, pairs.c.worker_id == ContractorWorker.id)
+            .where(ContractorWorker.organization_id == org)
+        )
+        if only_warnings:
+            statement = statement.where(~cleared_sql)
         rows = (
             await self.session.execute(
-                select(ContractorWorker, WorkerAllocation.project_id)
-                .join(
-                    WorkerAllocation,
-                    and_(
-                        WorkerAllocation.worker_id == ContractorWorker.id,
-                        WorkerAllocation.organization_id == ContractorWorker.organization_id,
-                    ),
+                statement.order_by(
+                    ContractorWorker.full_name, ContractorWorker.id, pairs.c.project_id
                 )
-                .where(*filters)
-                .distinct()
-                .order_by(
-                    ContractorWorker.full_name, ContractorWorker.id, WorkerAllocation.project_id
-                )
+                .limit(limit)
+                .offset(offset)
             )
         ).all()
-        pairs = [(worker, project) for worker, project in rows]
-        reads = await self._readiness(org, pairs)
-        if only_warnings:
-            reads = [r for r in reads if r.warnings]
-        return reads[offset : offset + limit], len(reads)
+        items = await self._readiness(org, [(worker, project) for worker, project in rows])
+        return ClearancePage(
+            items=items,
+            total=deployed - cleared if only_warnings else deployed,
+            limit=limit,
+            offset=offset,
+            deployed=deployed,
+            cleared=cleared,
+        )
 
     # ---- gate passes ----------------------------------------------------------------------------
 
@@ -552,6 +648,7 @@ class ClearanceService:
         status: str | None,
         limit: int,
         offset: int,
+        search: str | None = None,
     ) -> tuple[list[GatePassRead], int]:
         on = today()
         filters: list[ColumnElement[bool]] = [
@@ -572,6 +669,18 @@ class ClearanceService:
                         ContractorWorker.organization_id == org,
                         ContractorWorker.contractor_id.in_(owners),
                     )
+                )
+            )
+        if search and search.strip():
+            # A pass number, or the worker's name, code or mobile.
+            filters.append(
+                or_(
+                    WorkerGatePass.pass_number.ilike(f"%{search.strip()}%"),
+                    WorkerGatePass.worker_id.in_(
+                        select(ContractorWorker.id).where(
+                            ContractorWorker.organization_id == org, worker_matches(search)
+                        )
+                    ),
                 )
             )
         lapsed = and_(

@@ -2,7 +2,7 @@
 SITE-013): what HR and the site manager record, what the contractor sees, and the rules."""
 
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -14,7 +14,7 @@ from app.modules.auth.service import IdentityService
 from app.modules.hrms.attendance import today
 from app.modules.hrms.clearance_models import WorkerGatePass, WorkerSafetyClearance
 from app.modules.hrms.site_models import SiteLocation
-from app.modules.hrms.workforce_models import ContractorUser
+from app.modules.hrms.workforce_models import ContractorUser, ContractorWorkerDocument
 from tests.conftest import AppRole
 from tests.hrms_support import (
     BASE,
@@ -292,6 +292,174 @@ async def test_the_matrix_lists_deployed_workers_and_filters(client: AsyncClient
     assert (await get(client, f"{WF}/clearances", contractor_id=world.contractor["id"]))["items"][
         0
     ]["readiness"] == "cleared"
+
+
+async def deployed_worker(
+    client: AsyncClient, world: World, name: str, mobile: str, site: str | None = None
+) -> dict[str, Any]:
+    """Another verified worker of the world's contractor, deployed on its work order today."""
+    worker: dict[str, Any] = await post(
+        client,
+        f"{WF}/workers",
+        {
+            "contractor_id": world.contractor["id"],
+            "full_name": name,
+            "trade_id": world.trade["id"],
+            "mobile": mobile,
+        },
+    )
+    await post(client, f"{WF}/workers/{worker['id']}/verify", {}, 200)
+    await post(
+        client,
+        f"{WF}/allocations",
+        {
+            "worker_id": worker["id"],
+            "work_order_id": world.work_order["id"],
+            "work_site_id": site,
+            "start_date": (WORK_DAY - timedelta(days=5)).isoformat(),
+            "override_reason": "Test crew beyond the authorised manpower.",
+        },
+    )
+    return worker
+
+
+async def test_the_matrix_counts_and_pages_in_the_database(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """The database's idea of "cleared" must match the warnings each row shows, in every state."""
+    world = await build_world(client)
+    project = world.project["id"]
+
+    async def clear(worker_id: str, **fields: Any) -> None:
+        await put(
+            client,
+            f"{WF}/workers/{worker_id}/clearance",
+            {**full_clearance(world), **fields, "project_id": project},
+        )
+
+    async def document(
+        worker_id: str, *, approve: bool | None = True, expiry: str | None = None
+    ) -> None:
+        doc = await post(
+            client,
+            f"{WF}/workers/{worker_id}/documents",
+            {"document_type": "Identity proof", "expiry_date": expiry},
+        )
+        if approve is not None:
+            await post(
+                client,
+                f"{WF}/workers/{worker_id}/documents/{doc['id']}/decision",
+                {"approve": approve},
+                200,
+            )
+
+    # Ravi (the world's worker): fully cleared.
+    await document(world.worker["id"])
+    await clear(world.worker["id"])
+    # Arun: cleared except PPE. Bala: a document waiting for HR. Chetan: no documents.
+    arun = await deployed_worker(client, world, "Arun", "9000000101")
+    await document(arun["id"])
+    await clear(arun["id"], ppe_issued=False)
+    bala = await deployed_worker(client, world, "Bala", "9000000102")
+    await document(bala["id"], approve=None)
+    await clear(bala["id"])
+    chetan = await deployed_worker(client, world, "Chetan", "9000000103")
+    await clear(chetan["id"])
+    # Divya: cleared, but her document ran out yesterday.
+    divya = await deployed_worker(client, world, "Divya", "9000000104")
+    await document(divya["id"], expiry=(today() + timedelta(days=30)).isoformat())
+    await clear(divya["id"])
+    await session.execute(
+        update(ContractorWorkerDocument)
+        .where(ContractorWorkerDocument.worker_id == uuid.UUID(divya["id"]))
+        .values(expiry_date=datetime.now(UTC).date() - timedelta(days=1))
+    )
+    # Esha: cleared, but her medical certificate ran out yesterday.
+    esha = await deployed_worker(client, world, "Esha", "9000000105")
+    await document(esha["id"])
+    await clear(esha["id"])
+    await session.execute(
+        update(WorkerSafetyClearance)
+        .where(WorkerSafetyClearance.worker_id == uuid.UUID(esha["id"]))
+        .values(medical_valid_to=today() - timedelta(days=1))
+    )
+    await session.commit()
+
+    everyone = await get(client, f"{WF}/clearances")
+    assert (everyone["total"], everyone["deployed"], everyone["cleared"]) == (6, 6, 1)
+    by_name = {r["worker_name"]: r["warnings"] for r in everyone["items"]}
+    assert by_name == {
+        "Arun": ["ppe_not_issued"],
+        "Bala": ["documents_pending"],
+        "Chetan": ["documents_missing"],
+        "Divya": ["documents_expired"],
+        "Esha": ["medical_expired"],
+        "Ravi Kumar": [],
+    }
+    # Only the warnings: the counts of everyone stay, so "1 of 6 cleared" is still right.
+    warned = await get(client, f"{WF}/clearances", only_warnings=True)
+    assert (warned["total"], warned["deployed"], warned["cleared"]) == (5, 6, 1)
+    names = [r["worker_name"] for r in warned["items"]]
+    assert names == ["Arun", "Bala", "Chetan", "Divya", "Esha"]
+    # Pages come from the database, in name order.
+    second = await get(client, f"{WF}/clearances", only_warnings=True, limit=2, offset=2)
+    assert [r["worker_name"] for r in second["items"]] == ["Chetan", "Divya"]
+    assert second["total"] == 5
+    first = await get(client, f"{WF}/clearances", limit=1)
+    assert [r["worker_name"] for r in first["items"]] == ["Arun"]
+    assert first["total"] == 6
+
+
+async def test_a_site_manager_sees_and_changes_only_workers_at_their_sites(
+    client: AsyncClient,
+) -> None:
+    world = await build_world(client, allocate=False)
+    gate_1 = await make_site(client, world, "Gate 1")
+    gate_2 = await make_site(client, world, "Gate 2")
+    near = await deployed_worker(client, world, "Near", "9000000201", gate_1)
+    far = await deployed_worker(client, world, "Far", "9000000202", gate_2)
+    await assign_manager(client, world.project["id"], gate_1)
+    admin = await switch_to(client, "manager@acme.test")
+    body = {"project_id": world.project["id"], "induction_status": "pending"}
+
+    assert (await get(client, f"{WF}/workers/{near['id']}/clearance"))["worker_name"] == "Near"
+    await put(client, f"{WF}/workers/{near['id']}/clearance", body)
+    # Same project, another site: not theirs.
+    await get(client, f"{WF}/workers/{far['id']}/clearance", 403)
+    await get(client, f"{WF}/workers/{far['id']}/clearance", 403, project_id=world.project["id"])
+    await put(client, f"{WF}/workers/{far['id']}/clearance", body, 403)
+    assert [r["worker_name"] for r in (await get(client, f"{WF}/clearances"))["items"]] == ["Near"]
+    back_to(client, admin)
+    # HR sees both.
+    assert (await get(client, f"{WF}/workers/{far['id']}/clearance"))["worker_name"] == "Far"
+
+
+async def test_a_medical_that_is_no_longer_fit_drops_its_valid_to_date(
+    client: AsyncClient,
+) -> None:
+    world = await build_world(client)
+    fit = await put(client, clearance_url(world), full_clearance(world))
+    assert fit["medical_valid_to"] is not None
+    for status in ("unfit", "pending"):
+        row = await put(
+            client,
+            clearance_url(world),
+            {
+                "project_id": world.project["id"],
+                "medical_fitness": status,
+                "medical_valid_to": fit["medical_valid_to"],
+            },
+        )
+        assert row["medical_fitness"] == status
+        assert row["medical_valid_to"] is None
+    # An expired certificate keeps the date it ran out on.
+    await put(client, clearance_url(world), full_clearance(world))
+    expired = await put(
+        client,
+        clearance_url(world),
+        {"project_id": world.project["id"], "medical_fitness": "expired"},
+    )
+    assert expired["medical_valid_to"] is not None
 
 
 # ---- gate passes --------------------------------------------------------------------------------
@@ -644,3 +812,27 @@ async def test_checklist_rules(client: AsyncClient, session: AsyncSession) -> No
     await post(client, CHECKLISTS, {**good, "location_id": elsewhere["id"]}, 404)
     other = await post(client, PROJECTS, {"name": "Birch", "status": "active"})
     await post(client, CHECKLISTS, {**good, "project_id": other["id"]}, 404)
+
+
+async def test_the_matrix_and_gate_passes_can_be_searched(client: AsyncClient) -> None:
+    world = await build_world(client)
+    other = await deployed_worker(client, world, "Mohan Lal", "9123400011")
+    ravi_pass = await post(client, PASSES, pass_body(world))
+    await post(client, PASSES, pass_body(world, worker_id=other["id"]))
+
+    async def names(url: str, q: str) -> list[str]:
+        return [r["worker_name"] for r in (await get(client, url, q=q))["items"]]
+
+    matrix = f"{WF}/clearances"
+    assert await names(matrix, "ravi") == ["Ravi Kumar"]
+    assert await names(matrix, other["worker_code"]) == ["Mohan Lal"]
+    assert await names(matrix, "91234 00011") == ["Mohan Lal"]
+    found = await get(client, matrix, q="mohan")
+    # The counts follow the search, so "N of M cleared" is about what is listed.
+    assert (found["total"], found["deployed"]) == (1, 1)
+    assert await names(matrix, "nobody") == []
+
+    assert await names(PASSES, ravi_pass["pass_number"]) == ["Ravi Kumar"]
+    assert await names(PASSES, "mohan") == ["Mohan Lal"]
+    assert await names(PASSES, "nobody") == []
+    assert (await get(client, PASSES, 422, q="x" * 61))["error"]["code"] == "validation_error"

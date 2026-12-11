@@ -80,6 +80,19 @@ class ClearanceRead(BaseModel):
     gate_pass: GatePassBrief | None
 
 
+class ClearancePage(BaseModel):
+    """A page of the readiness matrix. ``total`` counts the rows the filter matches;
+    ``deployed`` and ``cleared`` count every worker in view, so "N of M cleared" stays true
+    whether or not only the workers with warnings are listed."""
+
+    items: list[ClearanceRead]
+    total: int
+    limit: int
+    offset: int
+    deployed: int
+    cleared: int
+
+
 # ---- gate passes --------------------------------------------------------------------------------
 
 

@@ -7,11 +7,10 @@ The API tests run as the superuser and as a plain role, where row level security
 
 import io
 import zipfile
-from datetime import datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 from xml.sax.saxutils import escape
-from zoneinfo import ZoneInfo
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -212,10 +211,7 @@ async def test_a_booking_follows_its_towers_plan_and_a_stage_bills_the_whole_tow
     assert footings["completed_at"] and footings["invoice_id"]
     plans = await get(api, fin, "/payment-plans")
     [saved] = [p for p in plans if p["id"] == plan_a["id"]]
-    # A stage is completed on the project's own date (Asia/Kolkata by default), which is already
-    # tomorrow in UTC from 18:30 UTC on.
-    project_today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    assert saved["milestones"][1]["completed_on"] == project_today.isoformat()
+    assert saved["milestones"][1]["completed_on"] == TODAY.isoformat()
 
     # A flat booked after footings were done is billed for them at once.
     late = await fx.booking(session, app_role, fin, "A-0201")
