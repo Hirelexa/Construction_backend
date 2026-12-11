@@ -26,7 +26,7 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "sources",
         "manage_bookings",
     ),
-    "inventory": ("view", "open", "hold", "book", "manage"),
+    "inventory": ("view", "open", "hold", "book", "manage", "pricing"),
     "finance": (
         "view",
         "invoice",
@@ -35,6 +35,7 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "manage",
         "reconcile",
         "close_period",
+        "inflows",
     ),
     "owners": (
         "view",
@@ -45,7 +46,14 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "contracts",
         "manage_templates",
         "notify",
+        "snags",
+        "handover",
     ),
+    "presales": ("view", "edit", "qualify", "schedule_visit", "assign"),
+    "postsales": ("view", "edit", "verify_kyc", "handover", "snags", "snags_resolve"),
+    "milestones": ("view", "manage", "submit", "approve"),
+    "commhub": ("view", "call", "ai_call", "send", "manage_templates", "manage_automations"),
+    "reports": ("view", "export"),
     "partners": (
         "view",
         "manage",
@@ -184,5 +192,117 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
         name="Viewer",
         description="Read-only access to every module.",
         permissions=_views(MODULE_PERMISSIONS),
+    ),
+    DefaultRole(
+        name="Marketing",
+        description="Campaigns, marketing channels, asset repository and reports.",
+        permissions=frozenset(
+            {
+                "dashboard:view",
+                "marketing:view",
+                "marketing:spend",
+                "marketing:campaign",
+                "marketing:connect",
+                "commhub:view",
+                "commhub:send",
+                "commhub:manage_templates",
+                "reports:view",
+                "reports:export",
+            }
+        ),
+    ),
+    DefaultRole(
+        name="Pre-Sales",
+        description="Telecalling, lead qualification, follow-ups and site visit scheduling.",
+        permissions=frozenset(
+            {
+                "dashboard:view",
+                "presales:view",
+                "presales:edit",
+                "presales:qualify",
+                "presales:schedule_visit",
+                "sales:view",
+                "sales:edit",
+                "commhub:view",
+                "commhub:call",
+                "commhub:ai_call",
+                "commhub:send",
+                "reports:view",
+            }
+        ),
+    ),
+    DefaultRole(
+        name="Sales",
+        description="Opportunities, negotiations, cost sheets and booking requests.",
+        permissions=frozenset(
+            {
+                "dashboard:view",
+                "presales:view",
+                "sales:view",
+                "sales:edit",
+                "sales:convert",
+                "sales:book",
+                "inventory:view",
+                "inventory:hold",
+                "inventory:book",
+                "commhub:view",
+                "commhub:call",
+                "commhub:send",
+                "reports:view",
+            }
+        ),
+    ),
+    DefaultRole(
+        name="Post-Sales CRM",
+        description="Bookings, KYC verification, agreements, handover and snags.",
+        permissions=frozenset(
+            {
+                "dashboard:view",
+                "inventory:view",
+                "owners:view",
+                "owners:view_extended",
+                "owners:edit",
+                "owners:verify_kyc",
+                "owners:contracts",
+                "owners:notify",
+                "owners:snags",
+                "owners:handover",
+                "postsales:view",
+                "postsales:edit",
+                "postsales:verify_kyc",
+                "postsales:handover",
+                "postsales:snags",
+                "milestones:view",
+                "commhub:view",
+                "commhub:send",
+                "reports:view",
+            }
+        ),
+    ),
+    DefaultRole(
+        name="Finance",
+        description="Demands, invoices, receipts, reconciliation and inflow projections.",
+        permissions=frozenset(k for k in MODULE_PERMISSIONS if k.startswith("finance:"))
+        | {"dashboard:view", "owners:view", "postsales:view", "milestones:view", "reports:view", "reports:export"},
+    ),
+    DefaultRole(
+        name="Construction",
+        description="Tower/unit milestone progress submission and snag rectification.",
+        permissions=frozenset(
+            {
+                "dashboard:view",
+                "inventory:view",
+                "milestones:view",
+                "milestones:submit",
+                "postsales:view",
+                "postsales:snags",
+                "postsales:snags_resolve",
+            }
+        ),
+    ),
+    DefaultRole(
+        name="Channel Partner",
+        description="Partner portal view for registered leads and commission tracking.",
+        permissions=frozenset({"dashboard:view", "partners:view", "sales:view"}),
     ),
 )
