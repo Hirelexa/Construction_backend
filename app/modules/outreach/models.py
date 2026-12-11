@@ -51,6 +51,9 @@ SKIP_REASONS = (
 )
 APPROVALS = ("pending", "approved", "rejected")
 SCHEDULED_STATUSES = ("planned", "done", "failed", "cancelled")
+ENTITY_TYPES = ("lead", "customer", "partner")
+CALL_DIRECTIONS = ("outbound", "inbound")
+MANUAL_CALL_STATUSES = ("initiated", "connected", "no_answer", "busy", "failed", "completed")
 
 
 def _sql(values: tuple[str, ...]) -> str:
@@ -166,6 +169,7 @@ class OutreachMessage(UUIDPrimaryKeyMixin, Base):
         CheckConstraint("(channel = 'call') = (template_id IS NULL)", name="template"),
         CheckConstraint("attempts >= 0", name="attempts"),
         CheckConstraint("body IS NULL OR char_length(body) <= 5000", name="body"),
+        CheckConstraint(f"entity_type IN ({_sql(ENTITY_TYPES)})", name="entity_type"),
         ForeignKeyConstraint(
             ["project_id", "organization_id"],
             ["projects.id", "projects.organization_id"],
@@ -217,6 +221,12 @@ class OutreachMessage(UUIDPrimaryKeyMixin, Base):
             "automation_id",
             postgresql_where=text("automation_id IS NOT NULL"),
         ),
+        Index(
+            "ix_outreach_messages_entity",
+            "entity_type",
+            "entity_id",
+            postgresql_where=text("entity_id IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -226,7 +236,9 @@ class OutreachMessage(UUIDPrimaryKeyMixin, Base):
     automation_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("automations.id", ondelete="SET NULL")
     )
-    lead_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    entity_type: Mapped[str] = mapped_column(String(20), server_default="lead", default="lead")
+    entity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     channel: Mapped[str] = mapped_column(String(10))
     template_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     # Filled in when the message goes out (the lead's address at that moment).
@@ -424,3 +436,57 @@ class OutreachClick(UUIDPrimaryKeyMixin, Base):
     campaign_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     automation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     clicked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CallLog(UUIDPrimaryKeyMixin, Base):
+    """Manual WebRTC/telephony call & outcome logs recorded through the Communication Hub."""
+
+    __tablename__ = "call_logs"
+    __table_args__ = (
+        CheckConstraint(f"entity_type IN ({_sql(ENTITY_TYPES)})", name="entity_type"),
+        CheckConstraint(f"direction IN ({_sql(CALL_DIRECTIONS)})", name="direction"),
+        CheckConstraint(f"status IN ({_sql(MANUAL_CALL_STATUSES)})", name="status"),
+        CheckConstraint("duration_seconds >= 0", name="duration"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_call_logs_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["lead_id", "project_id", "organization_id"],
+            ["leads.id", "leads.project_id", "leads.organization_id"],
+            ondelete="CASCADE",
+            name="fk_call_logs_lead_id_leads",
+        ),
+        Index(
+            "ix_call_logs_project_called",
+            "project_id",
+            text("called_at DESC"),
+            text("id DESC"),
+        ),
+        Index(
+            "ix_call_logs_entity",
+            "entity_type",
+            "entity_id",
+            text("called_at DESC"),
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    entity_type: Mapped[str] = mapped_column(String(20), server_default="lead", default="lead")
+    entity_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    lead_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    direction: Mapped[str] = mapped_column(
+        String(12), server_default="outbound", default="outbound"
+    )
+    phone_e164: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), server_default="completed", default="completed")
+    outcome: Mapped[str | None] = mapped_column(String(40))
+    duration_seconds: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    notes: Mapped[str] = mapped_column(String(1000), server_default="", default="")
+    provider_ref: Mapped[str | None] = mapped_column(String(200))
+    logged_by: Mapped[uuid.UUID | None] = _user()
+    called_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
