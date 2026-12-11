@@ -454,6 +454,134 @@ async def list_lead_touchpoints(
     ]
 
 
+@router.get("/leads/{lead_id}/temperature", dependencies=[Viewer])
+async def get_lead_temperature(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, object]:
+    """Return AI temperature score, band, factors, and override history (E10 / S24-S25)."""
+    from sqlalchemy import text
+
+    row = (
+        await service.session.execute(
+            text(
+                "SELECT temperature_score, temperature_band, score_factors FROM leads "
+                "WHERE id = :lid AND project_id = :pid AND organization_id = :oid"
+            ),
+            {"lid": lead_id, "pid": project_id, "oid": auth.organization.id},
+        )
+    ).first()
+    if row is None:
+        return {"score": 0, "band": "Cold", "factors": {}, "history": []}
+    hist = (
+        await service.session.execute(
+            text(
+                "SELECT id, previous_score, new_score, previous_band, new_band, "
+                "trigger_source, reason, created_at FROM lead_temperature_history "
+                "WHERE lead_id = :lid AND organization_id = :oid ORDER BY created_at DESC LIMIT 20"
+            ),
+            {"lid": lead_id, "oid": auth.organization.id},
+        )
+    ).all()
+    return {
+        "score": row[0],
+        "band": row[1],
+        "factors": row[2],
+        "history": [
+            {
+                "id": str(h[0]),
+                "previous_score": h[1],
+                "new_score": h[2],
+                "previous_band": h[3],
+                "new_band": h[4],
+                "trigger_source": h[5],
+                "reason": h[6],
+                "created_at": h[7].isoformat(),
+            }
+            for h in hist
+        ],
+    }
+
+
+@router.patch("/leads/{lead_id}/temperature", dependencies=[Editor])
+async def override_lead_temperature(
+    project_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    body: dict[str, object],
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, object]:
+    """Manually override lead temperature with mandatory reason (E10 / S25)."""
+    import uuid as _uuid
+
+    from sqlalchemy import text
+
+    from app.core.errors import NotFoundError, UnprocessableError
+    from app.modules.automations.outbox import emit_domain_event
+
+    reason = str(body.get("reason") or "").strip()
+    if not reason:
+        raise UnprocessableError("A reason is required when overriding lead temperature.")
+    raw_score = body.get("score")
+    new_score = max(0, min(100, int(raw_score) if isinstance(raw_score, (int, float, str)) else 50))
+    new_band = "Hot" if new_score >= 70 else ("Warm" if new_score >= 40 else "Cold")
+
+    cur = (
+        await service.session.execute(
+            text(
+                "SELECT temperature_score, temperature_band FROM leads "
+                "WHERE id = :lid AND project_id = :pid AND organization_id = :oid"
+            ),
+            {"lid": lead_id, "pid": project_id, "oid": auth.organization.id},
+        )
+    ).first()
+    if cur is None:
+        raise NotFoundError("Lead not found.")
+    prev_score, prev_band = int(cur[0] or 0), str(cur[1] or "Cold")
+
+    await service.session.execute(
+        text(
+            "UPDATE leads SET temperature_score = :sc, temperature_band = :bd "
+            "WHERE id = :lid AND project_id = :pid AND organization_id = :oid"
+        ),
+        {"sc": new_score, "bd": new_band, "lid": lead_id, "pid": project_id, "oid": auth.organization.id},
+    )
+    await service.session.execute(
+        text(
+            "INSERT INTO lead_temperature_history "
+            "(id, organization_id, project_id, lead_id, previous_score, new_score, "
+            "previous_band, new_band, trigger_source, reason, changed_by) "
+            "VALUES (:id, :oid, :pid, :lid, :ps, :ns, :pb, :nb, 'manual', :rs, :uid)"
+        ),
+        {
+            "id": _uuid.uuid4(),
+            "oid": auth.organization.id,
+            "pid": project_id,
+            "lid": lead_id,
+            "ps": prev_score,
+            "ns": new_score,
+            "pb": prev_band,
+            "nb": new_band,
+            "rs": reason,
+            "uid": auth.user.id,
+        },
+    )
+    if prev_band != new_band:
+        await emit_domain_event(
+            service.session,
+            organization_id=auth.organization.id,
+            project_id=project_id,
+            event_type="temperature.changed",
+            entity_type="lead",
+            entity_id=lead_id,
+            payload={"previous_band": prev_band, "new_band": new_band, "new_score": new_score},
+        )
+    await service.session.commit()
+    return {"score": new_score, "band": new_band}
+
+
 @router.patch(
     "/leads/{lead_id}", response_model=LeadDetail, dependencies=[Editor], responses=CONFLICT
 )
