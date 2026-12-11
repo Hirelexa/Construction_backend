@@ -14,14 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import SessionDep
 from app.core.errors import NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import CurrentAuth, require_module_permission
-from app.modules.automations.outbox import emit_domain_event
+from app.modules.automations.models import CRMDomainEventOutbox
+from app.modules.automations.outbox import emit_domain_event, register_outbox_handler
 from app.modules.finance.models import (
     FinanceDemandLetter,
     FinancePaymentReminderLog,
     FinancePaymentReminderRule,
     Invoice,
 )
-from app.modules.inventory.milestone_models import UnitMilestone
+from app.modules.inventory.milestone_models import MilestoneTemplateItem, UnitMilestone
+from app.modules.inventory.models import Unit
 from app.modules.sales.models import Booking
 
 Viewer = require_module_permission("crm", "finance:view")
@@ -621,3 +623,79 @@ async def get_inflow_projections(
         total_upcoming_milestones=f"{total_ms:.2f}",
         buckets=bucket_list,
     )
+
+
+async def _on_milestone_approved(session: AsyncSession, event: CRMDomainEventOutbox) -> None:
+    """Auto-generate draft FinanceDemandLetter rows when a milestone is approved (E9 S21)."""
+    payload = dict(event.payload or {})
+    scope = payload.get("scope")
+    unit_id_raw = payload.get("unit_id")
+    tower_id_raw = payload.get("tower_id")
+    template_item_id_raw = payload.get("template_item_id")
+    milestone_name = str(payload.get("name") or payload.get("code") or "Construction Milestone")
+
+    pct = Decimal("10.00")
+    due_days = 15
+    if template_item_id_raw:
+        item = await session.scalar(
+            select(MilestoneTemplateItem).where(
+                MilestoneTemplateItem.id == uuid.UUID(str(template_item_id_raw))
+            )
+        )
+        if item is not None:
+            if item.default_percent and item.default_percent > 0:
+                pct = item.default_percent
+            if item.due_in_days and item.due_in_days > 0:
+                due_days = item.due_in_days
+
+    booking_stmt = select(Booking).where(
+        Booking.organization_id == event.organization_id,
+        Booking.project_id == event.project_id,
+        Booking.status != "cancelled",
+    )
+    if scope == "unit" and unit_id_raw:
+        booking_stmt = booking_stmt.where(Booking.unit_id == uuid.UUID(str(unit_id_raw)))
+    elif tower_id_raw:
+        unit_ids = select(Unit.id).where(Unit.tower_id == uuid.UUID(str(tower_id_raw)))
+        booking_stmt = booking_stmt.where(Booking.unit_id.in_(unit_ids))
+    else:
+        return
+
+    bookings = list(await session.scalars(booking_stmt))
+    if not bookings:
+        return
+
+    existing_count = (
+        await session.scalar(
+            select(func.count())
+            .select_from(FinanceDemandLetter)
+            .where(FinanceDemandLetter.project_id == event.project_id)
+        )
+    ) or 0
+    due_date = datetime.now(UTC).date() + timedelta(days=due_days)
+    unit_milestone_id = (
+        uuid.UUID(str(payload["unit_milestone_id"])) if payload.get("unit_milestone_id") else None
+    )
+
+    for idx, booking in enumerate(bookings, start=1):
+        amount_due = ((booking.agreement_value or Decimal(0)) * pct / Decimal(100)).quantize(
+            Decimal("0.01")
+        )
+        if amount_due <= 0:
+            continue
+        letter = FinanceDemandLetter(
+            organization_id=event.organization_id,
+            project_id=event.project_id,
+            booking_id=booking.id,
+            milestone_id=unit_milestone_id,
+            letter_number=f"DL-{existing_count + idx:04d}",
+            milestone_name=milestone_name[:160],
+            amount_due=amount_due,
+            due_date=due_date,
+            status="draft",
+            notes=f"Auto-generated from approved milestone ({event.entity_id}).",
+        )
+        session.add(letter)
+
+
+register_outbox_handler("milestone.approved", _on_milestone_approved)
