@@ -11,22 +11,26 @@
 
 import csv
 import io
+import re
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.files import MAX_FILE_BYTES, FileStorage, Upload, display_name, new_key, read_bounded
+from app.core.mailer import Email, EmailSender
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.leads import importer
 from app.modules.leads.assigned import notify_assigned
 from app.modules.leads.audiences import segment_filters
 from app.modules.leads.capture import CaptureCommand, capture_lead
-from app.modules.leads.models import Lead
+from app.modules.leads.models import Lead, LeadDocument
 from app.modules.leads.normalise import (
     normalise_email,
     normalise_phone,
@@ -51,13 +55,19 @@ from app.modules.leads.schemas import (
     ActivityCreate,
     ActivityOut,
     AlsoEnquired,
+    BotConversationItem,
     CreateResult,
+    DraftMessageOut,
     DuplicateOut,
     ImportIssue,
     ImportReport,
     LeadCreate,
     LeadDetail,
+    LeadDocumentOut,
+    LeadEmailCreate,
     LeadFilterBody,
+    LeadInsightsOut,
+    LeadKeyword,
     LeadPage,
     LeadRow,
     LeadUpdate,
@@ -1218,3 +1228,255 @@ class LeadService:
                 ImportIssue(row=e.row_number, field=e.field, message=e.message) for e in errors
             ],
         )
+
+    async def send_email(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        data: LeadEmailCreate,
+        mailer: EmailSender,
+    ) -> ActivityOut:
+        org = await self._project(ctx, project_id)
+        lead = await self.repo.lock_for_update(org, project_id, lead_id, self.viewer(ctx))
+        if lead is None or lead.merged_into_id is not None:
+            raise NotFoundError("Lead not found.")
+        if lead.anonymized_at is not None:
+            raise ConflictError("An anonymised lead cannot be emailed.")
+        if not lead.email:
+            raise UnprocessableError("Lead has no email address.")
+        detail = f"Subject: {data.subject}\n{data.body}"[:1000]
+        row_id = uuid.uuid4()
+        await self.repo.add_activities(
+            [
+                {
+                    "id": row_id,
+                    "organization_id": org,
+                    "lead_id": lead.id,
+                    "type": "email",
+                    "actor_id": ctx.user.id,
+                    "actor_label": ctx.user.name,
+                    "detail": detail,
+                }
+            ]
+        )
+        lead.activity_at = datetime.now(UTC)
+        await self.session.commit()
+        await mailer.send(Email(to=lead.email, subject=data.subject, text=data.body))
+        activity = next(a for a in await self.repo.activities(org, lead.id, 5) if a.id == row_id)
+        return activity_out(activity)
+
+    async def _visible_lead(
+        self, ctx: AuthContext, project_id: uuid.UUID, lead_id: uuid.UUID
+    ) -> tuple[uuid.UUID, Lead]:
+        org = await self._project(ctx, project_id)
+        lead = await self.repo.get_lead(org, project_id, lead_id, self.viewer(ctx))
+        if lead is None or lead.merged_into_id is not None:
+            raise NotFoundError("Lead not found.")
+        return org, lead
+
+    async def list_documents(
+        self, ctx: AuthContext, project_id: uuid.UUID, lead_id: uuid.UUID
+    ) -> list[LeadDocumentOut]:
+        org, lead = await self._visible_lead(ctx, project_id, lead_id)
+        rows = await self.repo.list_documents(org, lead.id)
+        return [
+            LeadDocumentOut(
+                id=r.id,
+                lead_id=r.lead_id,
+                file_name=r.file_name,
+                content_type=r.content_type,
+                size_bytes=r.size_bytes,
+                uploaded_by=r.uploaded_by,
+                uploaded_by_name=r.uploaded_by_name,
+                created_at=r.created_at,
+            )
+            for r in rows
+        ]
+
+    async def upload_document(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        upload: Upload,
+        storage: FileStorage,
+    ) -> LeadDocumentOut:
+        org, lead = await self._visible_lead(ctx, project_id, lead_id)
+        if lead.anonymized_at is not None:
+            raise ConflictError("An anonymised lead cannot be changed.")
+        data, content_type, sha256 = await read_bounded(
+            upload,
+            max_bytes=MAX_FILE_BYTES,
+            allowed=("application/pdf", "image/png", "image/jpeg"),
+        )
+        key = new_key(org)
+        await storage.put(key, data)
+        doc = LeadDocument(
+            id=uuid.uuid4(),
+            organization_id=org,
+            project_id=project_id,
+            lead_id=lead.id,
+            file_name=display_name(upload.filename),
+            content_type=content_type,
+            size_bytes=len(data),
+            storage_key=key,
+            sha256=sha256,
+            uploaded_by=ctx.user.id,
+        )
+        await self.repo.add_document(doc)
+        try:
+            await self.session.commit()
+        except Exception:
+            await storage.delete(key)
+            raise
+        return LeadDocumentOut(
+            id=doc.id,
+            lead_id=doc.lead_id,
+            file_name=doc.file_name,
+            content_type=doc.content_type,
+            size_bytes=doc.size_bytes,
+            uploaded_by=doc.uploaded_by,
+            uploaded_by_name=ctx.user.name,
+            created_at=doc.created_at,
+        )
+
+    async def download_document(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        document_id: uuid.UUID,
+        storage: FileStorage,
+    ) -> tuple[LeadDocument, AsyncIterator[bytes]]:
+        org, lead = await self._visible_lead(ctx, project_id, lead_id)
+        doc = await self.repo.get_document(org, lead.id, document_id)
+        if doc is None:
+            raise NotFoundError("Document not found.")
+        return doc, storage.stream(doc.storage_key)
+
+    async def delete_document(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        document_id: uuid.UUID,
+        storage: FileStorage,
+    ) -> None:
+        org, lead = await self._visible_lead(ctx, project_id, lead_id)
+        doc = await self.repo.get_document(org, lead.id, document_id)
+        if doc is None:
+            raise NotFoundError("Document not found.")
+        key = doc.storage_key
+        await self.repo.delete_document(doc)
+        await self.session.commit()
+        await storage.delete(key)
+
+    async def get_insights(
+        self, ctx: AuthContext, project_id: uuid.UUID, lead_id: uuid.UUID
+    ) -> LeadInsightsOut:
+        org, lead = await self._visible_lead(ctx, project_id, lead_id)
+        activities = await self.repo.activities(org, lead.id, 200)
+        outreach = await self.repo.list_outreach_for_lead(org, lead.id, 10)
+        profile = lead.profile or {}
+        professional = [
+            str(v).strip()
+            for v in (profile.get("designation"), profile.get("company"))
+            if isinstance(v, str) and v.strip()
+        ]
+        counts: Counter[str] = Counter(a.type for a in activities)
+        words: Counter[str] = Counter()
+        for a in activities:
+            if a.type in ("note", "call", "email", "follow_up") and a.detail:
+                for token in re.findall(r"[a-zA-Z]{4,}", a.detail.lower()):
+                    if token not in _STOP_WORDS:
+                        words[token] += 1
+        keywords = [LeadKeyword(word=w, count=c) for w, c in words.most_common(12)]
+        latest_bot = next(
+            (
+                f"[{m.channel.upper()} · {m.status}] {m.subject or m.body or ''}".strip()
+                for m in outreach
+                if (m.subject or m.body)
+            ),
+            None,
+        )
+        return LeadInsightsOut(
+            professional=professional,
+            salary=lead.annual_income,
+            keywords=keywords,
+            activity_counts=dict(counts),
+            bot_summary=latest_bot,
+        )
+
+    async def draft_message(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        channel: Literal["whatsapp", "email"],
+    ) -> DraftMessageOut:
+        org, lead = await self._visible_lead(ctx, project_id, lead_id)
+        project = (await self.repo.project_name(org, project_id)) or "our project"
+        name = (lead.first_name or "there").strip()
+        interest = ", ".join(lead.property_types) if lead.property_types else "our homes"
+        if channel == "whatsapp":
+            body = (
+                f"Hi {name}, thanks for your enquiry about {interest} at {project}. "
+                "Would you like to schedule a site visit this week?"
+            )
+            return DraftMessageOut(channel="whatsapp", subject=None, body=body)
+        subject = f"Your enquiry about {project}"
+        body = (
+            f"Dear {name},\n\n"
+            f"Thank you for your interest in {interest} at {project}. "
+            "We would be glad to share floor plans, pricing details, and arrange a site visit "
+            "at your convenience.\n\n"
+            f"Regards,\n{ctx.user.name}"
+        )
+        return DraftMessageOut(channel="email", subject=subject, body=body)
+
+    async def list_bot_conversations(
+        self, ctx: AuthContext, project_id: uuid.UUID, lead_id: uuid.UUID
+    ) -> list[BotConversationItem]:
+        org, lead = await self._visible_lead(ctx, project_id, lead_id)
+        rows = await self.repo.list_outreach_for_lead(org, lead.id, 50)
+        return [
+            BotConversationItem(
+                id=r.id,
+                channel=r.channel,
+                status=r.status,
+                subject=r.subject,
+                body=r.body or "",
+                created_at=r.created_at,
+            )
+            for r in rows
+        ]
+
+
+_STOP_WORDS = frozenset(
+    {
+        "that",
+        "this",
+        "with",
+        "from",
+        "have",
+        "will",
+        "your",
+        "about",
+        "they",
+        "their",
+        "were",
+        "been",
+        "what",
+        "when",
+        "where",
+        "which",
+        "would",
+        "could",
+        "should",
+        "subject",
+        "call",
+        "lead",
+        "note",
+    }
+)
