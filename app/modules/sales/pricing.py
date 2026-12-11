@@ -1,68 +1,100 @@
-"""The one place a price is worked out. A cost sheet and a booking both call ``build_price``, so the
-formula cannot drift between them. Pure functions: no database. Money is ``Decimal`` in whole
-paise, never a float, and the database repeats the arithmetic as a generated column, so the total a
-person sees is the total the database stores.
-"""
+"""Deterministic unit cost-sheet pricing engine (E6 / S15)."""
 
-from collections.abc import Sequence
-from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
-from app.core.errors import UnprocessableError
-
-CENT = Decimal("0.01")
-
-
-def money(value: Decimal | int | str) -> Decimal:
-    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+TWO_PLACES = Decimal("0.01")
 
 
-@dataclass(frozen=True)
-class Price:
-    base_price: Decimal
-    floor_rise_amount: Decimal
-    view_charge_amount: Decimal
-    parking_amount: Decimal
-    other_charges_amount: Decimal
-    discount_amount: Decimal
-
-    @property
-    def gross(self) -> Decimal:
-        return (
-            self.base_price
-            + self.floor_rise_amount
-            + self.view_charge_amount
-            + self.parking_amount
-            + self.other_charges_amount
-        )
-
-    @property
-    def total(self) -> Decimal:
-        return self.gross - self.discount_amount
+def _q(val: Decimal) -> Decimal:
+    return val.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
-def build_price(
+def calculate_cost_sheet(
     *,
-    base_price: Decimal,
-    floor_rise_amount: Decimal,
-    view_charge_amount: Decimal,
-    parking_amount: Decimal,
-    charge_amounts: Sequence[Decimal],
-    discount_amount: Decimal,
-) -> Price:
-    """Base price (saleable area x base rate), floor rise, view charge, the chosen parking and the
-    named charge lines, less the discount. The discount cannot exceed what it is taken from, and
-    the total must stay above zero."""
-    price = Price(
-        base_price=money(base_price),
-        floor_rise_amount=money(floor_rise_amount),
-        view_charge_amount=money(view_charge_amount),
-        parking_amount=money(parking_amount),
-        other_charges_amount=money(sum(charge_amounts, Decimal(0))),
-        discount_amount=money(discount_amount),
-    )
-    if price.discount_amount > price.gross:
-        raise UnprocessableError("The discount cannot be more than the price.")
-    if price.total <= 0:
-        raise UnprocessableError("The total must be more than zero.")
-    return price
+    area_sqft: Decimal,
+    floor_number: int,
+    facing: str | None,
+    base_rate_per_sqft: Decimal,
+    gst_percent: Decimal,
+    components: list[dict[str, Any]],
+    discount_amount: Decimal = Decimal("0"),
+    parking_amount: Decimal = Decimal("0"),
+) -> dict[str, Any]:
+    """Compute deterministic itemized unit cost breakdown."""
+    base_price = _q(area_sqft * base_rate_per_sqft)
+    lines: list[dict[str, Any]] = [
+        {
+            "code": "BASE",
+            "label": f"Base Price ({area_sqft} sq.ft x {base_rate_per_sqft})",
+            "amount": str(base_price),
+            "taxable": True,
+        }
+    ]
+    taxable_total = base_price
+    non_taxable_total = Decimal("0")
+
+    for comp in components:
+        ctype = str(comp.get("calc_type", "flat"))
+        cond = comp.get("condition") or {}
+        rate = Decimal(str(comp.get("rate_or_amount", 0)))
+        taxable = bool(comp.get("taxable", True))
+        amount = Decimal("0")
+
+        if ctype == "flat":
+            amount = rate
+        elif ctype == "per_sqft":
+            amount = area_sqft * rate
+        elif ctype == "floor_slab":
+            min_f = int(cond.get("min_floor", 0))
+            max_f = int(cond.get("max_floor", 999))
+            if min_f <= floor_number <= max_f:
+                amount = area_sqft * rate
+        elif ctype == "facing":
+            target = str(cond.get("facing", "")).lower()
+            if facing and facing.lower() == target:
+                amount = area_sqft * rate
+
+        amount = _q(amount)
+        if amount <= 0:
+            continue
+        lines.append(
+            {
+                "code": str(comp.get("code", "OTHER")),
+                "label": str(comp.get("label", "Charge")),
+                "amount": str(amount),
+                "taxable": taxable,
+            }
+        )
+        if taxable:
+            taxable_total += amount
+        else:
+            non_taxable_total += amount
+
+    if parking_amount > 0:
+        p_amt = _q(parking_amount)
+        lines.append(
+            {
+                "code": "PARKING",
+                "label": "Car Parking Allocation",
+                "amount": str(p_amt),
+                "taxable": True,
+            }
+        )
+        taxable_total += p_amt
+
+    disc = _q(max(Decimal("0"), min(discount_amount, taxable_total)))
+    net_taxable = _q(taxable_total - disc)
+    gst_amount = _q(net_taxable * (gst_percent / Decimal("100")))
+    grand_total = _q(net_taxable + non_taxable_total + gst_amount)
+
+    return {
+        "lines": lines,
+        "base_price": str(base_price),
+        "discount": str(disc),
+        "taxable_subtotal": str(net_taxable),
+        "non_taxable_subtotal": str(_q(non_taxable_total)),
+        "gst_percent": str(gst_percent),
+        "gst_amount": str(gst_amount),
+        "grand_total": str(grand_total),
+    }

@@ -507,3 +507,77 @@ async def sales_targets_report(
     """Targets against sales per tower and month (units not sold are carried to the next
     month), and the money expected against the money received."""
     return await service.report(auth, project_id, start, months, tower_id)
+
+
+@router.post("/cost-sheets/calculate", dependencies=[Viewer])
+async def calculate_unit_cost_sheet(
+    project_id: uuid.UUID,
+    body: dict[str, Any],
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, Any]:
+    """Deterministic unit cost-sheet calculation (E6 / S15)."""
+    from decimal import Decimal
+
+    from sqlalchemy import text
+
+    from app.modules.sales.pricing import calculate_cost_sheet
+
+    unit_id = body.get("unit_id")
+    unit_row = None
+    if unit_id:
+        unit_row = (
+            await service.session.execute(
+                text(
+                    "SELECT super_builtup_area, floor_number, facing FROM units "
+                    "WHERE id = :uid AND project_id = :pid AND organization_id = :oid"
+                ),
+                {"uid": unit_id, "pid": project_id, "oid": auth.organization.id},
+            )
+        ).first()
+    area = Decimal(str(body.get("area_sqft") or (unit_row[0] if unit_row else 1200)))
+    floor_no = int(body.get("floor_number") or (unit_row[1] if unit_row else 1))
+    facing = body.get("facing") or (unit_row[2] if unit_row else None)
+    base_rate = Decimal(str(body.get("base_rate_per_sqft") or 6500))
+    gst = Decimal(str(body.get("gst_percent") or 5))
+    discount = Decimal(str(body.get("discount_amount") or 0))
+    parking = Decimal(str(body.get("parking_amount") or 0))
+    components = list(body.get("components") or [])
+    return calculate_cost_sheet(
+        area_sqft=area,
+        floor_number=floor_no,
+        facing=facing,
+        base_rate_per_sqft=base_rate,
+        gst_percent=gst,
+        components=components,
+        discount_amount=discount,
+        parking_amount=parking,
+    )
+
+
+@router.post("/opportunities/{opportunity_id}/booking-request", dependencies=[Editor])
+async def submit_booking_request(
+    project_id: uuid.UUID,
+    opportunity_id: uuid.UUID,
+    body: dict[str, Any],
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, object]:
+    """Emit booking_request.submitted outbox event for Post-Sales CRM (E5 / S13)."""
+    from app.modules.automations.outbox import emit_domain_event
+
+    ev = await emit_domain_event(
+        service.session,
+        organization_id=auth.organization.id,
+        project_id=project_id,
+        event_type="booking_request.submitted",
+        entity_type="opportunity",
+        entity_id=opportunity_id,
+        payload={
+            "unit_id": body.get("unit_id"),
+            "cost_sheet_id": body.get("cost_sheet_id"),
+            "requested_by": str(auth.user.id),
+        },
+    )
+    await service.session.commit()
+    return {"event_id": str(ev.id), "status": "submitted"}
