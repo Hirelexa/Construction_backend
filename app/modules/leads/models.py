@@ -181,7 +181,9 @@ class LeadAssignmentRule(UUIDPrimaryKeyMixin, Base):
     source_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     auto_assign: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     round_robin_cursor: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
-    rule_type: Mapped[str] = mapped_column(String(24), server_default="round_robin", default="round_robin")
+    rule_type: Mapped[str] = mapped_column(
+        String(24), server_default="round_robin", default="round_robin"
+    )
     working_hours: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), default=dict
     )
@@ -1040,9 +1042,7 @@ class LeadScoringModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class CrmContact(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "crm_contacts"
     __table_args__ = (
-        UniqueConstraint(
-            "organization_id", "primary_phone_e164", name="uq_crm_contacts_org_phone"
-        ),
+        UniqueConstraint("organization_id", "primary_phone_e164", name="uq_crm_contacts_org_phone"),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()

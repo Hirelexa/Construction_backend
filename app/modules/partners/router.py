@@ -332,7 +332,7 @@ async def update_rule(
     return await service.update_rule(ctx, project_id, rule_id, body, client)
 
 
-@router.get("/commissions", dependencies=[Viewer])
+@router.get("/commissions", dependencies=[Reader])
 async def list_partner_commissions(
     ctx: CurrentAuth,
     service: ServiceDep,

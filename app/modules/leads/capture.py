@@ -97,10 +97,12 @@ async def capture_lead(repo: LeadRepository, cmd: CaptureCommand) -> CaptureResu
         c_row = (
             await repo.session.execute(
                 sa_text(
-                    "INSERT INTO crm_contacts (id, organization_id, primary_phone_e164, email, full_name) "
+                    "INSERT INTO crm_contacts "
+                    "(id, organization_id, primary_phone_e164, email, full_name) "
                     "VALUES (:id, :oid, :ph, :em, :nm) "
                     "ON CONFLICT (organization_id, primary_phone_e164) DO UPDATE "
-                    "SET full_name = COALESCE(NULLIF(EXCLUDED.full_name, ''), crm_contacts.full_name) "
+                    "SET full_name = COALESCE("
+                    "NULLIF(EXCLUDED.full_name, ''), crm_contacts.full_name) "
                     "RETURNING id"
                 ),
                 {"id": uuid.uuid4(), "oid": org, "ph": phone, "em": email, "nm": full_name[:160]},

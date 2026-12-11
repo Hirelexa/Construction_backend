@@ -521,7 +521,7 @@ async def calculate_unit_cost_sheet(
 
     from sqlalchemy import text
 
-    from app.modules.sales.pricing import calculate_cost_sheet
+    from app.modules.sales.cost_sheet_calc import calculate_cost_sheet
 
     unit_id = body.get("unit_id")
     unit_row = None
@@ -596,7 +596,8 @@ async def list_negotiations(
     rows = (
         await service.session.execute(
             text(
-                "SELECT id, unit_id, requested_discount, approved_discount, status, notes, created_at "
+                "SELECT id, unit_id, requested_discount, approved_discount, "
+                "status, notes, created_at "
                 "FROM opportunity_negotiations "
                 "WHERE organization_id = :oid AND project_id = :pid AND opportunity_id = :opid "
                 "ORDER BY created_at DESC"
@@ -636,7 +637,8 @@ async def create_negotiation(
     await service.session.execute(
         text(
             "INSERT INTO opportunity_negotiations "
-            "(id, organization_id, project_id, opportunity_id, unit_id, requested_discount, status, notes) "
+            "(id, organization_id, project_id, opportunity_id, "
+            "unit_id, requested_discount, status, notes) "
             "VALUES (:id, :oid, :pid, :opid, :uid, :rd, 'pending', :notes)"
         ),
         {

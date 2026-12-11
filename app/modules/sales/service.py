@@ -558,7 +558,8 @@ class SalesService(SalesBase):
             opp_id = opp.id
             await self.session.execute(
                 sa_text(
-                    "UPDATE opportunities SET created_trigger = 'site_visit_scheduled' WHERE id = :oid"
+                    "UPDATE opportunities SET created_trigger = 'site_visit_scheduled' "
+                    "WHERE id = :oid"
                 ),
                 {"oid": opp_id},
             )

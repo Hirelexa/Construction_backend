@@ -615,7 +615,7 @@ async def import_inventory(
 router.include_router(milestones_router)
 
 
-@router.get("/price-configs", dependencies=[Viewer])
+@router.get("/price-configs", dependencies=[Reader])
 async def list_price_configs(
     project_id: uuid.UUID,
     service: ServiceDep,
@@ -641,7 +641,8 @@ async def list_price_configs(
         comps = (
             await service.session.execute(
                 text(
-                    "SELECT id, code, label, calc_type, condition, rate_or_amount, taxable, sort_order "
+                    "SELECT id, code, label, calc_type, condition, "
+                    "rate_or_amount, taxable, sort_order "
                     "FROM price_components WHERE config_id = :cid ORDER BY sort_order, code"
                 ),
                 {"cid": c[0]},
@@ -709,7 +710,8 @@ async def create_price_config(
         await service.session.execute(
             text(
                 "INSERT INTO price_components "
-                "(id, config_id, code, label, calc_type, condition, rate_or_amount, taxable, sort_order) "
+                "(id, config_id, code, label, calc_type, condition, "
+                "rate_or_amount, taxable, sort_order) "
                 "VALUES (:id, :cid, :code, :label, :ct, CAST(:cond AS jsonb), :amt, :tax, :so)"
             ),
             {

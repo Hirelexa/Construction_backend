@@ -283,7 +283,14 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
         name="Finance",
         description="Demands, invoices, receipts, reconciliation and inflow projections.",
         permissions=frozenset(k for k in MODULE_PERMISSIONS if k.startswith("finance:"))
-        | {"dashboard:view", "owners:view", "postsales:view", "milestones:view", "reports:view", "reports:export"},
+        | {
+            "dashboard:view",
+            "owners:view",
+            "postsales:view",
+            "milestones:view",
+            "reports:view",
+            "reports:export",
+        },
     ),
     DefaultRole(
         name="Construction",

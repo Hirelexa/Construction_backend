@@ -546,7 +546,13 @@ async def override_lead_temperature(
             "UPDATE leads SET temperature_score = :sc, temperature_band = :bd "
             "WHERE id = :lid AND project_id = :pid AND organization_id = :oid"
         ),
-        {"sc": new_score, "bd": new_band, "lid": lead_id, "pid": project_id, "oid": auth.organization.id},
+        {
+            "sc": new_score,
+            "bd": new_band,
+            "lid": lead_id,
+            "pid": project_id,
+            "oid": auth.organization.id,
+        },
     )
     await service.session.execute(
         text(
