@@ -132,6 +132,7 @@ HRMS_LABOUR_KEYS = {
         "leave_own",
         "manpower_request",
         "manpower_plan",
+        "clearance_manage",
     )
 }
 
@@ -142,7 +143,7 @@ def role(name: str) -> frozenset[str]:
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
     assert MODULE_PERMISSIONS == FRONTEND_KEYS | PARTNER_KEYS | HRMS_KEYS | HRMS_LABOUR_KEYS
-    assert len(MODULE_PERMISSIONS) == 83
+    assert len(MODULE_PERMISSIONS) == 84
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:

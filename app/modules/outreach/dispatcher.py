@@ -79,6 +79,8 @@ class PermanentError(Exception):
 
 
 def unsubscribe_link(settings: Settings, secret: str, row: OutreachMessage) -> str:
+    if row.lead_id is None:
+        raise PermanentError("Only a message to a lead carries an unsubscribe link.")
     token = unsubscribe_token(
         secret, UnsubscribeTarget(row.organization_id, row.project_id, row.lead_id)
     )
@@ -126,7 +128,8 @@ class Dispatcher:
     # --- email, WhatsApp, SMS ----------------------------------------------------------------
 
     async def _send_batch(self, rows: list[OutreachMessage], report: DispatchReport) -> None:
-        lead_ids = [r.lead_id for r in rows]
+        # A message not addressed to a lead has no lead to send to: it is skipped below.
+        lead_ids = [r.lead_id for r in rows if r.lead_id is not None]
         leads = await self.repo.leads(lead_ids)
         consents = await self.repo.consent_map(lead_ids)
         templates = await self.repo.templates_by_id([r.template_id for r in rows if r.template_id])
@@ -137,7 +140,7 @@ class Dispatcher:
             [a for t in templates.values() for a in (t.asset_ids or ())]
         )
         for row in rows:
-            lead = leads.get(row.lead_id)
+            lead = leads.get(row.lead_id) if row.lead_id is not None else None
             reason = (
                 "lead_unavailable"
                 if lead is None
@@ -292,8 +295,12 @@ class Dispatcher:
             await self.session.commit()
 
     async def _call(self, row: OutreachMessage, report: DispatchReport) -> None:
-        lead = (await self.repo.leads([row.lead_id])).get(row.lead_id)
-        consent = (await self.repo.consent_map([row.lead_id])).get((row.lead_id, "call"))
+        lead_id = row.lead_id
+        if lead_id is None:
+            self._skip(row, "lead_unavailable", report)
+            return
+        lead = (await self.repo.leads([lead_id])).get(lead_id)
+        consent = (await self.repo.consent_map([lead_id])).get((lead_id, "call"))
         reason = (
             "lead_unavailable"
             if lead is None
@@ -321,7 +328,7 @@ class Dispatcher:
             self.settings,
             organization_id=row.organization_id,
             project_id=row.project_id,
-            lead_id=row.lead_id,
+            lead_id=lead_id,
             initiated_by=row.queued_by,
             actor_label=AUTOMATION_CALL_ACTOR if row.automation_id else CALL_ACTOR,
             idempotency_key=f"outreach-{row.id}",

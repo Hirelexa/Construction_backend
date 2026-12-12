@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError
 from app.core.files import (
     MAX_FILE_BYTES,
     FileStorage,
@@ -103,6 +103,26 @@ class WorkerDocumentFiles:
         if old_key:
             await self.storage.delete(old_key)
         return document
+
+    async def remove_rejected(
+        self, org: uuid.UUID, worker_id: uuid.UUID, document_id: uuid.UUID, audit: Audit
+    ) -> None:
+        """Delete a document HR rejected, and its file. A verified or pending document is the
+        worker's record and stays."""
+        document, worker = await self._document(org, worker_id, document_id, None)
+        if document.verification_status != "rejected":
+            raise ConflictError("Only a rejected document can be deleted.")
+        key = document.file_key
+        await audit(
+            "Worker document deleted",
+            f"{worker.worker_code} {document.document_type} (rejected)",
+            document.id,
+            "worker_document",
+        )
+        await self.session.delete(document)
+        await self.session.commit()
+        if key:
+            await self.storage.delete(key)
 
     async def open(
         self,

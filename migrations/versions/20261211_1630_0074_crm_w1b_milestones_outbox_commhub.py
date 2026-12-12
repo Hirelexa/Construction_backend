@@ -1,8 +1,8 @@
 """Wave 1B: CRM domain outbox (T4), Communication Hub calls & multi-entity messaging (S27),
 and configurable tower/unit milestone templates & verification queue (S19, S20).
 
-Revision ID: 0074
-Revises: 0073
+Revision ID: 0078
+Revises: 0077
 Create Date: 2026-12-11 16:30:00.000000
 """
 
@@ -12,8 +12,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0074"
-down_revision: str | None = "0073"
+revision: str = "0078"
+down_revision: str | None = "0077"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

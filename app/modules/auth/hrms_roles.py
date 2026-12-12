@@ -71,6 +71,7 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
             "appraisal_own",
             "manpower_request",
             "manpower_plan",
+            "clearance_manage",
         ),
     ),
     HrmsRole(
@@ -78,7 +79,8 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
         name="Site Manager",
         description=(
             "Records daily labour attendance, submits muster rolls, approves site team leave "
-            "and timesheets, manages site safety, and requests own leave."
+            "and timesheets, manages site safety, keeps workers safety-cleared, "
+            "and requests own leave."
         ),
         permissions=_p(
             "worker_initiate",
@@ -97,6 +99,7 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
             "manpower_request",
             "progress_record",
             "handover_manage",
+            "clearance_manage",
         ),
     ),
     HrmsRole(

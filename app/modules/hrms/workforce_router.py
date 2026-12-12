@@ -730,6 +730,24 @@ async def upload_worker_document_file(
     return DocumentRead.model_validate(row)
 
 
+@router.delete(
+    "/workers/{worker_id}/documents/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def delete_rejected_worker_document(
+    worker_id: uuid.UUID,
+    document_id: uuid.UUID,
+    caller: VerifierDep,
+    session: SessionDep,
+    files: FilesDep,
+) -> None:
+    """Delete a document HR rejected (and its file). Verified and pending documents stay."""
+    await files.remove_rejected(
+        caller.organization_id, worker_id, document_id, Audit(session, caller)
+    )
+
+
 @router.get(
     "/workers/{worker_id}/documents/{document_id}/file",
     response_class=StreamingResponse,

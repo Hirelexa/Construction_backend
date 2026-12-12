@@ -11,6 +11,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.automations.router import router as automations_router
 from app.modules.finance.router import router as finance_router
 from app.modules.hrms.billing_router import router as hrms_billing_router
+from app.modules.hrms.clearance_router import router as hrms_clearance_router
 from app.modules.hrms.contractor_workspace_router import router as hrms_contractor_router
 from app.modules.hrms.corrections_router import router as hrms_corrections_router
 from app.modules.hrms.labour_safety_router import router as hrms_ops_router
@@ -78,3 +79,4 @@ api_router.include_router(hrms_progress_router)
 api_router.include_router(hrms_contractor_router)
 api_router.include_router(hrms_corrections_router)
 api_router.include_router(hrms_billing_router)
+api_router.include_router(hrms_clearance_router)

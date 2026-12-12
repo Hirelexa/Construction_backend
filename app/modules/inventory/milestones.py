@@ -242,13 +242,13 @@ def _report(rows: list[ConstructionMilestone]) -> MilestoneReport:
                 seq=m.seq,
                 code=m.code,
                 name=m.name,
-                trigger_type=m.trigger_type,  # type: ignore[arg-type]
-                status=m.status,  # type: ignore[arg-type]
+                trigger_type=m.trigger_type,
+                status=m.status,
                 completed_at=m.completed_at,
                 baseline_date=m.baseline_date,
                 revised_forecast_date=m.revised_forecast_date,
                 actual_approved_date=m.actual_approved_date,
-                approval_status=m.approval_status,  # type: ignore[arg-type]
+                approval_status=m.approval_status,
                 submitted_at=m.submitted_at,
                 verified_at=m.verified_at,
                 rejection_reason=m.rejection_reason,
@@ -523,7 +523,9 @@ class MilestoneService:
             raise NotFoundError("Milestone not found.")
         if m.approval_status == "approved":
             raise ConflictError("This milestone is already approved.")
-        await self._require_evidence_if_configured(m.template_item_id, data.evidence_doc_ids)
+        await self._require_evidence_if_configured(
+            m.template_item_id, list(m.evidence_doc_ids or [])
+        )
         now = datetime.now(UTC)
         approved_date = data.actual_approved_date or now.date()
         m.approval_status = "approved"
@@ -987,7 +989,7 @@ class MilestoneService:
                 code=um.code,
                 name=um.name,
                 trigger_type=um.trigger_type,
-                status=um.status,  # type: ignore[arg-type]
+                status=um.status,
                 baseline_date=um.baseline_date,
                 revised_forecast_date=um.revised_forecast_date,
                 actual_approved_date=um.actual_approved_date,
@@ -1071,7 +1073,9 @@ class MilestoneService:
         um = await self._lock_unit_milestone(org, project_id, unit_milestone_id)
         if um.status == "approved":
             raise ConflictError("Unit milestone is already approved.")
-        await self._require_evidence_if_configured(um.template_item_id, data.evidence_doc_ids)
+        await self._require_evidence_if_configured(
+            um.template_item_id, list(um.evidence_doc_ids or [])
+        )
         now = datetime.now(UTC)
         approved_date = data.actual_approved_date or now.date()
         um.status = "approved"

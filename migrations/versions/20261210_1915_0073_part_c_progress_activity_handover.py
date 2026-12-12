@@ -1,7 +1,7 @@
 """daily physical progress logs, activity allocation defaults, and shift handovers
 
-Revision ID: 0073
-Revises: 0072
+Revision ID: 0077
+Revises: 0076
 Create Date: 2026-12-10 19:15:00.000000
 """
 
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0073"
-down_revision: str | None = "0072"
+revision: str = "0077"
+down_revision: str | None = "0076"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

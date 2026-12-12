@@ -33,8 +33,8 @@ from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
-    SettingsDep,
     ModuleCaller,
+    SettingsDep,
     require_module_caller,
     require_module_permission,
 )
@@ -96,8 +96,8 @@ from app.modules.hrms.schemas import (
     WorkSiteOut,
     WorkSiteUpdate,
 )
-from app.modules.hrms.sealed import FieldVault
 from app.modules.hrms.scope import site_scope
+from app.modules.hrms.sealed import FieldVault
 from app.modules.hrms.service import HrmsService
 
 router = APIRouter(

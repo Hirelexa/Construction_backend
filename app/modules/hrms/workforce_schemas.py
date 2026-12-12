@@ -1,16 +1,58 @@
 """Request and response schemas for trades, workers, work orders, rates and allocations."""
 
+import re
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
-Mobile = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\+?[0-9]{7,15}$")]
+_PHONE_NOISE = re.compile(r"[\s\-().]")
+# The country codes the worker forms offer. Keep in step with the frontend's COUNTRY_CODES.
+COUNTRY_CODES = (
+    "91",
+    "977",
+    "880",
+    "94",
+    "971",
+    "966",
+    "974",
+    "968",
+    "965",
+    "973",
+    "1",
+    "44",
+    "61",
+    "65",
+)
+MOBILE_ERROR = "Enter a 10 digit mobile number with its country code, e.g. +91 9876543210."
+
+
+def worker_mobile(value: str) -> str:
+    """A country code and a 10 digit number, stored as ``+<code><number>``. A bare 10 digit
+    number is taken as Indian (+91), so the same phone is always one worker."""
+    raw = _PHONE_NOISE.sub("", value)
+    if re.fullmatch(r"[0-9]{10}", raw):
+        return "+91" + raw
+    if raw.startswith("+"):
+        for code in COUNTRY_CODES:
+            if raw[1:].startswith(code) and re.fullmatch(r"[0-9]{10}", raw[1 + len(code) :]):
+                return raw
+    raise ValueError(MOBILE_ERROR)
+
+
+Mobile = Annotated[str, StringConstraints(strip_whitespace=True), AfterValidator(worker_mobile)]
 Money = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
 
 WorkerStatus = Literal["pending_verification", "active", "inactive", "blocked", "demobilised"]
@@ -71,6 +113,16 @@ IdType = Literal["aadhaar", "voter_id", "driving_licence", "passport", "other"]
 IdNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=30)]
 
 
+def checked_id_number(id_type: str | None, id_number: str | None) -> str | None:
+    """An Aadhaar number is exactly 12 digits (spaces are dropped); other IDs keep their form."""
+    if id_type != "aadhaar" or id_number is None:
+        return id_number
+    digits = id_number.replace(" ", "")
+    if not re.fullmatch(r"[0-9]{12}", digits):
+        raise ValueError("An Aadhaar number has exactly 12 digits.")
+    return digits
+
+
 class WorkerCreate(_In):
     contractor_id: uuid.UUID
     full_name: Name
@@ -93,6 +145,7 @@ class WorkerCreate(_In):
     def _id_pair(self) -> "WorkerCreate":
         if (self.id_type is None) != (self.id_number is None):
             raise ValueError("id_type and id_number must be given together")
+        self.id_number = checked_id_number(self.id_type, self.id_number)
         return self
 
     @model_validator(mode="after")
@@ -316,10 +369,21 @@ class AllocationRead(_Out):
     status: str
 
 
+# The documents a worker can hold. Keep in step with the frontend's DOCUMENT_TYPES
+# (src/modules/hrms/documentTypes.ts). Documents saved before this list keep their old names.
+DocumentType = Literal[
+    "Identity proof",
+    "Address proof",
+    "Safety induction",
+    "Medical fitness",
+    "Skill certificate",
+    "Insurance",
+    "Labour licence",
+]
+
+
 class DocumentCreate(_In):
-    document_type: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)
-    ]
+    document_type: DocumentType
     document_number: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] | None
     ) = None

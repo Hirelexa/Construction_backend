@@ -4,8 +4,8 @@ HR plans the headcount each trade needs per project or site (HR-WFM-001), site m
 more workers (SITE-006) and move deployed workers between sites or work orders (SITE-007). Row
 level security like every other HRMS table.
 
-Revision ID: 0075
-Revises: 0074
+Revision ID: 0079
+Revises: 0078
 Create Date: 2026-12-10 10:00:00
 """
 
@@ -16,8 +16,8 @@ from alembic import op
 
 TABLES = ("manpower_plans", "manpower_requisitions", "worker_transfers")
 
-revision: str = "0075"
-down_revision: str | None = "0074"
+revision: str = "0079"
+down_revision: str | None = "0078"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
