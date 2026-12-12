@@ -1,8 +1,8 @@
 """E7, E9 & E12: Post-sales booking workflow, snags, demand letters, reminders.
 
-Revision ID: 0079
-Revises: 0078
-Create Date: 2026-12-11 17:10:00
+Revision ID: 0081
+Revises: 0080
+Create Date: 2026-12-11 17:40:00
 """
 
 from collections.abc import Sequence
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0079"
-down_revision: str | None = "0078"
+revision: str = "0081"
+down_revision: str | None = "0080"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
