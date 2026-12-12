@@ -55,6 +55,7 @@ def upgrade() -> None:
         ),
     )
 
+    op.execute("ALTER TABLE site_visits NO FORCE ROW LEVEL SECURITY")
     op.add_column(
         "site_visits",
         sa.Column(
@@ -88,6 +89,7 @@ def upgrade() -> None:
         ),
     )
     op.add_column("site_visits", sa.Column("feedback_rating", sa.SmallInteger(), nullable=True))
+    op.execute("ALTER TABLE site_visits FORCE ROW LEVEL SECURITY")
 
     # --- E5: Opportunity Negotiations ---
     op.create_table(

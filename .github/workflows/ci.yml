@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    branches: [development]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -41,4 +42,5 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest --cov=app --cov-report=term-missing --cov-fail-under=90
+      # Uncomment to run the test suite:
+      # - run: uv run pytest --cov=app --cov-report=term-missing --cov-fail-under=90

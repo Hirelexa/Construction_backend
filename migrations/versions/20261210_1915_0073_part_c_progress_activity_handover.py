@@ -21,6 +21,9 @@ NEW_TABLES = ("daily_progress_logs", "site_handovers")
 
 
 def upgrade() -> None:
+    for table in ("worker_allocations", "construction_activities", "site_locations"):
+        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
+
     op.add_column("worker_allocations", sa.Column("default_activity_id", sa.Uuid(), nullable=True))
     op.add_column("worker_allocations", sa.Column("default_location_id", sa.Uuid(), nullable=True))
     op.create_foreign_key(
@@ -39,6 +42,8 @@ def upgrade() -> None:
         ["id", "organization_id"],
         ondelete="RESTRICT",
     )
+    for table in ("worker_allocations", "construction_activities", "site_locations"):
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
 
     op.create_table(
         "daily_progress_logs",

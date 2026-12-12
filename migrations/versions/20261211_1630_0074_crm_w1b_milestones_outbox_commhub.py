@@ -205,6 +205,7 @@ def upgrade() -> None:
         "ix_call_logs_entity", "call_logs", ["entity_type", "entity_id", sa.text("called_at DESC")]
     )
 
+    op.execute("ALTER TABLE outreach_messages NO FORCE ROW LEVEL SECURITY")
     op.alter_column("outreach_messages", "lead_id", existing_type=sa.Uuid(), nullable=True)
     op.add_column(
         "outreach_messages",
@@ -225,6 +226,7 @@ def upgrade() -> None:
         ["entity_type", "entity_id"],
         postgresql_where=sa.text("entity_id IS NOT NULL"),
     )
+    op.execute("ALTER TABLE outreach_messages FORCE ROW LEVEL SECURITY")
 
     # 3. Milestone Templates, Unit Milestones & Tower Extensions (S19, S20)
     op.create_table(
@@ -524,6 +526,10 @@ def upgrade() -> None:
         ["project_id", "approval_status"],
     )
 
+    # Existing rows must be visible while the widened trigger checks are validated.
+    for tbl in ("payment_plan_milestones", "booking_milestones"):
+        op.execute(f"ALTER TABLE {tbl} NO FORCE ROW LEVEL SECURITY")
+
     # 4. Widen payment milestone trigger columns for Wave 2B triggers without breaking legacy values
     op.drop_constraint(
         op.f("ck_payment_plan_milestones_trigger"), "payment_plan_milestones", type_="check"
@@ -555,6 +561,9 @@ def upgrade() -> None:
         f"trigger IN ({ALL_TRIGGERS})",
     )
 
+    for tbl in ("payment_plan_milestones", "booking_milestones"):
+        op.execute(f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY")
+
     for tbl in NEW_TENANT_TABLES:
         _enable_rls(tbl)
 
@@ -562,6 +571,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     for tbl in reversed(NEW_TENANT_TABLES):
         _disable_rls(tbl)
+
+    for tbl in ("booking_milestones", "payment_plan_milestones", "outreach_messages"):
+        op.execute(f"ALTER TABLE {tbl} NO FORCE ROW LEVEL SECURITY")
 
     op.drop_constraint(op.f("ck_booking_milestones_trigger"), "booking_milestones", type_="check")
     op.execute(f"DELETE FROM booking_milestones WHERE trigger NOT IN ({OLD_TRIGGERS})")
@@ -664,3 +676,6 @@ def downgrade() -> None:
         "ix_crm_domain_events_outbox_organization_id", table_name="crm_domain_events_outbox"
     )
     op.drop_table("crm_domain_events_outbox")
+
+    for tbl in ("booking_milestones", "payment_plan_milestones", "outreach_messages"):
+        op.execute(f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY")
