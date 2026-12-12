@@ -18,6 +18,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    SmallInteger,
     String,
     UniqueConstraint,
     Uuid,
@@ -44,6 +45,7 @@ TRIGGER_TYPES = (
     "ai_call_completed",
 )
 RUN_STATUSES = ("done", "partial", "failed", "skipped", "baseline")
+OUTBOX_STATUSES = ("pending", "processing", "processed", "failed")
 
 
 def _sql(values: tuple[str, ...]) -> str:
@@ -170,3 +172,54 @@ class AutomationRun(UUIDPrimaryKeyMixin, Base):
     )
     error: Mapped[str | None] = mapped_column(String(300))
     ran_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CRMDomainEventOutbox(UUIDPrimaryKeyMixin, Base):
+    """Transactional domain event outbox (T4) decoupling core CRM mutations from downstream
+    Communication Hub, Finance demand, and Notification handlers."""
+
+    __tablename__ = "crm_domain_events_outbox"
+    __table_args__ = (
+        CheckConstraint("char_length(event_type) BETWEEN 1 AND 64", name="event_type"),
+        CheckConstraint("char_length(entity_type) BETWEEN 1 AND 40", name="entity_type"),
+        CheckConstraint(f"status IN ({_sql(OUTBOX_STATUSES)})", name="status"),
+        CheckConstraint("attempts >= 0", name="attempts"),
+        CheckConstraint(
+            "jsonb_typeof(payload) = 'object' AND octet_length(payload::text) <= 16384",
+            name="payload",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_crm_domain_events_outbox_project_id_projects",
+        ),
+        Index(
+            "ix_crm_domain_events_outbox_due",
+            "status",
+            "next_attempt_at",
+            postgresql_where=text("status IN ('pending', 'failed')"),
+        ),
+        Index(
+            "ix_crm_domain_events_outbox_project",
+            "project_id",
+            text("created_at DESC"),
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    event_type: Mapped[str] = mapped_column(String(64))
+    entity_type: Mapped[str] = mapped_column(String(40))
+    entity_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    status: Mapped[str] = mapped_column(String(16), server_default="pending", default="pending")
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

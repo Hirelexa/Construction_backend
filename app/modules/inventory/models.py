@@ -6,12 +6,13 @@ code passes the wrong id. Row level security backs the repository filters.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -25,7 +26,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -336,11 +337,19 @@ class ParkingSlot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 MILESTONE_STATUSES = ("yet_to_start", "in_progress", "completed")
+MILESTONE_TRIGGER_TYPES = (
+    "booking",
+    "date",
+    "tower_construction",
+    "unit_construction",
+    "registration_handover",
+)
+MILESTONE_APPROVAL_STATUSES = ("pending", "submitted", "approved", "rejected")
 
 
 class ConstructionMilestone(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """One step of a tower's construction, in order. A step opens once the one before it is
-    completed; the progress shown is worked out from the statuses, never stored."""
+    """One step of a tower's construction, in order. Supports Baseline / Revised Forecast / Actual
+    dates and Verification Approval workflow (S19 & S20)."""
 
     __tablename__ = "construction_milestones"
     __table_args__ = (
@@ -350,6 +359,14 @@ class ConstructionMilestone(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "status IN (" + ", ".join(f"'{s}'" for s in MILESTONE_STATUSES) + ")", name="status"
         ),
         CheckConstraint("(status = 'completed') = (completed_at IS NOT NULL)", name="completed"),
+        CheckConstraint(
+            "trigger_type IN (" + ", ".join(f"'{t}'" for t in MILESTONE_TRIGGER_TYPES) + ")",
+            name="trigger_type",
+        ),
+        CheckConstraint(
+            "approval_status IN (" + ", ".join(f"'{a}'" for a in MILESTONE_APPROVAL_STATUSES) + ")",
+            name="approval_status",
+        ),
         UniqueConstraint("tower_id", "seq", name="uq_construction_milestones_tower_id_seq"),
         ForeignKeyConstraint(
             ["project_id", "organization_id"],
@@ -363,14 +380,42 @@ class ConstructionMilestone(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             ondelete="CASCADE",
             name="fk_construction_milestones_tower_id_towers",
         ),
+        Index(
+            "ix_construction_milestones_approval_queue",
+            "project_id",
+            "approval_status",
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
     project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     tower_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    template_item_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     seq: Mapped[int] = mapped_column(SmallInteger)
+    code: Mapped[str | None] = mapped_column(String(20))
     name: Mapped[str] = mapped_column(String(120))
+    trigger_type: Mapped[str] = mapped_column(
+        String(30), server_default="tower_construction", default="tower_construction"
+    )
     status: Mapped[str] = mapped_column(
         String(15), server_default="yet_to_start", default="yet_to_start"
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    baseline_date: Mapped[date | None] = mapped_column(Date)
+    revised_forecast_date: Mapped[date | None] = mapped_column(Date)
+    actual_approved_date: Mapped[date | None] = mapped_column(Date)
+    approval_status: Mapped[str] = mapped_column(
+        String(20), server_default="pending", default="pending"
+    )
+    submitted_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rejection_reason: Mapped[str | None] = mapped_column(String(500))
+    evidence_doc_ids: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list
+    )
