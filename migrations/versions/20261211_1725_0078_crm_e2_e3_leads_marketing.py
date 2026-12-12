@@ -42,6 +42,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("organization_id", "primary_phone_e164", name="uq_crm_contacts_org_phone"),
     )
 
+    op.execute("ALTER TABLE leads NO FORCE ROW LEVEL SECURITY")
     op.add_column(
         "leads",
         sa.Column(
@@ -82,6 +83,7 @@ def upgrade() -> None:
         ),
     )
     op.create_index("ix_leads_contact_id", "leads", ["contact_id"])
+    op.execute("ALTER TABLE leads FORCE ROW LEVEL SECURITY")
 
     op.create_table(
         "lead_touchpoints",
@@ -195,6 +197,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_ad_channel_connections_project", "ad_channel_connections", ["project_id"])
 
+    op.execute("ALTER TABLE marketing_assets NO FORCE ROW LEVEL SECURITY")
     op.add_column("marketing_assets", sa.Column("asset_group_id", sa.Uuid(), nullable=True))
     op.execute("UPDATE marketing_assets SET asset_group_id = id WHERE asset_group_id IS NULL")
     op.add_column("marketing_assets", sa.Column("title", sa.String(length=200), nullable=True))
@@ -225,6 +228,7 @@ def upgrade() -> None:
         "marketing_assets",
         ["project_id", "asset_group_id", "is_current"],
     )
+    op.execute("ALTER TABLE marketing_assets FORCE ROW LEVEL SECURITY")
 
     op.add_column("lead_intake_events", sa.Column("latency_ms", sa.Integer(), nullable=True))
     op.add_column(
