@@ -1312,9 +1312,9 @@ class LeadRepository:
             .values(round_robin_cursor=LeadAssignmentRule.round_robin_cursor + 1)
             .returning(LeadAssignmentRule.round_robin_cursor - 1)
         )
-        eligible = list(
-            await self.session.scalars(
-                select(LeadAssignmentMember.user_id)
+        rows = (
+            await self.session.execute(
+                select(LeadAssignmentMember.user_id, LeadAssignmentMember.weight)
                 .join(
                     USERS,
                     and_(
@@ -1326,13 +1326,24 @@ class LeadRepository:
                 .where(
                     LeadAssignmentMember.organization_id == org,
                     LeadAssignmentMember.rule_id == rule.id,
+                    LeadAssignmentMember.is_available.is_(True),
                 )
                 .order_by(LeadAssignmentMember.position, LeadAssignmentMember.user_id)
             )
+        ).all()
+        slots = [uid for uid, w in rows for _ in range(max(1, int(w or 1)))]
+        if not slots:
+            return rule.fallback_user_id
+        chosen = slots[int(turn or 0) % len(slots)]
+        await self.session.execute(
+            update(LeadAssignmentMember)
+            .where(
+                LeadAssignmentMember.rule_id == rule.id,
+                LeadAssignmentMember.user_id == chosen,
+            )
+            .values(last_assigned_at=func.now())
         )
-        if not eligible:
-            return None
-        return eligible[int(turn or 0) % len(eligible)]
+        return chosen
 
     # --- intake keys and events ----------------------------------------------------------------
 

@@ -520,6 +520,72 @@ class SalesService(SalesBase):
         )
         self.session.add(visit)
         await self.session.flush()
+
+        from sqlalchemy import text as sa_text
+
+        from app.modules.automations.outbox import emit_domain_event
+
+        existing_opp = (
+            await self.session.execute(
+                sa_text(
+                    "SELECT id FROM opportunities WHERE organization_id = :oid "
+                    "AND project_id = :pid AND lead_id = :lid AND outcome = 'open' LIMIT 1"
+                ),
+                {"oid": org, "pid": project_id, "lid": data.lead_id},
+            )
+        ).first()
+        opp_id: uuid.UUID
+        if existing_opp is not None:
+            opp_id = existing_opp[0]
+        else:
+            stages = await self.repo.ensure_stages(org, project_id)
+            sv_stage = next(
+                (s for s in stages if s.name == "Site Visit Scheduled" and s.kind == "open"),
+                next(s for s in stages if s.kind == "open"),
+            )
+            opp = Opportunity(
+                organization_id=org,
+                project_id=project_id,
+                opportunity_number=await self.repo.next_number(org, project_id, "opportunity"),
+                lead_id=data.lead_id,
+                stage_id=sv_stage.id,
+                owner_id=host,
+                unit_id=data.unit_id,
+                created_by=ctx.user.id,
+            )
+            self.session.add(opp)
+            await self.session.flush()
+            opp_id = opp.id
+            await self.session.execute(
+                sa_text(
+                    "UPDATE opportunities SET created_trigger = 'site_visit_scheduled' "
+                    "WHERE id = :oid"
+                ),
+                {"oid": opp_id},
+            )
+            await emit_domain_event(
+                self.session,
+                organization_id=org,
+                project_id=project_id,
+                event_type="opportunity.created",
+                entity_type="opportunity",
+                entity_id=opp_id,
+                payload={"lead_id": str(data.lead_id), "trigger": "site_visit_scheduled"},
+            )
+
+        await self.session.execute(
+            sa_text("UPDATE site_visits SET opportunity_id = :oid WHERE id = :vid"),
+            {"oid": opp_id, "vid": visit.id},
+        )
+        await emit_domain_event(
+            self.session,
+            organization_id=org,
+            project_id=project_id,
+            event_type="site_visit.scheduled",
+            entity_type="site_visit",
+            entity_id=visit.id,
+            payload={"lead_id": str(data.lead_id), "opportunity_id": str(opp_id)},
+        )
         await log_activity(
             self.session,
             org=org,
@@ -558,11 +624,31 @@ class SalesService(SalesBase):
             raise ConflictError(f"A {visit.status.replace('_', ' ')} visit cannot be changed.")
         if data.scheduled_at is not None:
             visit.scheduled_at = data.scheduled_at
+            from sqlalchemy import text as sa_text
+
+            await self.session.execute(
+                sa_text(
+                    "UPDATE site_visits SET reschedule_count = reschedule_count + 1 WHERE id = :vid"
+                ),
+                {"vid": visit.id},
+            )
         else:
             assert data.status is not None  # noqa: S101 - validated by the schema
             visit.status = data.status
             visit.completed_at = datetime.now(UTC) if data.status == "completed" else None
             visit.outcome_note = data.outcome_note
+            if data.status == "completed":
+                from sqlalchemy import text as sa_text
+
+                await self.session.execute(
+                    sa_text(
+                        "UPDATE leads SET site_visit_count = ("
+                        "  SELECT count(*) FROM site_visits sv "
+                        "  WHERE sv.lead_id = :lid AND sv.status = 'completed'"
+                        ") WHERE id = :lid"
+                    ),
+                    {"lid": visit.lead_id},
+                )
         visit.version += 1
         await self.session.flush()  # the database trigger keeps leads.site_visit_count exact
         await self.session.commit()

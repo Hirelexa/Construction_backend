@@ -308,3 +308,33 @@ class OutboxProcessor:
                     report.failed += 1
         await self.session.commit()
         return report
+
+
+CrmDomainEventOutbox = CRMDomainEventOutbox
+
+
+async def emit_domain_event(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    event_type: str,
+    entity_type: str,
+    entity_id: uuid.UUID,
+    payload: dict[str, Any] | None = None,
+) -> CRMDomainEventOutbox | None:
+    """Append a domain event inside the caller's DB transaction."""
+    if project_id is None:
+        return None
+    row = CRMDomainEventOutbox(
+        organization_id=organization_id,
+        project_id=project_id,
+        event_type=event_type,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        payload=payload or {},
+        status="pending",
+        next_attempt_at=datetime.now(UTC),
+    )
+    session.add(row)
+    return row

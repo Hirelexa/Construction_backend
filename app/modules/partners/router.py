@@ -330,3 +330,41 @@ async def update_rule(
     client: ClientDep,
 ) -> RuleOut:
     return await service.update_rule(ctx, project_id, rule_id, body, client)
+
+
+@router.get("/partners/commissions", dependencies=[Reader])
+async def list_partner_commissions(
+    ctx: CurrentAuth,
+    service: ServiceDep,
+    partner_id: uuid.UUID | None = None,
+) -> list[dict[str, object]]:
+    """List accrued/approved/paid channel partner commissions (E12 / S28)."""
+    from sqlalchemy import text
+
+    sql = (
+        "SELECT id, project_id, partner_id, booking_id, gross_amount, tds_amount, "
+        "gst_amount, net_payable, status, paid_at, created_at "
+        "FROM partner_commissions WHERE organization_id = :oid"
+    )
+    params: dict[str, object] = {"oid": ctx.organization.id}
+    if partner_id is not None:
+        sql += " AND partner_id = :pid"
+        params["pid"] = partner_id
+    sql += " ORDER BY created_at DESC LIMIT 100"
+    rows = (await service.session.execute(text(sql), params)).all()
+    return [
+        {
+            "id": str(r[0]),
+            "project_id": str(r[1]),
+            "partner_id": str(r[2]),
+            "booking_id": str(r[3]) if r[3] else None,
+            "gross_amount": str(r[4]),
+            "tds_amount": str(r[5]),
+            "gst_amount": str(r[6]),
+            "net_payable": str(r[7]),
+            "status": r[8],
+            "paid_at": r[9].isoformat() if r[9] else None,
+            "created_at": r[10].isoformat(),
+        }
+        for r in rows
+    ]

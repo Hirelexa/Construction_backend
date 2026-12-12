@@ -183,6 +183,7 @@ class Partner(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     city: Mapped[str | None] = mapped_column(String(100))
     state: Mapped[str | None] = mapped_column(String(100))
     postal_code: Mapped[str | None] = mapped_column(String(10))
+    lead_protection_days: Mapped[int] = mapped_column(Integer, server_default="30", default=30)
     rera_number: Mapped[str | None] = mapped_column(String(60))
     gst_number: Mapped[str | None] = mapped_column(String(15))
     pan_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
@@ -326,6 +327,38 @@ class PartnerProject(Base):
     commission_rule_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default="true", default=True)
     created_by: Mapped[uuid.UUID | None] = _user()
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PartnerCommission(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "partner_commissions"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    partner_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("partners.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    booking_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    rule_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    tranche_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    gross_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal("0")
+    )
+    tds_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal("0")
+    )
+    gst_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal("0")
+    )
+    net_payable: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal("0")
+    )
+    status: Mapped[str] = mapped_column(String(24), server_default="accrued", default="accrued")
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

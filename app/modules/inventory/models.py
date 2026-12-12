@@ -8,6 +8,7 @@ code passes the wrong id. Row level security backs the repository filters.
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     Numeric,
     SmallInteger,
     String,
@@ -184,6 +186,8 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     associate_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+    blocked_reason: Mapped[str | None] = mapped_column(Text)
+    hold_ttl_hours: Mapped[int] = mapped_column(Integer, server_default="48", default=48)
 
 
 class UnitStatusHistory(UUIDPrimaryKeyMixin, Base):
@@ -334,6 +338,48 @@ class ParkingSlot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     vehicle_type: Mapped[str] = mapped_column(String(10), server_default="car", default="car")
     # The level the bay is on (0 is the ground), when it is known.
     floor: Mapped[int | None] = mapped_column(SmallInteger)
+    level_code: Mapped[str] = mapped_column(String(20), server_default="B1", default="B1")
+    standard_price: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal("0")
+    )
+
+
+class PriceConfiguration(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "price_configurations"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    effective_from: Mapped[date] = mapped_column(Date, server_default=func.current_date())
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    base_rate_per_sqft: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), server_default="0", default=Decimal("0")
+    )
+    gst_percent: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), server_default="5.00", default=Decimal("5.00")
+    )
+
+
+class PriceComponent(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "price_components"
+
+    config_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("price_configurations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    calc_type: Mapped[str] = mapped_column(String(30), server_default="flat", default="flat")
+    condition: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    rate_or_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal("0")
+    )
+    taxable: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
 
 
 MILESTONE_STATUSES = ("yet_to_start", "in_progress", "completed")

@@ -7,6 +7,7 @@ from app.core import rate_limit as rate_limit_models
 from app.db.base import Base
 from app.modules.auth import models as auth_models
 from app.modules.automations import models as automations_models
+from app.modules.automations import outbox as automations_outbox
 from app.modules.finance import models as finance_models
 from app.modules.hrms import billing_models as hrms_billing_models
 from app.modules.hrms import clearance_models as hrms_clearance_models
@@ -34,6 +35,7 @@ __all__ = [
     "Base",
     "auth_models",
     "automations_models",
+    "automations_outbox",
     "finance_models",
     "hrms_billing_models",
     "hrms_clearance_models",

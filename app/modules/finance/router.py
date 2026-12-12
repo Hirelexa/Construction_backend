@@ -22,6 +22,7 @@ from app.modules.auth.dependencies import (
     SettingsDep,
     require_module_permission,
 )
+from app.modules.finance.automation_ops import router as automation_ops_router
 from app.modules.finance.billing import BillingService
 from app.modules.finance.ledger import LedgerService
 from app.modules.finance.reconciliation import ReconciliationService
@@ -808,3 +809,6 @@ async def period_actions(
     """Close a month (every line matched and the difference explained) or reopen it with a
     reason."""
     return await service.period_action(auth, project_id, data, client)
+
+
+router.include_router(automation_ops_router)

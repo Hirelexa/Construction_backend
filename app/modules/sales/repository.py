@@ -100,12 +100,19 @@ IDEMPOTENCY = table(
 )
 
 DEFAULT_STAGES: tuple[tuple[str, str, int], ...] = (
-    ("New", "open", 10),
-    ("Contacted", "open", 20),
-    ("Site visit done", "open", 30),
-    ("Negotiation", "open", 40),
-    ("Booked", "won", 90),
-    ("Lost", "lost", 100),
+    ("Opportunity Created", "open", 10),
+    ("Site Visit Scheduled", "open", 20),
+    ("Site Visit Completed", "open", 30),
+    ("Revisit Scheduled", "open", 40),
+    ("Unit Shortlisted", "open", 50),
+    ("Cost Sheet Shared", "open", 60),
+    ("Negotiation", "open", 70),
+    ("Discount Approval Pending", "open", 80),
+    ("Financial Qualification", "open", 90),
+    ("Final Unit Confirmed", "open", 100),
+    ("Booking Request Submitted", "open", 110),
+    ("Booked", "won", 120),
+    ("Lost", "lost", 130),
 )
 
 

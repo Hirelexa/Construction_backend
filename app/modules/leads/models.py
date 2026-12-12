@@ -129,6 +129,9 @@ class LeadSource(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     kind: Mapped[str] = mapped_column(String(20))
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
     sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    allow_direct_sales_bypass: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False
+    )
 
 
 class LeadSubSource(UUIDPrimaryKeyMixin, Base):
@@ -181,6 +184,16 @@ class LeadAssignmentRule(UUIDPrimaryKeyMixin, Base):
     source_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     auto_assign: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     round_robin_cursor: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    rule_type: Mapped[str] = mapped_column(
+        String(24), server_default="round_robin", default="round_robin"
+    )
+    working_hours: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    sla_minutes: Mapped[int] = mapped_column(Integer, server_default="30", default=30)
+    fallback_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
 
 
 class LeadAssignmentMember(Base):
@@ -200,6 +213,9 @@ class LeadAssignmentMember(Base):
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     position: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    weight: Mapped[int] = mapped_column(SmallInteger, server_default="1", default=1)
+    is_available: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    last_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class IntakeKey(UUIDPrimaryKeyMixin, Base):
@@ -474,6 +490,18 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     owner_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+    lead_owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("crm_contacts.id", ondelete="SET NULL")
+    )
+    first_touch_source_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_sources.id", ondelete="SET NULL")
+    )
+    latest_touch_source_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_sources.id", ondelete="SET NULL")
+    )
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
@@ -508,6 +536,19 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ARRAY(String(20)), server_default=text("'{}'"), default=list
     )
     purchase_timeline: Mapped[str | None] = mapped_column(String(12))
+    qualification_notes: Mapped[str | None] = mapped_column(Text)
+    loan_required: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False
+    )
+    preferred_tower_ids: Mapped[list[Any]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list
+    )
+    disqualified_reason: Mapped[str | None] = mapped_column(Text)
+    temperature_score: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    temperature_band: Mapped[str] = mapped_column(String(10), server_default="Cold", default="Cold")
+    score_factors: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
     city: Mapped[str | None] = mapped_column(String(80))
     nri: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
     company: Mapped[str | None] = mapped_column(String(150))
@@ -642,6 +683,11 @@ class LeadIntakeEvent(UUIDPrimaryKeyMixin, Base):
     payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    dedup_outcome: Mapped[str | None] = mapped_column(String(30))
+    signature_valid: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("true"), default=True
     )
 
 
@@ -847,6 +893,18 @@ class LeadCampaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     owner_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+    lead_owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("crm_contacts.id", ondelete="SET NULL")
+    )
+    first_touch_source_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_sources.id", ondelete="SET NULL")
+    )
+    latest_touch_source_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_sources.id", ondelete="SET NULL")
+    )
     budget: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     start_date: Mapped[date | None] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date)
@@ -997,8 +1055,85 @@ class LeadScoringModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     weights: Mapped[dict[str, Any]] = mapped_column(JSONB)
     high_from: Mapped[int] = mapped_column(SmallInteger, server_default="70", default=70)
     medium_from: Mapped[int] = mapped_column(SmallInteger, server_default="40", default=40)
+    dimension_weights: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        server_default=text(
+            "jsonb_build_object('purchase_intent', 25, 'budget_fit', 20, "
+            "'site_visit', 20, 'engagement', 15, 'timeline', 10, 'decision_readiness', 10)"
+        ),
+        default=dict,
+    )
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class CrmContact(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "crm_contacts"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "primary_phone_e164", name="uq_crm_contacts_org_phone"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    primary_phone_e164: Mapped[str] = mapped_column(String(20), nullable=False)
+    secondary_phones: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'"), default=list
+    )
+    email: Mapped[str | None] = mapped_column(CITEXT)
+    full_name: Mapped[str] = mapped_column(String(160), nullable=False)
+
+
+class LeadTouchpoint(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "lead_touchpoints"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("crm_contacts.id", ondelete="SET NULL")
+    )
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_sources.id", ondelete="SET NULL")
+    )
+    sub_source_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_sub_sources.id", ondelete="SET NULL")
+    )
+    campaign_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    partner_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    touch_type: Mapped[str] = mapped_column(String(24), server_default="latest", default="latest")
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    arrived_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class LeadTemperatureHistory(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "lead_temperature_history"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+    previous_score: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    new_score: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    previous_band: Mapped[str] = mapped_column(String(10), nullable=False)
+    new_band: Mapped[str] = mapped_column(String(10), nullable=False)
+    trigger_source: Mapped[str] = mapped_column(String(20), server_default="auto", default="auto")
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    factor_delta: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
 
