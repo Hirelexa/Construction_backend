@@ -19,6 +19,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     # --- E7 S16 & S17: 11-step booking workflow, AOS/Sale Deed, Handover ---
+    op.execute("ALTER TABLE bookings NO FORCE ROW LEVEL SECURITY")
     op.add_column(
         "bookings",
         sa.Column("workflow_step", sa.String(length=40), server_default="temp_reserve", nullable=False),
@@ -54,6 +55,7 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
+    op.execute("ALTER TABLE bookings FORCE ROW LEVEL SECURITY")
 
     # --- E7 S18: Customer Requests, Snags & Complaints SLA ---
     op.create_table(
