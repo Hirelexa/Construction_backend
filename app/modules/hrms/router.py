@@ -7,18 +7,33 @@ signed-in user who is linked to an employee. A biometric device pushes punches t
 key-authenticated endpoint.
 """
 
+import base64
+import json
 import uuid
 from datetime import date, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Header,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 
 from app.api.deps import EmailSenderDep, SessionDep
-from app.core.errors import ErrorResponse
+from app.core.errors import ErrorResponse, UnprocessableError
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
+    SettingsDep,
     ModuleCaller,
     require_module_caller,
     require_module_permission,
@@ -52,7 +67,10 @@ from app.modules.hrms.schemas import (
     DeviceWithKey,
     EmployeeCreate,
     EmployeeDetail,
+    EmployeeHistoryOut,
     EmployeePage,
+    EmployeeRevealRequest,
+    EmployeeRevealResponse,
     EmployeeStatus,
     EmployeeStatusChange,
     EmployeeUpdate,
@@ -65,8 +83,12 @@ from app.modules.hrms.schemas import (
     MyAttendance,
     PositionCreate,
     PositionOut,
+    PositionPublishRequest,
     PositionStatus,
     PositionUpdate,
+    PublicApplyResponse,
+    PublicCandidateApply,
+    PublicPositionRead,
     Punch,
     PunchResult,
     WorkerKind,
@@ -74,6 +96,7 @@ from app.modules.hrms.schemas import (
     WorkSiteOut,
     WorkSiteUpdate,
 )
+from app.modules.hrms.sealed import FieldVault
 from app.modules.hrms.scope import site_scope
 from app.modules.hrms.service import HrmsService
 
@@ -211,6 +234,14 @@ async def linkable_users(
     return await service.linkable_users(auth, employee_id)
 
 
+def get_vault(settings: SettingsDep) -> FieldVault:
+    return FieldVault(settings.pan_keys, settings.owners_pan_hash_key.get_secret_value().encode())
+
+
+VaultDep = Annotated[FieldVault, Depends(get_vault)]
+SensitiveRevealer = require_module_permission("hrms", "hrms:sensitive_reveal")
+
+
 @router.post(
     "/employees",
     response_model=EmployeeDetail,
@@ -225,8 +256,11 @@ async def create_employee(
     invitations: InvitationsDep,
     background: BackgroundTasks,
     sender: EmailSenderDep,
+    vault: VaultDep,
 ) -> EmployeeDetail:
-    detail, mail = await service.create_employee(auth, client, data, invitations=invitations)
+    detail, mail = await service.create_employee(
+        auth, client, data, invitations=invitations, vault=vault
+    )
     if mail is not None:
         background.add_task(send_quietly, sender, mail)
     return detail
@@ -239,6 +273,33 @@ async def get_employee(
     return await service.employee_detail(auth, employee_id)
 
 
+@router.get(
+    "/employees/{employee_id}/history",
+    response_model=list[EmployeeHistoryOut],
+    dependencies=[Viewer],
+)
+async def get_employee_history(
+    employee_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> list[EmployeeHistoryOut]:
+    return await service.employee_history(auth, employee_id)
+
+
+@router.post(
+    "/employees/{employee_id}/reveal",
+    response_model=EmployeeRevealResponse,
+    dependencies=[SensitiveRevealer],
+)
+async def reveal_employee_sensitive(
+    employee_id: uuid.UUID,
+    data: EmployeeRevealRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+    vault: VaultDep,
+) -> EmployeeRevealResponse:
+    return await service.reveal_sensitive(auth, client, employee_id, data.field, data.reason, vault)
+
+
 @router.patch("/employees/{employee_id}", response_model=EmployeeDetail, dependencies=[Manager])
 async def update_employee(
     employee_id: uuid.UUID,
@@ -249,9 +310,10 @@ async def update_employee(
     invitations: InvitationsDep,
     background: BackgroundTasks,
     sender: EmailSenderDep,
+    vault: VaultDep,
 ) -> EmployeeDetail:
     detail, mail = await service.update_employee(
-        auth, client, employee_id, data, invitations=invitations
+        auth, client, employee_id, data, invitations=invitations, vault=vault
     )
     if mail is not None:
         background.add_task(send_quietly, sender, mail)
@@ -307,6 +369,126 @@ async def update_position(
     client: ClientDep,
 ) -> PositionOut:
     return await service.update_position(auth, client, position_id, data)
+
+
+@router.post(
+    "/positions/{position_id}/publish",
+    response_model=PositionOut,
+    dependencies=[Recruiter],
+)
+async def publish_position(
+    position_id: uuid.UUID,
+    data: PositionPublishRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> PositionOut:
+    return await service.publish_position(auth, client, position_id, list(data.boards))
+
+
+@router.get(
+    "/public/positions/{share_token}",
+    response_model=PublicPositionRead,
+    responses={404: {"model": ErrorResponse}},
+)
+async def get_public_position(share_token: str, service: ServiceDep) -> PublicPositionRead:
+    return await service.public_position(share_token)
+
+
+@router.post(
+    "/public/positions/{share_token}/apply",
+    response_model=PublicApplyResponse,
+    status_code=status.HTTP_201_CREATED,
+    responses={404: {"model": ErrorResponse}},
+)
+async def apply_public_position(
+    share_token: str,
+    service: ServiceDep,
+    full_name: Annotated[str, Form(...)],
+    email: Annotated[str, Form(...)],
+    phone: Annotated[str, Form(...)],
+    notes: Annotated[str | None, Form()] = None,
+    answers_json: Annotated[str, Form()] = "{}",
+    resume: Annotated[UploadFile | None, File()] = None,
+    files: Annotated[list[UploadFile] | None, File()] = None,
+    file_question_ids: Annotated[list[str] | None, Form()] = None,
+) -> PublicApplyResponse:
+    files = files or []
+    file_question_ids = file_question_ids or []
+    max_bytes = 5 * 1024 * 1024
+    payload = PublicCandidateApply(full_name=full_name, email=email, phone=phone, notes=notes)
+    try:
+        parsed_answers = json.loads(answers_json) if answers_json else {}
+        if not isinstance(parsed_answers, dict):
+            parsed_answers = {}
+    except json.JSONDecodeError as exc:
+        raise UnprocessableError("Invalid answers format.") from exc
+    answers: dict[str, str] = {str(k): str(v) for k, v in parsed_answers.items() if v is not None}
+
+    resume_filename: str | None = None
+    resume_content_type: str | None = None
+    resume_data: bytes | None = None
+    if resume is not None and resume.filename:
+        data = await resume.read()
+        if len(data) > max_bytes:
+            raise UnprocessableError("Resume file exceeds 5 MB limit.")
+        resume_filename = resume.filename[:255]
+        resume_content_type = resume.content_type or "application/octet-stream"
+        resume_data = data
+
+    attachments: list[dict[str, Any]] = []
+    for idx, up in enumerate(files):
+        if not up.filename:
+            continue
+        qid = file_question_ids[idx] if idx < len(file_question_ids) else f"file_{idx}"
+        content = await up.read()
+        if len(content) > max_bytes:
+            raise UnprocessableError(f"Uploaded file {up.filename} exceeds 5 MB limit.")
+        attachments.append(
+            {
+                "question_id": qid,
+                "filename": up.filename[:255],
+                "content_type": up.content_type or "application/octet-stream",
+                "data_b64": base64.b64encode(content).decode("ascii"),
+            }
+        )
+        answers[qid] = up.filename[:255]
+
+    return await service.public_apply(
+        share_token,
+        payload,
+        answers=answers,
+        resume_filename=resume_filename,
+        resume_content_type=resume_content_type,
+        resume_data=resume_data,
+        file_attachments=attachments,
+    )
+
+
+@router.get("/candidates/{candidate_id}/resume", dependencies=[Viewer])
+async def download_candidate_resume(
+    candidate_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> Response:
+    filename, media_type, content = await service.candidate_resume(auth, candidate_id)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/candidates/{candidate_id}/attachments/{question_id}", dependencies=[Viewer])
+async def download_candidate_attachment(
+    candidate_id: uuid.UUID, question_id: str, service: ServiceDep, auth: CurrentAuth
+) -> Response:
+    filename, media_type, content = await service.candidate_attachment(
+        auth, candidate_id, question_id
+    )
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/candidates", response_model=CandidatePage, dependencies=[Viewer])

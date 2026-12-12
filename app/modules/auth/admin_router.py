@@ -96,10 +96,11 @@ async def list_users(
     session: SessionDep,
     page: PageQuery,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    module: Annotated[str | None, Query(max_length=40)] = None,
 ) -> Page[MemberOut]:
     """Users and pending invitations together (pending ones have status "invited")."""
     rows, total = await AuthRepository(session).list_members(
-        context.organization.id, limit=page.limit, offset=page.offset, query=q
+        context.organization.id, limit=page.limit, offset=page.offset, query=q, module=module
     )
     return Page(
         items=[MemberOut.model_validate(dict(r._mapping)) for r in rows],

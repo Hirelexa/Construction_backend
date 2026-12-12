@@ -690,7 +690,13 @@ class AuthRepository:
         return [row[0] for row in rows.all()]
 
     async def list_members(
-        self, organization_id: uuid.UUID, *, limit: int, offset: int, query: str | None
+        self,
+        organization_id: uuid.UUID,
+        *,
+        limit: int,
+        offset: int,
+        query: str | None,
+        module: str | None = None,
     ) -> tuple[list[Any], int]:
         """Users and pending invitations as one list (pending ones show as "invited")."""
         users = (
@@ -709,6 +715,21 @@ class AuthRepository:
             .join(Role, Role.id == User.role_id)
             .where(User.organization_id == organization_id)
         )
+        if module:
+            has_module = (
+                select(ModuleMembership.id)
+                .where(
+                    ModuleMembership.account_id == User.account_id,
+                    ModuleMembership.organization_id == organization_id,
+                    ModuleMembership.module_id == module,
+                    ModuleMembership.status == "active",
+                )
+                .exists()
+            )
+            users = users.where(
+                User.status == "active",
+                or_(Role.is_system.is_(True), has_module),
+            )
         invitations = (
             select(
                 literal("invitation").label("kind"),
@@ -738,7 +759,7 @@ class AuthRepository:
                     Invitation.email.ilike(needle),
                 )
             )
-        combined = union_all(users, invitations).subquery()
+        combined = users.subquery() if module else union_all(users, invitations).subquery()
         total = await self.session.scalar(select(func.count()).select_from(combined)) or 0
         rows = await self.session.execute(
             select(combined).order_by(combined.c.name, combined.c.email).limit(limit).offset(offset)

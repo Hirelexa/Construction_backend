@@ -1,7 +1,7 @@
 """Self-service HRMS endpoints scoped to the signed-in employee."""
 
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, status
@@ -11,16 +11,26 @@ from sqlalchemy import func, select
 from app.api.deps import SessionDep
 from app.core.errors import ConflictError, ErrorResponse, NotFoundError
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import CurrentAuth, require_module_permission
+from app.modules.auth.dependencies import (
+    CurrentAuth,
+    require_module_caller,
+    require_module_permission,
+)
 from app.modules.hrms.alerts import event_key, tell_hr
 from app.modules.hrms.attendance import AttendanceService
 from app.modules.hrms.models import AttendanceRecord, Employee
 from app.modules.hrms.ops_models import HrmsPayRun, HrmsPayslip
 from app.modules.hrms.ops_schemas import (
+    AppraisalRead,
+    HolidayRead,
+    LeaveBalanceRow,
     LeavePolicyRead,
     LeaveRequestRead,
+    MyAppraisalSelfReview,
     MyLeaveRequestCreate,
+    MyTimesheetCreate,
     PayslipRead,
+    TimesheetRead,
 )
 from app.modules.hrms.ops_service import HrmsOpsService
 from app.modules.hrms.schemas import MyAttendance
@@ -37,6 +47,8 @@ me_router = APIRouter(
 )
 
 EmployeeAccess = require_module_permission("hrms", "hrms:attendance_view_own")
+TimesheetOwn = require_module_caller("hrms", "hrms:timesheet_own", "hrms:view", any_of=True)
+AppraisalOwn = require_module_caller("hrms", "hrms:appraisal_own", "hrms:view", any_of=True)
 
 
 class EmployeeProfileRead(BaseModel):
@@ -57,11 +69,28 @@ class EmployeeProfileRead(BaseModel):
     address: str | None
     emergency_contact_name: str | None
     emergency_contact_phone: str | None
+    date_of_birth: date | None = None
+    gender: str | None = None
+    blood_group: str | None = None
+    personal_email: str | None = None
+    alternate_phone: str | None = None
+    permanent_address: str | None = None
+    probation_end_date: date | None = None
+    grade: str | None = None
+    statutory_uan: str | None = None
+    pf_no: str | None = None
+    esic_no: str | None = None
+    bank_name: str | None = None
+    bank_ifsc: str | None = None
+    pan_last4: str | None = None
+    bank_account_last4: str | None = None
 
 
 class EmployeeLeaveRead(BaseModel):
     policies: list[LeavePolicyRead]
     requests: list[LeaveRequestRead]
+    balances: list[LeaveBalanceRow] = []
+    holidays: list[HolidayRead] = []
 
 
 class RegularisationCreate(BaseModel):
@@ -132,6 +161,13 @@ async def my_leave(session: SessionDep, auth: CurrentAuth) -> EmployeeLeaveRead:
     requests, _ = await service.list_my_leave_requests(
         auth.organization.id, auth.user.id, status=None, limit=100, offset=0
     )
+    year = datetime.now(tz=UTC).date().year
+    balances = await service.compute_leave_balances(
+        auth.organization.id, year=year, employee_id=employee.id
+    )
+    holidays = await service.repo.list_holidays_for_employee(
+        auth.organization.id, employee.id, year
+    )
     return EmployeeLeaveRead(
         policies=[
             LeavePolicyRead.model_validate(policy)
@@ -139,6 +175,8 @@ async def my_leave(session: SessionDep, auth: CurrentAuth) -> EmployeeLeaveRead:
             if policy.status == "active"
         ],
         requests=[LeaveRequestRead.model_validate(request) for request in requests],
+        balances=balances,
+        holidays=[HolidayRead.model_validate(h) for h in holidays],
     )
 
 
@@ -303,3 +341,100 @@ async def request_regularisation(
     await session.commit()
     await session.refresh(row)
     return RegularisationRead.model_validate(row)
+
+
+@me_router.get(
+    "/me/payslips/{payslip_id}", response_model=PayslipRead, dependencies=[EmployeeAccess]
+)
+async def my_payslip_detail(
+    payslip_id: uuid.UUID, session: SessionDep, auth: CurrentAuth
+) -> PayslipRead:
+    employee = await session.scalar(
+        select(Employee).where(
+            Employee.organization_id == auth.organization.id,
+            Employee.user_id == auth.user.id,
+        )
+    )
+    if employee is None:
+        raise NotFoundError("Your login is not linked to an employee record.")
+    row = await session.scalar(
+        select(HrmsPayslip)
+        .join(
+            HrmsPayRun,
+            (HrmsPayRun.id == HrmsPayslip.pay_run_id)
+            & (HrmsPayRun.organization_id == HrmsPayslip.organization_id),
+        )
+        .where(
+            HrmsPayslip.id == payslip_id,
+            HrmsPayslip.organization_id == auth.organization.id,
+            HrmsPayslip.employee_code == employee.employee_code,
+            HrmsPayRun.status.in_(("approved", "paid")),
+        )
+    )
+    if row is None:
+        raise NotFoundError("Payslip not found.")
+    return PayslipRead.model_validate(row)
+
+
+@me_router.get("/me/timesheets", response_model=Page[TimesheetRead], dependencies=[TimesheetOwn])
+async def my_timesheets(
+    page: PageQuery, session: SessionDep, auth: CurrentAuth
+) -> Page[TimesheetRead]:
+    rows, total = await HrmsOpsService(session).list_my_timesheets(
+        auth.organization.id, auth.user.id, limit=page.limit, offset=page.offset
+    )
+    return Page(
+        items=[TimesheetRead.model_validate(r) for r in rows],
+        total=total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@me_router.post(
+    "/me/timesheets",
+    response_model=TimesheetRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[TimesheetOwn],
+    responses={409: {"model": ErrorResponse}},
+)
+async def create_my_timesheet(
+    data: MyTimesheetCreate, session: SessionDep, auth: CurrentAuth
+) -> TimesheetRead:
+    row = await HrmsOpsService(session).create_my_timesheet(
+        auth.organization.id, auth.user.id, data
+    )
+    return TimesheetRead.model_validate(row)
+
+
+@me_router.get("/me/appraisals", response_model=Page[AppraisalRead], dependencies=[AppraisalOwn])
+async def my_appraisals(
+    page: PageQuery, session: SessionDep, auth: CurrentAuth
+) -> Page[AppraisalRead]:
+    rows, total = await HrmsOpsService(session).list_my_appraisals(
+        auth.organization.id, auth.user.id, limit=page.limit, offset=page.offset
+    )
+    return Page(
+        items=[AppraisalRead.model_validate(r) for r in rows],
+        total=total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@me_router.patch(
+    "/me/appraisals/{appraisal_id}/self-review",
+    response_model=AppraisalRead,
+    dependencies=[AppraisalOwn],
+    responses={409: {"model": ErrorResponse}},
+)
+async def submit_my_appraisal_self_review(
+    appraisal_id: uuid.UUID,
+    data: MyAppraisalSelfReview,
+    session: SessionDep,
+    auth: CurrentAuth,
+) -> AppraisalRead:
+    row = await HrmsOpsService(session).submit_my_appraisal_self_review(
+        auth.organization.id, auth.user.id, appraisal_id, data
+    )
+    return AppraisalRead.model_validate(row)
