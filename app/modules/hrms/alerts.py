@@ -5,6 +5,7 @@ caller commits) and never fail the action that caused the event.
 """
 
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from sqlalchemy import or_, select
@@ -34,21 +35,27 @@ async def tell_site_managers(
     link: str,
     key: str,
     actor: uuid.UUID | None = None,
+    work_site_ids: Iterable[uuid.UUID] | None = None,
 ) -> None:
-    """Tell everyone currently assigned to ``project_id`` (any site of it)."""
+    """Tell everyone currently assigned to ``project_id``. With ``work_site_ids``, only those
+    assigned to one of those sites or to the whole project (an assignment without a site)."""
     today = datetime.now(UTC).date()
-    accounts = list(
-        (
-            await session.scalars(
-                select(SiteAssignment.account_id).where(
-                    SiteAssignment.organization_id == org,
-                    SiteAssignment.project_id == project_id,
-                    SiteAssignment.status == "active",
-                    SiteAssignment.valid_from <= today,
-                    or_(SiteAssignment.valid_to.is_(None), SiteAssignment.valid_to >= today),
-                )
+    filters = [
+        SiteAssignment.organization_id == org,
+        SiteAssignment.project_id == project_id,
+        SiteAssignment.status == "active",
+        SiteAssignment.valid_from <= today,
+        or_(SiteAssignment.valid_to.is_(None), SiteAssignment.valid_to >= today),
+    ]
+    if work_site_ids is not None:
+        filters.append(
+            or_(
+                SiteAssignment.work_site_id.is_(None),
+                SiteAssignment.work_site_id.in_(set(work_site_ids)),
             )
-        ).all()
+        )
+    accounts = list(
+        (await session.scalars(select(SiteAssignment.account_id).where(*filters))).all()
     )
     for user_id in await active_user_ids_for_accounts(session, org, accounts):
         await notify(

@@ -69,6 +69,7 @@ from app.modules.auth.models import ModuleMembership, Organization
 from app.modules.auth.permissions import ADMINISTRATOR, MEMBER
 from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
+from app.modules.automations.outbox import OutboxProcessor
 from app.modules.automations.runner import AutomationRunner
 from app.modules.finance.billing import BillingService
 from app.modules.finance.interface import overdue_invoices
@@ -592,6 +593,16 @@ async def run_automations(settings: Settings) -> str:
         await engine.dispose()
 
 
+async def process_outbox(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            report = await OutboxProcessor(session).process_batch()
+        return report.text()
+    finally:
+        await engine.dispose()
+
+
 async def run_campaigns(settings: Settings) -> str:
     from app.modules.outreach.scheduling import run_campaign_schedule
 
@@ -653,6 +664,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "send-messages", help="send queued campaign messages and place queued AI calls"
     )
     commands.add_parser("run-automations", help="run every active automation once")
+    commands.add_parser("process-outbox", help="process pending CRM domain outbox events")
     commands.add_parser(
         "run-campaigns", help="start, complete and repeat campaigns; queue planned sends"
     )
@@ -746,6 +758,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "run-automations":
         sys.stdout.write(asyncio.run(run_automations(get_settings())) + "\n")
+        return 0
+    if args.command == "process-outbox":
+        sys.stdout.write(asyncio.run(process_outbox(get_settings())) + "\n")
         return 0
     if args.command == "run-campaigns":
         sys.stdout.write(asyncio.run(run_campaigns(get_settings())) + "\n")

@@ -122,6 +122,11 @@ class LeavePolicyCreate(BaseModel):
     code: ShortCode
     annual_quota_days: Decimal = Field(ge=0, le=365, max_digits=5, decimal_places=1)
     is_paid: bool = True
+    allow_half_day: bool = True
+    allow_carry_forward: bool = False
+    max_carry_forward_days: Decimal | None = Field(
+        default=None, ge=0, le=365, max_digits=5, decimal_places=1
+    )
 
 
 class LeavePolicyRead(BaseModel):
@@ -132,6 +137,9 @@ class LeavePolicyRead(BaseModel):
     code: str
     annual_quota_days: Decimal
     is_paid: bool
+    allow_half_day: bool = True
+    allow_carry_forward: bool = False
+    max_carry_forward_days: Decimal | None = None
     status: str
     created_at: datetime
 
@@ -147,12 +155,22 @@ class LeaveRequestCreate(BaseModel):
     start_date: date
     end_date: date
     days_count: Decimal | None = Field(default=None, gt=0, le=365, max_digits=5, decimal_places=1)
+    is_half_day: bool = False
+    half_day_session: Literal["first_half", "second_half"] | None = None
+    handover_to: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None = (
+        None
+    )
+    contact_during_leave: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None
+    ) = None
     reason: OptNote = None
 
     @model_validator(mode="after")
     def _check_dates(self) -> Self:
         if self.end_date < self.start_date:
             raise ValueError("end_date must be on or after start_date")
+        if self.is_half_day and self.start_date != self.end_date:
+            raise ValueError("Half-day leave requires start_date and end_date to be the same day")
         span = Decimal((self.end_date - self.start_date).days + 1)
         if self.days_count is not None and self.days_count > span:
             raise ValueError("days_count cannot exceed calendar day span")
@@ -166,12 +184,22 @@ class MyLeaveRequestCreate(BaseModel):
     start_date: date
     end_date: date
     days_count: Decimal | None = Field(default=None, gt=0, le=365, max_digits=5, decimal_places=1)
+    is_half_day: bool = False
+    half_day_session: Literal["first_half", "second_half"] | None = None
+    handover_to: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None = (
+        None
+    )
+    contact_during_leave: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None
+    ) = None
     reason: OptNote = None
 
     @model_validator(mode="after")
     def _check_dates(self) -> Self:
         if self.end_date < self.start_date:
             raise ValueError("end_date must be on or after start_date")
+        if self.is_half_day and self.start_date != self.end_date:
+            raise ValueError("Half-day leave requires start_date and end_date to be the same day")
         span = Decimal((self.end_date - self.start_date).days + 1)
         if self.days_count is not None and self.days_count > span:
             raise ValueError("days_count cannot exceed calendar day span")
@@ -195,6 +223,10 @@ class LeaveRequestRead(BaseModel):
     start_date: date
     end_date: date
     days_count: Decimal
+    is_half_day: bool = False
+    half_day_session: str | None = None
+    handover_to: str | None = None
+    contact_during_leave: str | None = None
     reason: str | None
     status: str
     review_note: str | None
@@ -217,6 +249,29 @@ class TimesheetCreate(BaseModel):
         default=Decimal("0.00"), ge=0, le=24, max_digits=5, decimal_places=2
     )
     notes: OptNote = None
+    activity_id: uuid.UUID | None = None
+    submit: bool = True
+
+    @model_validator(mode="after")
+    def _check_hours(self) -> Self:
+        total = self.regular_hours + self.overtime_hours
+        if total <= 0 or total > 24:
+            raise ValueError("Total hours must be greater than 0 and at most 24")
+        return self
+
+
+class MyTimesheetCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: uuid.UUID
+    work_date: date
+    task_category: Label
+    regular_hours: Decimal = Field(ge=0, le=24, max_digits=5, decimal_places=2)
+    overtime_hours: Decimal = Field(
+        default=Decimal("0.00"), ge=0, le=24, max_digits=5, decimal_places=2
+    )
+    activity_id: uuid.UUID | None = None
+    notes: OptNote = None
     submit: bool = True
 
     @model_validator(mode="after")
@@ -231,6 +286,7 @@ class TimesheetStatusUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: Literal["submitted", "approved", "rejected"]
+    rejection_note: OptNote = None
 
 
 class TimesheetRead(BaseModel):
@@ -245,6 +301,9 @@ class TimesheetRead(BaseModel):
     regular_hours: Decimal
     overtime_hours: Decimal
     notes: str | None
+    activity_id: uuid.UUID | None = None
+    rejection_note: str | None = None
+    attendance_hours: Decimal | None = None
     status: str
     approved_at: datetime | None
     created_at: datetime
@@ -369,10 +428,85 @@ class AppraisalRead(BaseModel):
     reviewer_name: str
     goals_summary: str | None
     self_rating: int | None
+    self_assessment_notes: str | None = None
+    self_submitted_at: datetime | None = None
     manager_rating: int | None
     remarks: str | None
     status: str
     created_at: datetime
+
+
+class MyAppraisalSelfReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    self_rating: int = Field(ge=1, le=5)
+    self_assessment_notes: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ]
+
+
+class HolidayCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: uuid.UUID | None = None
+    holiday_date: date
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    is_optional: bool = False
+
+
+class HolidayRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    project_id: uuid.UUID | None
+    holiday_date: date
+    name: str
+    is_optional: bool
+    status: str
+    created_at: datetime
+
+
+class LeaveAdjustmentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    employee_id: uuid.UUID
+    policy_id: uuid.UUID
+    year: int = Field(ge=2000, le=2100)
+    opening_balance: Decimal = Field(
+        default=Decimal("0.0"), ge=0, le=365, max_digits=5, decimal_places=1
+    )
+    adjustment_days: Decimal = Field(
+        default=Decimal("0.0"), ge=-365, le=365, max_digits=5, decimal_places=1
+    )
+    reason: OptNote = None
+
+
+class LeaveAdjustmentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    employee_id: uuid.UUID
+    policy_id: uuid.UUID
+    year: int
+    opening_balance: Decimal
+    adjustment_days: Decimal
+    reason: str | None
+    created_at: datetime
+
+
+class LeaveBalanceRow(BaseModel):
+    employee_id: uuid.UUID
+    employee_code: str
+    employee_name: str
+    policy_id: uuid.UUID
+    policy_code: str
+    policy_name: str
+    year: int
+    opening_balance: Decimal
+    adjusted_days: Decimal
+    used_days: Decimal
+    pending_days: Decimal
+    available_days: Decimal
 
 
 class BiometricSyncBatchCreate(BaseModel):

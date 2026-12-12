@@ -9,10 +9,12 @@ from typing import Any
 from sqlalchemy import ColumnElement, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hrms.models import BiometricDevice, Employee
+from app.modules.hrms.models import AttendanceRecord, BiometricDevice, Employee, EmployeeProject
 from app.modules.hrms.ops_models import (
     BiometricSyncBatch,
     HrmsAppraisal,
+    HrmsHoliday,
+    HrmsLeaveAdjustment,
     HrmsLeavePolicy,
     HrmsLeaveRequest,
     HrmsPayRun,
@@ -614,3 +616,317 @@ class HrmsOpsRepository:
             .limit(10)
         )
         return rows.all()
+
+    # --- Holidays & leave balances ------------------------------------------------------------
+
+    async def list_holidays(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        year: int | None = None,
+        project_id: uuid.UUID | None = None,
+    ) -> Sequence[HrmsHoliday]:
+        filters: list[ColumnElement[bool]] = [
+            HrmsHoliday.organization_id == organization_id,
+            HrmsHoliday.status == "active",
+        ]
+        if year is not None:
+            filters.append(HrmsHoliday.holiday_date >= date(year, 1, 1))
+            filters.append(HrmsHoliday.holiday_date <= date(year, 12, 31))
+        if project_id is not None:
+            filters.append(
+                or_(HrmsHoliday.project_id.is_(None), HrmsHoliday.project_id == project_id)
+            )
+        rows = await self.session.scalars(
+            select(HrmsHoliday).where(*filters).order_by(HrmsHoliday.holiday_date)
+        )
+        return rows.all()
+
+    async def get_holiday(
+        self, organization_id: uuid.UUID, holiday_id: uuid.UUID
+    ) -> HrmsHoliday | None:
+        return await self.session.scalar(
+            select(HrmsHoliday).where(
+                HrmsHoliday.organization_id == organization_id,
+                HrmsHoliday.id == holiday_id,
+            )
+        )
+
+    async def employee_project_ids(
+        self, organization_id: uuid.UUID, employee_id: uuid.UUID
+    ) -> set[uuid.UUID]:
+        rows = await self.session.scalars(
+            select(EmployeeProject.project_id).where(
+                EmployeeProject.organization_id == organization_id,
+                EmployeeProject.employee_id == employee_id,
+            )
+        )
+        return set(rows.all())
+
+    async def holiday_dates_for_employee(
+        self,
+        organization_id: uuid.UUID,
+        employee_id: uuid.UUID | None,
+        start: date,
+        end: date,
+    ) -> set[date]:
+        project_ids = (
+            await self.employee_project_ids(organization_id, employee_id)
+            if employee_id is not None
+            else set()
+        )
+        proj_filter: ColumnElement[bool] = (
+            or_(HrmsHoliday.project_id.is_(None), HrmsHoliday.project_id.in_(project_ids))
+            if project_ids
+            else HrmsHoliday.project_id.is_(None)
+        )
+        rows = await self.session.scalars(
+            select(HrmsHoliday.holiday_date).where(
+                HrmsHoliday.organization_id == organization_id,
+                HrmsHoliday.status == "active",
+                HrmsHoliday.holiday_date >= start,
+                HrmsHoliday.holiday_date <= end,
+                proj_filter,
+            )
+        )
+        return set(rows.all())
+
+    async def list_holidays_for_employee(
+        self, organization_id: uuid.UUID, employee_id: uuid.UUID, year: int
+    ) -> Sequence[HrmsHoliday]:
+        project_ids = await self.employee_project_ids(organization_id, employee_id)
+        proj_filter: ColumnElement[bool] = (
+            or_(HrmsHoliday.project_id.is_(None), HrmsHoliday.project_id.in_(project_ids))
+            if project_ids
+            else HrmsHoliday.project_id.is_(None)
+        )
+        rows = await self.session.scalars(
+            select(HrmsHoliday)
+            .where(
+                HrmsHoliday.organization_id == organization_id,
+                HrmsHoliday.status == "active",
+                HrmsHoliday.holiday_date >= date(year, 1, 1),
+                HrmsHoliday.holiday_date <= date(year, 12, 31),
+                proj_filter,
+            )
+            .order_by(HrmsHoliday.holiday_date)
+        )
+        return rows.all()
+
+    async def list_leave_adjustments(
+        self, organization_id: uuid.UUID, *, year: int, employee_id: uuid.UUID | None = None
+    ) -> Sequence[HrmsLeaveAdjustment]:
+        filters: list[ColumnElement[bool]] = [
+            HrmsLeaveAdjustment.organization_id == organization_id,
+            HrmsLeaveAdjustment.year == year,
+        ]
+        if employee_id is not None:
+            filters.append(HrmsLeaveAdjustment.employee_id == employee_id)
+        rows = await self.session.scalars(select(HrmsLeaveAdjustment).where(*filters))
+        return rows.all()
+
+    async def list_active_employees(self, organization_id: uuid.UUID) -> Sequence[Employee]:
+        rows = await self.session.scalars(
+            select(Employee)
+            .where(Employee.organization_id == organization_id, Employee.status != "exited")
+            .order_by(Employee.employee_code)
+        )
+        return rows.all()
+
+    async def list_year_leave_requests(
+        self, organization_id: uuid.UUID, year: int
+    ) -> Sequence[HrmsLeaveRequest]:
+        rows = await self.session.scalars(
+            select(HrmsLeaveRequest).where(
+                HrmsLeaveRequest.organization_id == organization_id,
+                HrmsLeaveRequest.status.in_(("approved", "pending")),
+                HrmsLeaveRequest.start_date >= date(year, 1, 1),
+                HrmsLeaveRequest.start_date <= date(year, 12, 31),
+            )
+        )
+        return rows.all()
+
+    # --- Scoped Site Manager leave & timesheets + Employee /me/* -------------------------------
+
+    async def scoped_employee_ids(
+        self,
+        organization_id: uuid.UUID,
+        caller_employee_id: uuid.UUID | None,
+        project_ids: set[uuid.UUID] | None,
+    ) -> set[uuid.UUID]:
+        if project_ids is None:
+            # Unrestricted scope
+            rows = await self.session.scalars(
+                select(Employee.id).where(Employee.organization_id == organization_id)
+            )
+            return set(rows.all())
+        conditions: list[ColumnElement[bool]] = []
+        if caller_employee_id is not None:
+            conditions.append(Employee.manager_id == caller_employee_id)
+        if project_ids:
+            ep_sub = select(EmployeeProject.employee_id).where(
+                EmployeeProject.organization_id == organization_id,
+                EmployeeProject.project_id.in_(project_ids),
+            )
+            conditions.append(Employee.id.in_(ep_sub))
+        if not conditions:
+            return set()
+        rows = await self.session.scalars(
+            select(Employee.id).where(
+                Employee.organization_id == organization_id,
+                or_(*conditions),
+            )
+        )
+        return set(rows.all())
+
+    async def list_scoped_leave_requests(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        employee_ids: set[uuid.UUID],
+        exclude_user_id: uuid.UUID,
+        status: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[HrmsLeaveRequest], int]:
+        if not employee_ids:
+            return [], 0
+        filters: list[ColumnElement[bool]] = [
+            HrmsLeaveRequest.organization_id == organization_id,
+            HrmsLeaveRequest.employee_id.in_(employee_ids),
+            or_(
+                HrmsLeaveRequest.user_id.is_(None),
+                HrmsLeaveRequest.user_id != exclude_user_id,
+            ),
+        ]
+        if status:
+            filters.append(HrmsLeaveRequest.status == status)
+        return await self._list_page(
+            HrmsLeaveRequest,
+            *filters,
+            order_by=(HrmsLeaveRequest.created_at.desc(), HrmsLeaveRequest.id),
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_scoped_timesheets(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        project_ids: set[uuid.UUID] | None,
+        project_id: uuid.UUID | None,
+        status: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[HrmsTimesheet], int]:
+        filters: list[ColumnElement[bool]] = [HrmsTimesheet.organization_id == organization_id]
+        if project_ids is not None:
+            if not project_ids:
+                return [], 0
+            filters.append(HrmsTimesheet.project_id.in_(project_ids))
+        if project_id is not None:
+            filters.append(HrmsTimesheet.project_id == project_id)
+        if status:
+            filters.append(HrmsTimesheet.status == status)
+        return await self._list_page(
+            HrmsTimesheet,
+            *filters,
+            order_by=(
+                HrmsTimesheet.work_date.desc(),
+                HrmsTimesheet.created_at.desc(),
+                HrmsTimesheet.id,
+            ),
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_my_timesheets(
+        self,
+        organization_id: uuid.UUID,
+        employee_id: uuid.UUID,
+        employee_code: str,
+        *,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[HrmsTimesheet], int]:
+        filters: list[ColumnElement[bool]] = [
+            HrmsTimesheet.organization_id == organization_id,
+            or_(
+                HrmsTimesheet.employee_id == employee_id,
+                HrmsTimesheet.employee_code == employee_code,
+            ),
+        ]
+        return await self._list_page(
+            HrmsTimesheet,
+            *filters,
+            order_by=(
+                HrmsTimesheet.work_date.desc(),
+                HrmsTimesheet.created_at.desc(),
+                HrmsTimesheet.id,
+            ),
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_my_appraisals(
+        self,
+        organization_id: uuid.UUID,
+        employee_id: uuid.UUID,
+        employee_code: str,
+        *,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[HrmsAppraisal], int]:
+        filters: list[ColumnElement[bool]] = [
+            HrmsAppraisal.organization_id == organization_id,
+            or_(
+                HrmsAppraisal.employee_id == employee_id,
+                HrmsAppraisal.employee_code == employee_code,
+            ),
+        ]
+        return await self._list_page(
+            HrmsAppraisal,
+            *filters,
+            order_by=(HrmsAppraisal.created_at.desc(), HrmsAppraisal.id),
+            limit=limit,
+            offset=offset,
+        )
+
+    async def attendance_hours_map(
+        self,
+        organization_id: uuid.UUID,
+        pairs: list[tuple[str, date]],
+    ) -> dict[tuple[str, date], Decimal]:
+        if not pairs:
+            return {}
+        dates = {d for _, d in pairs}
+        stmt = (
+            select(
+                Employee.employee_code,
+                AttendanceRecord.work_date,
+                func.sum(
+                    func.extract(
+                        "epoch",
+                        AttendanceRecord.check_out_at - AttendanceRecord.check_in_at,
+                    )
+                    / 3600.0
+                ).label("hours"),
+            )
+            .join(
+                Employee,
+                (Employee.id == AttendanceRecord.employee_id)
+                & (Employee.organization_id == AttendanceRecord.organization_id),
+            )
+            .where(
+                AttendanceRecord.organization_id == organization_id,
+                AttendanceRecord.work_date.in_(dates),
+                AttendanceRecord.check_out_at.is_not(None),
+            )
+            .group_by(Employee.employee_code, AttendanceRecord.work_date)
+        )
+        rows = (await self.session.execute(stmt)).all()
+        return {
+            (r.employee_code, r.work_date): Decimal(str(round(float(r.hours), 2)))
+            for r in rows
+            if r.hours is not None
+        }

@@ -62,7 +62,15 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
             "payment_coordinate",
             "sensitive_view",
             "sensitive_reveal",
+            "progress_record",
             "access_manage",
+            "team_leave_approve",
+            "timesheet_own",
+            "timesheet_approve",
+            "safety_site",
+            "appraisal_own",
+            "manpower_request",
+            "manpower_plan",
             "clearance_manage",
         ),
     ),
@@ -70,7 +78,8 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
         key="site_manager",
         name="Site Manager",
         description=(
-            "Records daily labour attendance, submits muster rolls, keeps workers safety-cleared, "
+            "Records daily labour attendance, submits muster rolls, approves site team leave "
+            "and timesheets, manages site safety, keeps workers safety-cleared, "
             "and requests own leave."
         ),
         permissions=_p(
@@ -79,11 +88,17 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
             "attendance_record",
             "attendance_bulk",
             "leave_own",
+            "team_leave_approve",
+            "timesheet_approve",
+            "safety_site",
             "overtime_approve",
             "correction_initiate",
             "muster_generate",
             "muster_view",
             "invoice_verify_manpower",
+            "manpower_request",
+            "progress_record",
+            "handover_manage",
             "clearance_manage",
         ),
     ),
@@ -104,7 +119,7 @@ HRMS_DEFAULT_ROLES: tuple[HrmsRole, ...] = (
         key="employee",
         name="Employee",
         description="Employee self service.",
-        permissions=_p("attendance_view_own", "leave_own"),
+        permissions=_p("attendance_view_own", "leave_own", "timesheet_own", "appraisal_own"),
     ),
 )
 

@@ -9,8 +9,8 @@
 
 Row level security like every other HRMS table.
 
-Revision ID: 0073
-Revises: 0072
+Revision ID: 0081
+Revises: 0080
 Create Date: 2026-12-10 10:00:00.000000
 """
 
@@ -20,8 +20,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0073"
-down_revision: str | None = "0072"
+revision: str = "0081"
+down_revision: str | None = "0080"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -30,7 +30,8 @@ SITE_MANAGER_BEFORE = (
     "Records daily labour attendance, submits muster rolls, and requests own leave."
 )
 SITE_MANAGER_AFTER = (
-    "Records daily labour attendance, submits muster rolls, keeps workers safety-cleared, "
+    "Records daily labour attendance, submits muster rolls, approves site team leave "
+    "and timesheets, manages site safety, keeps workers safety-cleared, "
     "and requests own leave."
 )
 

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError
 from app.modules.hrms.billing_models import ContractorInvoice
-from app.modules.hrms.labour_safety_models import LabourContractor, MusterRoll
+from app.modules.hrms.labour_safety_models import LabourContractor, MusterRoll, SafetyIncident
 from app.modules.hrms.models import WorkSite
 from app.modules.hrms.ops_models import HrmsShift
 from app.modules.hrms.scope import SiteScope
@@ -147,9 +147,48 @@ class SitePortalService:
         async def count(statement: Any) -> int:
             return int(await self.session.scalar(statement) or 0)
 
+        planned = int(
+            await self.session.scalar(
+                select(func.coalesce(func.sum(ContractorWorkOrder.authorised_manpower), 0)).where(
+                    ContractorWorkOrder.organization_id == org,
+                    ContractorWorkOrder.status == "active",
+                    ContractorWorkOrder.start_date <= work_date,
+                    or_(
+                        ContractorWorkOrder.end_date.is_(None),
+                        ContractorWorkOrder.end_date >= work_date,
+                    ),
+                    *self._projects(scope, ContractorWorkOrder.project_id),
+                )
+            )
+            or 0
+        )
+        active_contractors = await count(
+            select(func.count(distinct(ContractorWorkOrder.contractor_id)))
+            .select_from(ContractorWorkOrder)
+            .where(
+                ContractorWorkOrder.organization_id == org,
+                ContractorWorkOrder.status == "active",
+                *self._projects(scope, ContractorWorkOrder.project_id),
+            )
+        )
+        open_safety = await count(
+            select(func.count())
+            .select_from(SafetyIncident)
+            .where(
+                SafetyIncident.organization_id == org,
+                SafetyIncident.status != "closed",
+                *self._projects(scope, SafetyIncident.project_id),
+            )
+        )
+
         return SiteHomeSummary(
             work_date=work_date,
             deployed_workers=deployed,
+            planned_manpower=planned,
+            deployed_manpower=deployed,
+            manpower_shortage=max(planned - deployed, 0),
+            active_contractors=active_contractors,
+            open_safety_issues=open_safety,
             attendance_recorded=int(row[0] or 0),
             present=int(row[1] or 0),
             absent=int(row[2] or 0),
@@ -373,7 +412,16 @@ class SitePortalService:
         activities: list[ActivityOption] = []
         if work_site_id is not None:
             rows = await self.session.execute(
-                select(ContractorWorker, Trade, LabourContractor, ContractorWorkOrder, HrmsShift)
+                select(
+                    ContractorWorker,
+                    Trade,
+                    LabourContractor,
+                    ContractorWorkOrder,
+                    HrmsShift,
+                    WorkerAllocation,
+                    ConstructionActivity,
+                    SiteLocation,
+                )
                 .join(
                     WorkerAllocation,
                     and_(
@@ -410,6 +458,21 @@ class SitePortalService:
                         HrmsShift.status == "active",
                     ),
                 )
+                .outerjoin(
+                    ConstructionActivity,
+                    and_(
+                        ConstructionActivity.id == WorkerAllocation.default_activity_id,
+                        ConstructionActivity.organization_id == WorkerAllocation.organization_id,
+                        ConstructionActivity.status == "active",
+                    ),
+                )
+                .outerjoin(
+                    SiteLocation,
+                    and_(
+                        SiteLocation.id == WorkerAllocation.default_location_id,
+                        SiteLocation.organization_id == WorkerAllocation.organization_id,
+                    ),
+                )
                 .where(
                     WorkerAllocation.organization_id == org,
                     WorkerAllocation.project_id == project_id,
@@ -431,6 +494,7 @@ class SitePortalService:
             )
             workers = [
                 WorkerOption(
+                    allocation_id=alloc.id,
                     worker_id=w.id,
                     worker_code=w.worker_code,
                     full_name=w.full_name,
@@ -443,8 +507,16 @@ class SitePortalService:
                     work_order_no=o.work_order_no,
                     shift_id=s.id if s is not None else None,
                     shift_name=s.name if s is not None else None,
+                    default_activity_id=act.id if act is not None else None,
+                    default_activity_name=(f"{act.code} · {act.name}" if act is not None else None),
+                    default_location_id=loc.id if loc is not None else None,
+                    default_location_label=(
+                        " / ".join(p for p in (loc.tower, loc.floor, loc.zone) if p)
+                        if loc is not None
+                        else None
+                    ),
                 )
-                for w, t, c, o, s in rows
+                for w, t, c, o, s, alloc, act, loc in rows
             ]
             location_rows = await self.session.scalars(
                 select(SiteLocation)

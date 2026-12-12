@@ -25,6 +25,7 @@ from tests.hrms_support import (
     WORK_DAY,
     build_world,
     make_client,
+    make_site,
     post,
     sign_in,
 )
@@ -678,6 +679,51 @@ async def test_giving_someone_an_hrms_role_makes_them_an_employee(client: AsyncC
 
     found = (await client.get(f"{BASE}/employees", params={"q": "viewer@acme.test"})).json()
     assert [(e["status"], e["has_login"]) for e in found["items"]] == [("active", True)]
+
+
+async def test_site_manager_reads_scoped_sites_and_safe_contractor_options(
+    client: AsyncClient,
+) -> None:
+    world = await build_world(client, allocate=False)
+    assigned_site_id = await make_site(client, world, name="Main Gate")
+    other_project = await post(client, "/api/v1/projects", {"name": "Unassigned Pine"})
+    await post(
+        client,
+        f"{BASE}/work-sites",
+        {
+            "project_id": other_project["id"],
+            "name": "Hidden Yard",
+            "latitude": 12.9,
+            "longitude": 77.5,
+        },
+    )
+    await post(
+        client,
+        f"{SITE}/assignments",
+        {
+            "account_id": str(client.manager_account_id),  # type: ignore[attr-defined]
+            "project_id": world.project["id"],
+        },
+    )
+
+    client.headers.clear()
+    client.headers.update(await sign_in(client, "manager@acme.test"))
+
+    sites_res = await client.get(f"{BASE}/work-sites")
+    assert sites_res.status_code == 200, sites_res.text
+    sites_data = sites_res.json()
+    assert [s["id"] for s in sites_data] == [assigned_site_id]
+    assert sites_data[0]["qr_token"] is None
+
+    # Contractor picklist stays accessible to Site Manager without exposing PAN/bank fields
+    opts_res = await client.get(f"{WF}/contractors")
+    assert opts_res.status_code == 200, opts_res.text
+    opts_item = opts_res.json()["items"][0]
+    assert opts_item["name"] == "Apex Masonry"
+    assert set(opts_item.keys()) == {"id", "name", "trade", "status"}
+
+    # Full HR contractor endpoint stays locked to hrms:view
+    assert (await client.get(f"{BASE}/labour/contractors")).status_code == 403
 
 
 # ---- worker identity rules: mobile, Aadhaar, document types, search ----------------------------

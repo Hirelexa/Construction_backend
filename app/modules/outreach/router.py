@@ -30,9 +30,19 @@ from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
     SettingsDep,
+    require_module_caller,
     require_module_permission,
 )
 from app.modules.outreach.assets import AssetService, LinkService
+from app.modules.outreach.commhub import (
+    CallLogCreate,
+    CallLogOut,
+    CommHubHistoryItem,
+    CommHubSendOut,
+    CommHubSendRequest,
+    CommHubService,
+    TriggerCatalogOut,
+)
 from app.modules.outreach.consents import BulkConsentService, ConsentService, UnsubscribeService
 from app.modules.outreach.rendering import LINK_PATTERN
 from app.modules.outreach.scheduling import ScheduleService
@@ -80,6 +90,12 @@ SalesViewer = require_module_permission("crm", "sales:view")
 SalesEditor = require_module_permission("crm", "sales:edit")
 Viewer = require_module_permission("crm", "marketing:view")
 Manager = require_module_permission("crm", "marketing:campaign")
+HubViewer = require_module_caller("crm", "marketing:view", "sales:view", any_of=True)
+HubActor = require_module_caller("crm", "marketing:campaign", "sales:edit", any_of=True)
+
+
+def commhub_service(session: SessionDep) -> CommHubService:
+    return CommHubService(session)
 
 
 def consent_service(session: SessionDep) -> ConsentService:
@@ -102,6 +118,7 @@ Consents = Annotated[ConsentService, Depends(consent_service)]
 Schedules = Annotated[ScheduleService, Depends(schedule_service)]
 Templates = Annotated[TemplateService, Depends(template_service)]
 Sending = Annotated[SendService, Depends(send_service)]
+CommHub = Annotated[CommHubService, Depends(commhub_service)]
 
 projects = APIRouter(prefix="/projects/{project_id}", tags=["outreach"], responses=ERRORS)
 
@@ -561,6 +578,85 @@ async def open_link(
             asset.file_name or asset.name, asset.content_type or "", asset.size_bytes
         ),
     )
+
+
+@projects.get("/commhub/calls", response_model=Page[CallLogOut], dependencies=[HubViewer])
+async def list_commhub_calls(
+    project_id: uuid.UUID,
+    service: CommHub,
+    auth: CurrentAuth,
+    page: PageQuery,
+    entity_type: Annotated[str | None, Query(max_length=20)] = None,
+    entity_id: uuid.UUID | None = None,
+    direction: Annotated[str | None, Query(max_length=12)] = None,
+    status_: Annotated[str | None, Query(alias="status", max_length=20)] = None,
+) -> Page[CallLogOut]:
+    return await service.list_calls(
+        auth,
+        project_id,
+        page,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        direction=direction,
+        status=status_,
+    )
+
+
+@projects.post(
+    "/commhub/calls",
+    response_model=CallLogOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[HubActor],
+)
+async def create_commhub_call(
+    project_id: uuid.UUID,
+    data: CallLogCreate,
+    service: CommHub,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> CallLogOut:
+    return await service.create_call(auth, client, project_id, data)
+
+
+@projects.post(
+    "/commhub/send",
+    response_model=CommHubSendOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[HubActor],
+    responses=CONFLICT,
+)
+async def send_commhub_message(
+    project_id: uuid.UUID,
+    data: CommHubSendRequest,
+    service: CommHub,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> CommHubSendOut:
+    return await service.send(auth, client, project_id, data)
+
+
+@projects.get("/commhub/history", response_model=Page[CommHubHistoryItem], dependencies=[HubViewer])
+async def commhub_history(
+    project_id: uuid.UUID,
+    service: CommHub,
+    auth: CurrentAuth,
+    page: PageQuery,
+    entity_type: Annotated[str | None, Query(max_length=20)] = None,
+    entity_id: uuid.UUID | None = None,
+    channel: Annotated[str | None, Query(max_length=20)] = None,
+) -> Page[CommHubHistoryItem]:
+    return await service.history(
+        auth, project_id, page, entity_type=entity_type, entity_id=entity_id, channel=channel
+    )
+
+
+@projects.get("/commhub/triggers", response_model=list[TriggerCatalogOut], dependencies=[HubViewer])
+async def commhub_triggers(
+    project_id: uuid.UUID,
+    service: CommHub,
+    auth: CurrentAuth,
+) -> list[TriggerCatalogOut]:
+    return await service.triggers(auth, project_id)
 
 
 router = APIRouter()

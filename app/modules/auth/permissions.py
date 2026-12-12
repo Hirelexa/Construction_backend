@@ -64,12 +64,20 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "safety",
         "shifts",
         "leave",
+        "team_leave_approve",
+        "timesheet_own",
+        "timesheet_approve",
+        "safety_site",
+        "appraisal_own",
         "payroll",
         # Contract labour, daily attendance and billing (docs/HRMS_SCHEMA_AND_STORIES.md section 6).
         "worker_initiate",
         "worker_submit",
         "worker_verify",
         "allocation_manage",
+        # Manpower planning, requisitions and worker transfers (spec 5.6, SITE-006/007).
+        "manpower_request",
+        "manpower_plan",
         "attendance_record",
         "attendance_bulk",
         "attendance_audit",
@@ -94,6 +102,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "payment_coordinate",
         "sensitive_view",
         "sensitive_reveal",
+        "progress_record",
+        "handover_manage",
         # Safety clearances, QR gate passes and zone safety checklists (spec 5.7, 5.14).
         "clearance_manage",
         # The module head: invites people into HRMS and gives them HRMS roles.

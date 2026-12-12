@@ -66,6 +66,11 @@ class SiteHomeSummary(_Out):
     musters_returned: int
     replacements_open: int
     invoices_to_verify: int
+    planned_manpower: int = 0
+    deployed_manpower: int = 0
+    manpower_shortage: int = 0
+    active_contractors: int = 0
+    open_safety_issues: int = 0
 
 
 class SiteOption(_Out):
@@ -82,6 +87,7 @@ class ShiftOption(_Out):
 
 
 class WorkerOption(_Out):
+    allocation_id: uuid.UUID
     worker_id: uuid.UUID
     worker_code: str
     full_name: str
@@ -94,6 +100,10 @@ class WorkerOption(_Out):
     work_order_no: str
     shift_id: uuid.UUID | None
     shift_name: str | None
+    default_activity_id: uuid.UUID | None = None
+    default_activity_name: str | None = None
+    default_location_id: uuid.UUID | None = None
+    default_location_label: str | None = None
 
 
 class LocationOption(_Out):

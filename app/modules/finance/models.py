@@ -34,7 +34,18 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
-TRIGGERS = ("on_booking", "on_agreement", "on_registration", "on_date", "on_stage")
+TRIGGERS = (
+    "on_booking",
+    "on_agreement",
+    "on_registration",
+    "on_date",
+    "on_stage",
+    "booking",
+    "date",
+    "tower_construction",
+    "unit_construction",
+    "registration_handover",
+)
 PAYMENT_MODES = ("cash", "cheque", "bank_transfer", "upi", "card", "demand_draft", "home_loan")
 HEAD_KINDS = ("operating", "commission", "refund", "financing")
 _TRIGGER_SQL = ", ".join(f"'{t}'" for t in TRIGGERS)
@@ -140,7 +151,7 @@ class PaymentPlanMilestone(UUIDPrimaryKeyMixin, Base):
     seq: Mapped[int] = mapped_column(SmallInteger)
     name: Mapped[str] = mapped_column(String(80))
     percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
-    trigger: Mapped[str] = mapped_column(String(15))
+    trigger: Mapped[str] = mapped_column(String(30))
     due_in_days: Mapped[int] = mapped_column(SmallInteger, server_default="7", default=7)
     # A construction stage: when it is expected to end, and the day it was completed.
     expected_on: Mapped[date | None] = mapped_column(Date)
@@ -194,7 +205,7 @@ class BookingMilestone(UUIDPrimaryKeyMixin, Base):
     name: Mapped[str] = mapped_column(String(80))
     percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
     amount: Mapped[Decimal] = _money()
-    trigger: Mapped[str] = mapped_column(String(15))
+    trigger: Mapped[str] = mapped_column(String(30))
     due_in_days: Mapped[int] = mapped_column(SmallInteger, server_default="7", default=7)
     due_date: Mapped[date | None] = mapped_column(Date)
     # The plan it was copied from (completing a plan's stage reaches it) and the expected date.

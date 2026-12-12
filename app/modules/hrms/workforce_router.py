@@ -23,6 +23,8 @@ from app.modules.hrms.workforce_schemas import (
     AllocationCreate,
     AllocationEnd,
     AllocationRead,
+    AllocationUpdate,
+    ContractorOptionRead,
     ContractorUserRead,
     DocumentCreate,
     DocumentDecision,
@@ -129,6 +131,29 @@ async def list_trades(caller: ReaderDep, service: ServiceDep, page: PageQuery) -
     )
     return Page[TradeRead](
         items=[TradeRead.model_validate(r) for r in rows],
+        total=total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@router.get("/contractors", response_model=Page[ContractorOptionRead])
+async def list_contractor_options(
+    caller: ReaderDep,
+    session: SessionDep,
+    service: ServiceDep,
+    page: PageQuery,
+    contractor_status: str | None = None,
+) -> Page[ContractorOptionRead]:
+    rows, total = await service.list_contractor_options(
+        caller.organization_id,
+        contractor_ids=await contractor_scope(session, caller),
+        contractor_status=contractor_status,
+        limit=page.limit,
+        offset=page.offset,
+    )
+    return Page[ContractorOptionRead](
+        items=[ContractorOptionRead.model_validate(r) for r in rows],
         total=total,
         limit=page.limit,
         offset=page.offset,
@@ -644,6 +669,28 @@ async def end_allocation(
         caller.organization_id,
         allocation_id,
         body.end_date,
+        Audit(session, caller),
+        scope=await site_scope(session, caller),
+    )
+    return AllocationRead.model_validate(row)
+
+
+@router.patch(
+    "/allocations/{allocation_id}",
+    response_model=AllocationRead,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def update_allocation(
+    allocation_id: uuid.UUID,
+    caller: AllocatorDep,
+    session: SessionDep,
+    service: ServiceDep,
+    body: AllocationUpdate,
+) -> AllocationRead:
+    row = await service.update_allocation_defaults(
+        caller.organization_id,
+        allocation_id,
+        body,
         Audit(session, caller),
         scope=await site_scope(session, caller),
     )
