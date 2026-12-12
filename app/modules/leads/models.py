@@ -31,6 +31,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    literal_column,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, CITEXT, JSONB
@@ -459,8 +460,16 @@ class Lead(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "campaign_key",
             postgresql_where=text("campaign_key IS NOT NULL"),
         ),
-        # ix_leads_name_trgm (gin, gin_trgm_ops over first_name || ' ' || last_name) is created in
-        # migration 0009 only: Alembic cannot compare an operator-class expression index.
+        # Migration 0013: gin ((first_name || ' ' || last_name) gin_trgm_ops). Written with the
+        # explicit left-associative grouping PostgreSQL reports, so Alembic can compare it.
+        Index(
+            "ix_leads_name_trgm",
+            literal_column("((first_name || ' ') || last_name)").label("full_name"),
+            postgresql_using="gin",
+            postgresql_ops={"full_name": "gin_trgm_ops"},
+        ),
+        Index("ix_leads_lead_owner_id", "lead_owner_id"),
+        Index("ix_leads_contact_id", "contact_id"),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -893,18 +902,6 @@ class LeadCampaign(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     owner_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
-    lead_owner_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("users.id", ondelete="SET NULL")
-    )
-    contact_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("crm_contacts.id", ondelete="SET NULL")
-    )
-    first_touch_source_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("lead_sources.id", ondelete="SET NULL")
-    )
-    latest_touch_source_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("lead_sources.id", ondelete="SET NULL")
-    )
     budget: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     start_date: Mapped[date | None] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date)
@@ -1066,6 +1063,8 @@ class LeadScoringModel(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+    # Optimistic lock for the scoring page (migration 0029); scoring.py compares and bumps it.
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
 
 
 class CrmContact(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -1074,7 +1073,10 @@ class CrmContact(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint("organization_id", "primary_phone_e164", name="uq_crm_contacts_org_phone"),
     )
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    # Migration 0083 creates no index on organization_id (hence not ``_org()``).
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
     primary_phone_e164: Mapped[str] = mapped_column(String(20), nullable=False)
     secondary_phones: Mapped[list[str]] = mapped_column(
         ARRAY(Text), server_default=text("'{}'"), default=list
@@ -1085,8 +1087,12 @@ class CrmContact(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class LeadTouchpoint(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "lead_touchpoints"
+    __table_args__ = (Index("ix_lead_touchpoints_lead", "lead_id", "arrived_at"),)
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    # Migration 0083 creates no index on organization_id (hence not ``_org()``).
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
     lead_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
     )
@@ -1112,8 +1118,12 @@ class LeadTouchpoint(UUIDPrimaryKeyMixin, Base):
 
 class LeadTemperatureHistory(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "lead_temperature_history"
+    __table_args__ = (Index("ix_lead_temp_history_lead", "lead_id", "created_at"),)
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    # Migration 0085 creates no index on organization_id (hence not ``_org()``).
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
     project_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
@@ -1135,7 +1145,6 @@ class LeadTemperatureHistory(UUIDPrimaryKeyMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
-    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
 
 
 class LeadDocument(UUIDPrimaryKeyMixin, Base):

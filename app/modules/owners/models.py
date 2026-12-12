@@ -559,13 +559,20 @@ class CustomerSnag(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Customer post-sales snag, modification request, or SLA-tracked complaint (E7 S18)."""
 
     __tablename__ = "customer_snags"
+    __table_args__ = (
+        Index("ix_customer_snags_project_status", "project_id", "status"),
+        Index("ix_customer_snags_booking", "booking_id"),
+    )
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    # Migration 0081 creates no index on organization_id, so not ``_org()``.
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     booking_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False
     )
     customer_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("customers.id", ondelete="SET NULL")

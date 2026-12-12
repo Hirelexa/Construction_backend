@@ -41,9 +41,9 @@ _FACING_SQL = ", ".join(f"'{f}'" for f in FACINGS)
 _STATUS_SQL = ", ".join(f"'{s}'" for s in UNIT_STATUSES)
 
 
-def _org() -> Mapped[uuid.UUID]:
+def _org(*, index: bool = True) -> Mapped[uuid.UUID]:
     return mapped_column(
-        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=index, nullable=False
     )
 
 
@@ -346,10 +346,11 @@ class ParkingSlot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class PriceConfiguration(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "price_configurations"
+    __table_args__ = (Index("ix_price_configurations_project", "project_id"),)
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    organization_id: Mapped[uuid.UUID] = _org(index=False)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
@@ -365,9 +366,10 @@ class PriceConfiguration(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class PriceComponent(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "price_components"
+    __table_args__ = (Index("ix_price_components_config", "config_id"),)
 
     config_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("price_configurations.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("price_configurations.id", ondelete="CASCADE"), nullable=False
     )
     code: Mapped[str] = mapped_column(String(40), nullable=False)
     label: Mapped[str] = mapped_column(String(120), nullable=False)

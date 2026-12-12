@@ -958,11 +958,15 @@ class FinanceDemandLetter(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "finance_demand_letters"
     __table_args__ = (
         UniqueConstraint("project_id", "letter_number", name="uq_demand_letter_proj_num"),
+        Index("ix_finance_demand_letters_project_status", "project_id", "status"),
     )
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    # Migration 0081 creates no index on organization_id, so not ``_org()``.
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     booking_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False
@@ -989,10 +993,14 @@ class FinancePaymentReminderRule(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Configurable multi-stage payment reminder rule (E9 S22)."""
 
     __tablename__ = "finance_payment_reminder_rules"
+    __table_args__ = (Index("ix_finance_reminder_rules_project", "project_id"),)
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    # Migration 0081 creates no index on organization_id, so not ``_org()``.
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     stage: Mapped[str] = mapped_column(String(24), nullable=False)
@@ -1006,10 +1014,14 @@ class FinancePaymentReminderLog(UUIDPrimaryKeyMixin, Base):
     """Audit log of sent payment reminders per invoice & stage (E9 S22)."""
 
     __tablename__ = "finance_payment_reminder_logs"
+    __table_args__ = (Index("ix_finance_reminder_logs_project", "project_id"),)
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    # Migration 0081 creates no index on organization_id, so not ``_org()``.
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     invoice_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False

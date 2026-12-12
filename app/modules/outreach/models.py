@@ -166,7 +166,13 @@ class OutreachMessage(UUIDPrimaryKeyMixin, Base):
             f"skip_reason IS NULL OR skip_reason IN ({_sql(SKIP_REASONS)})", name="skip_reason"
         ),
         CheckConstraint("(status = 'skipped') = (skip_reason IS NOT NULL)", name="skipped"),
-        CheckConstraint("(channel = 'call') = (template_id IS NULL)", name="template"),
+        # A call has no template. Campaign and outreach sends use one; a CommHub send may be free
+        # text (migration 0087).
+        CheckConstraint(
+            "CASE WHEN channel = 'call' THEN template_id IS NULL "
+            "ELSE template_id IS NOT NULL OR provider = 'commhub' END",
+            name="template",
+        ),
         CheckConstraint("attempts >= 0", name="attempts"),
         CheckConstraint("body IS NULL OR char_length(body) <= 5000", name="body"),
         CheckConstraint(f"entity_type IN ({_sql(ENTITY_TYPES)})", name="entity_type"),

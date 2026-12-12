@@ -53,7 +53,7 @@ FRONTEND_KEYS = {
     "hrms:attendance",
     "hrms:biometrics",
 }
-# New in the backend first (docs/PARTNERS_REQUIREMENTS.md section 7); no frontend screens yet.
+# New in the backend first (docs/PARTNERS_REQUIREMENTS.md section 7); the frontend has them now.
 PARTNER_KEYS = {
     "partners:view",
     "partners:manage",
@@ -135,6 +135,49 @@ HRMS_LABOUR_KEYS = {
         "clearance_manage",
     )
 }
+# The CRM RBAC modules and verbs (migrations 0077-0081). Not in the frontend's MODULES yet.
+CRM_RBAC_KEYS = {
+    "presales:view",
+    "presales:edit",
+    "presales:qualify",
+    "presales:schedule_visit",
+    "presales:assign",
+    "postsales:view",
+    "postsales:edit",
+    "postsales:verify_kyc",
+    "postsales:handover",
+    "postsales:snags",
+    "postsales:snags_resolve",
+    "milestones:view",
+    "milestones:manage",
+    "milestones:submit",
+    "milestones:approve",
+    "commhub:view",
+    "commhub:call",
+    "commhub:ai_call",
+    "commhub:send",
+    "commhub:manage_templates",
+    "commhub:manage_automations",
+    "reports:view",
+    "reports:export",
+    "finance:inflows",
+    "inventory:pricing",
+    "owners:snags",
+    "owners:handover",
+}
+# HRMS self-service, timesheet, site safety and handover verbs. Not in the frontend's MODULES yet.
+HRMS_EXTRA_KEYS = {
+    f"hrms:{a}"
+    for a in (
+        "team_leave_approve",
+        "timesheet_own",
+        "timesheet_approve",
+        "safety_site",
+        "appraisal_own",
+        "progress_record",
+        "handover_manage",
+    )
+}
 
 
 def role(name: str) -> frozenset[str]:
@@ -142,8 +185,15 @@ def role(name: str) -> frozenset[str]:
 
 
 def test_module_permissions_match_the_frontend_catalogue() -> None:
-    assert MODULE_PERMISSIONS == FRONTEND_KEYS | PARTNER_KEYS | HRMS_KEYS | HRMS_LABOUR_KEYS
-    assert len(MODULE_PERMISSIONS) == 84
+    assert MODULE_PERMISSIONS == (
+        FRONTEND_KEYS
+        | PARTNER_KEYS
+        | HRMS_KEYS
+        | HRMS_LABOUR_KEYS
+        | CRM_RBAC_KEYS
+        | HRMS_EXTRA_KEYS
+    )
+    assert len(MODULE_PERMISSIONS) == 118
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:
@@ -185,6 +235,13 @@ def test_default_roles_match_the_frontend_seed() -> None:
         "Accounts",
         "Member",
         "Viewer",
+        "Marketing",
+        "Pre-Sales",
+        "Sales",
+        "Post-Sales CRM",
+        "Finance",
+        "Construction",
+        "Channel Partner",
     ]
     pm = role("Project manager")
     assert pm == MODULE_PERMISSIONS - {
@@ -205,6 +262,14 @@ def test_default_roles_match_the_frontend_seed() -> None:
     finance = {p for p in MODULE_PERMISSIONS if p.startswith("finance:")}
     assert {p for p in role("Accounts") if p.startswith("finance:")} == finance
     assert role("Viewer") == {p for p in MODULE_PERMISSIONS if p.endswith(":view")}
+    assert {p for p in role("Finance") if p.startswith("finance:")} == finance
+    assert "marketing:campaign" in role("Marketing")
+    assert "presales:qualify" in role("Pre-Sales")
+    assert "postsales:verify_kyc" in role("Post-Sales CRM")
+    construction = role("Construction")
+    assert "milestones:submit" in construction
+    assert "milestones:approve" not in construction
+    assert not {p for p in role("Channel Partner") if p.startswith(("finance:", "owners:"))}
 
 
 def test_nobody_but_the_administrator_gets_admin_permissions_by_default() -> None:

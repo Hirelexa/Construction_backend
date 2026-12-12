@@ -211,6 +211,12 @@ class MarketingAsset(UUIDPrimaryKeyMixin, Base):
             "deleted_at",
             postgresql_where=text("deleted_at IS NOT NULL"),
         ),
+        Index(
+            "ix_marketing_assets_group_current",
+            "project_id",
+            "asset_group_id",
+            "is_current",
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -249,9 +255,15 @@ class MarketingAsset(UUIDPrimaryKeyMixin, Base):
 
 class AdChannelConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "ad_channel_connections"
+    __table_args__ = (Index("ix_ad_channel_connections_project", "project_id"),)
 
-    organization_id: Mapped[uuid.UUID] = _org()
-    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    # Migration 0083 creates no index on organization_id (hence not ``_org()``).
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
     platform: Mapped[str] = mapped_column(String(40), nullable=False)
     account_ref: Mapped[str] = mapped_column(String(160), nullable=False)
     status: Mapped[str] = mapped_column(String(24), server_default="connected", default="connected")
