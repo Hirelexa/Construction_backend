@@ -267,6 +267,8 @@ def upgrade() -> None:
     op.add_column(
         "hrms_timesheets", sa.Column("rejection_note", sa.String(length=300), nullable=True)
     )
+    # PostgreSQL checks existing rows when adding the FK; let the owner bypass forced RLS.
+    op.execute("ALTER TABLE hrms_timesheets NO FORCE ROW LEVEL SECURITY")
     op.create_foreign_key(
         "fk_hrms_timesheets_activity_id_construction_activities",
         "hrms_timesheets",
@@ -275,6 +277,7 @@ def upgrade() -> None:
         ["id", "organization_id"],
         ondelete="SET NULL",
     )
+    op.execute("ALTER TABLE hrms_timesheets FORCE ROW LEVEL SECURITY")
 
     op.add_column(
         "hrms_appraisals",
