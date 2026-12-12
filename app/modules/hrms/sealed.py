@@ -31,6 +31,14 @@ PATTERNS: dict[str, tuple[re.Pattern[str], str]] = {
         re.compile(r"^[A-Z0-9]{4,24}$"),
         "The ID number must be 4 to 24 letters or digits.",
     ),
+    "employee.pan": (
+        re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$"),
+        "PAN must be 5 letters, 4 digits and 1 letter, for example ABCDE1234F.",
+    ),
+    "employee.bank_account": (
+        re.compile(r"^[0-9]{6,20}$"),
+        "The bank account number must be 6 to 20 digits.",
+    ),
 }
 
 

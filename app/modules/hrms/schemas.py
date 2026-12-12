@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 EmploymentType = Literal["full_time", "part_time", "contract", "intern"]
 WorkerKind = Literal["office", "site", "both"]
@@ -104,6 +104,25 @@ class EmployeeCreate(Strict):
     emergency_contact_name: ShortText | None = None
     emergency_contact_phone: Annotated[str, Field(max_length=20)] | None = None
     notes: LongText | None = None
+    date_of_birth: date | None = None
+    gender: ShortText | None = None
+    blood_group: Annotated[str, Field(max_length=10)] | None = None
+    personal_email: (
+        Annotated[str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")] | None
+    ) = None
+    alternate_phone: (
+        Annotated[str, Field(min_length=5, max_length=30, pattern=r"^[0-9+\-\s()]+$")] | None
+    ) = None
+    permanent_address: LongText | None = None
+    probation_end_date: date | None = None
+    grade: Annotated[str, Field(max_length=40)] | None = None
+    statutory_uan: Annotated[str, Field(max_length=20)] | None = None
+    pf_no: Annotated[str, Field(max_length=30)] | None = None
+    esic_no: Annotated[str, Field(max_length=30)] | None = None
+    bank_name: Annotated[str, Field(max_length=120)] | None = None
+    bank_ifsc: Annotated[str, Field(max_length=20)] | None = None
+    pan: Annotated[str, Field(max_length=20)] | None = None
+    bank_account: Annotated[str, Field(max_length=30)] | None = None
     # An HRMS role: send a sign-in invitation that opens HRMS only, with this role.
     invite_module_role_id: uuid.UUID | None = None
 
@@ -130,6 +149,25 @@ class EmployeeUpdate(Strict):
     emergency_contact_name: ShortText | None = None
     emergency_contact_phone: Annotated[str, Field(max_length=20)] | None = None
     notes: LongText | None = None
+    date_of_birth: date | None = None
+    gender: ShortText | None = None
+    blood_group: Annotated[str, Field(max_length=10)] | None = None
+    personal_email: (
+        Annotated[str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")] | None
+    ) = None
+    alternate_phone: (
+        Annotated[str, Field(min_length=5, max_length=30, pattern=r"^[0-9+\-\s()]+$")] | None
+    ) = None
+    permanent_address: LongText | None = None
+    probation_end_date: date | None = None
+    grade: Annotated[str, Field(max_length=40)] | None = None
+    statutory_uan: Annotated[str, Field(max_length=20)] | None = None
+    pf_no: Annotated[str, Field(max_length=30)] | None = None
+    esic_no: Annotated[str, Field(max_length=30)] | None = None
+    bank_name: Annotated[str, Field(max_length=120)] | None = None
+    bank_ifsc: Annotated[str, Field(max_length=20)] | None = None
+    pan: Annotated[str, Field(max_length=20)] | None = None
+    bank_account: Annotated[str, Field(max_length=30)] | None = None
     # An HRMS role: send a sign-in invitation that opens HRMS only, with this role.
     invite_module_role_id: uuid.UUID | None = None
 
@@ -179,6 +217,46 @@ class EmployeeDetail(EmployeeRow):
     emergency_contact_name: str | None
     emergency_contact_phone: str | None
     notes: str | None
+    date_of_birth: date | None = None
+    gender: str | None = None
+    blood_group: str | None = None
+    personal_email: str | None = None
+    alternate_phone: str | None = None
+    permanent_address: str | None = None
+    probation_end_date: date | None = None
+    grade: str | None = None
+    statutory_uan: str | None = None
+    pf_no: str | None = None
+    esic_no: str | None = None
+    bank_name: str | None = None
+    bank_ifsc: str | None = None
+    pan_last4: str | None = None
+    bank_account_last4: str | None = None
+    created_at: datetime
+
+
+class EmployeeRevealRequest(Strict):
+    field: Literal["pan", "bank_account"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)]
+
+
+class EmployeeRevealResponse(BaseModel):
+    field: Literal["pan", "bank_account"]
+    value: str
+
+
+class EmployeeHistoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    employee_id: uuid.UUID
+    event_type: str
+    field_name: str
+    previous_value: str | None
+    new_value: str | None
+    effective_date: date | None
+    changed_by: uuid.UUID | None
+    changed_by_name: str | None = None
     created_at: datetime
 
 
@@ -201,6 +279,22 @@ class LinkableUser(BaseModel):
 # --- recruitment ------------------------------------------------------------------------------
 
 
+JobBoard = Literal["indeed", "naukri", "linkedin", "other"]
+QuestionType = Literal["text", "textarea", "file"]
+
+
+class ApplicationQuestion(Strict):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    label: Annotated[str, Field(min_length=1, max_length=200)]
+    type: QuestionType = "text"
+    required: bool = False
+
+
+class AttachmentRef(BaseModel):
+    question_id: str
+    filename: str
+
+
 class PositionCreate(Strict):
     department_id: uuid.UUID
     title: Name
@@ -208,6 +302,8 @@ class PositionCreate(Strict):
     employment_type: EmploymentType = "full_time"
     project_ids: ProjectIds = Field(default_factory=list)
     description: LongText | None = None
+    job_boards: list[JobBoard] = Field(default_factory=list)
+    application_questions: list[ApplicationQuestion] = Field(default_factory=list)
 
 
 class PositionUpdate(Strict):
@@ -217,6 +313,12 @@ class PositionUpdate(Strict):
     project_ids: ProjectIds | None = None  # the full list; null or [] means no project
     description: LongText | None = None
     status: PositionStatus | None = None
+    job_boards: list[JobBoard] | None = None
+    application_questions: list[ApplicationQuestion] | None = None
+
+
+class PositionPublishRequest(Strict):
+    boards: list[JobBoard] = Field(min_length=1)
 
 
 class PositionOut(BaseModel):
@@ -231,6 +333,10 @@ class PositionOut(BaseModel):
     status: PositionStatus
     opened_on: date
     closed_on: date | None
+    share_token: str
+    job_boards: list[str] = Field(default_factory=list)
+    board_statuses: dict[str, str] = Field(default_factory=dict)
+    application_questions: list[ApplicationQuestion] = Field(default_factory=list)
     hired: int
     in_pipeline: int  # candidates still in play (not hired, not rejected)
     candidates: int
@@ -239,6 +345,38 @@ class PositionOut(BaseModel):
     @classmethod
     def _projects(cls, data: Any) -> Any:
         return _with_projects(data)
+
+
+class PublicPositionRead(BaseModel):
+    id: uuid.UUID
+    title: str
+    department_name: str
+    organization_name: str
+    employment_type: EmploymentType
+    openings: int
+    projects: list[ProjectRef]
+    description: str | None
+    opened_on: date
+    status: PositionStatus
+    application_questions: list[ApplicationQuestion] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _projects(cls, data: Any) -> Any:
+        return _with_projects(data)
+
+
+class PublicCandidateApply(Strict):
+    full_name: Name
+    email: Annotated[str, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
+    phone: Annotated[str, Field(min_length=5, max_length=20, pattern=r"^[0-9+\-\s()]+$")]
+    notes: LongText | None = None
+
+
+class PublicApplyResponse(BaseModel):
+    candidate_id: uuid.UUID
+    position_title: str
+    message: str
 
 
 class CandidateCreate(Strict):
@@ -301,6 +439,9 @@ class CandidateOut(BaseModel):
     source: str | None
     stage: CandidateStage
     notes: str | None
+    answers: dict[str, str] = Field(default_factory=dict)
+    resume_filename: str | None = None
+    attachment_files: list[AttachmentRef] = Field(default_factory=list)
     rejected_reason: str | None
     employee_id: uuid.UUID | None
     stage_changed_at: datetime

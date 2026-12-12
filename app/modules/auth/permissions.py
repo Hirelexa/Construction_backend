@@ -72,6 +72,11 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "safety",
         "shifts",
         "leave",
+        "team_leave_approve",
+        "timesheet_own",
+        "timesheet_approve",
+        "safety_site",
+        "appraisal_own",
         "payroll",
         # Contract labour, daily attendance and billing (docs/HRMS_SCHEMA_AND_STORIES.md section 6).
         "worker_initiate",
