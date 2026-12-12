@@ -29,12 +29,16 @@ OLD = "(channel = 'call') = (template_id IS NULL)"
 
 
 def upgrade() -> None:
+    op.execute("ALTER TABLE outreach_messages NO FORCE ROW LEVEL SECURITY")
     op.execute(f"ALTER TABLE outreach_messages DROP CONSTRAINT {NAME}")
     op.execute(f"ALTER TABLE outreach_messages ADD CONSTRAINT {NAME} CHECK ({NEW})")
+    op.execute("ALTER TABLE outreach_messages FORCE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:
     # Free-text CommHub messages cannot satisfy the old rule; remove them first.
+    op.execute("ALTER TABLE outreach_messages NO FORCE ROW LEVEL SECURITY")
     op.execute("DELETE FROM outreach_messages WHERE channel <> 'call' AND template_id IS NULL")
     op.execute(f"ALTER TABLE outreach_messages DROP CONSTRAINT {NAME}")
     op.execute(f"ALTER TABLE outreach_messages ADD CONSTRAINT {NAME} CHECK ({OLD})")
+    op.execute("ALTER TABLE outreach_messages FORCE ROW LEVEL SECURITY")

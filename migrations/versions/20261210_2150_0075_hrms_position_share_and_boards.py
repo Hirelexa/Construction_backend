@@ -18,6 +18,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # Backfill and constraints validate existing rows, so bypass forced RLS as the owner.
+    op.execute("ALTER TABLE positions NO FORCE ROW LEVEL SECURITY")
     op.add_column("positions", sa.Column("share_token", sa.Text(), nullable=True))
     op.execute(
         "UPDATE positions SET share_token = replace(gen_random_uuid()::text, '-', '') "
@@ -35,6 +37,7 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
+    op.execute("ALTER TABLE positions FORCE ROW LEVEL SECURITY")
     op.add_column(
         "positions",
         sa.Column(
