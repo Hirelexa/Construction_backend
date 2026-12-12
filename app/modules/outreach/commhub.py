@@ -204,7 +204,7 @@ class CommHubService:
     ) -> Page[CallLogOut]:
         org = auth.organization.id
         await self._assert_project(org, project_id)
-        stmt: Select[tuple[CallLog]] = select(CallLog).where(
+        stmt: Select[CallLog] = select(CallLog).where(
             CallLog.organization_id == org,
             CallLog.project_id == project_id,
         )
