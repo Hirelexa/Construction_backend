@@ -24,6 +24,7 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
@@ -188,6 +189,9 @@ class Opportunity(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     expected_close_date: Mapped[date | None] = mapped_column(Date)
     lost_reason: Mapped[str | None] = mapped_column(String(200))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_trigger: Mapped[str] = mapped_column(
+        String(30), server_default="manual", default="manual"
+    )
     created_by: Mapped[uuid.UUID | None] = _user()
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
 
@@ -261,6 +265,41 @@ class SiteVisit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     outcome_note: Mapped[str | None] = mapped_column(String(500))
     created_by: Mapped[uuid.UUID | None] = _user()
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    opportunity_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("opportunities.id", ondelete="SET NULL")
+    )
+    visit_type: Mapped[str] = mapped_column(String(20), server_default="first", default="first")
+    reschedule_count: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    check_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    check_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    check_in_meta: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    feedback_rating: Mapped[int | None] = mapped_column(SmallInteger)
+
+
+class OpportunityNegotiation(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "opportunity_negotiations"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    opportunity_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("opportunities.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    cost_sheet_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    requested_discount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal("0")
+    )
+    approved_discount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    status: Mapped[str] = mapped_column(String(24), server_default="pending", default="pending")
+    approver_id: Mapped[uuid.UUID | None] = _user()
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 _TOTAL = (
@@ -445,6 +484,22 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     terms_snapshot: Mapped[list[Any] | None] = mapped_column(JSONB(none_as_null=True))
     cancellation_charge: Mapped[Decimal | None] = mapped_column(MONEY)
+    workflow_step: Mapped[str] = mapped_column(
+        String(40), server_default="temp_reserve", default="temp_reserve"
+    )
+    booking_approval_status: Mapped[str] = mapped_column(
+        String(24), server_default="pending", default="pending"
+    )
+    approved_by: Mapped[uuid.UUID | None] = _user()
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    aos_registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    aos_document_number: Mapped[str | None] = mapped_column(String(80))
+    sale_deed_registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sale_deed_number: Mapped[str | None] = mapped_column(String(80))
+    handover_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    handover_checklist: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
     created_by: Mapped[uuid.UUID | None] = _user()
     version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
 

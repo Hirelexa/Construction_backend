@@ -1,9 +1,10 @@
 """HTTP endpoints for HRMS shifts, rosters, leave, timesheets, payroll and appraisals."""
 
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
@@ -22,6 +23,11 @@ from app.modules.hrms.ops_schemas import (
     BiometricSyncBatchCreate,
     BiometricSyncBatchRead,
     GhostSignalsOut,
+    HolidayCreate,
+    HolidayRead,
+    LeaveAdjustmentCreate,
+    LeaveAdjustmentRead,
+    LeaveBalanceRow,
     LeavePolicyCreate,
     LeavePolicyRead,
     LeaveRequestCreate,
@@ -49,6 +55,7 @@ from app.modules.hrms.ops_schemas import (
     TimesheetStatusUpdate,
 )
 from app.modules.hrms.ops_service import HrmsOpsService
+from app.modules.hrms.scope import site_scope
 
 ops_router = APIRouter(
     responses={
@@ -234,14 +241,35 @@ async def list_leave_requests(
     service: OpsServiceDep,
     auth: CurrentAuth,
     caller: Annotated[
-        ModuleCaller, require_module_caller("hrms", "hrms:view", "hrms:leave_own", any_of=True)
+        ModuleCaller,
+        require_module_caller(
+            "hrms", "hrms:view", "hrms:leave_own", "hrms:team_leave_approve", any_of=True
+        ),
     ],
     leave_status: Annotated[LeaveStatus | None, Query(alias="status")] = None,
+    scope: str | None = None,
 ) -> Page[LeaveRequestRead]:
-    # The HRMS role decides: someone who manages leave sees everyone's, others only their own.
-    if caller.can("hrms:leave"):
+    # The HRMS role decides: someone who manages leave sees everyone's, team approvers see their
+    # scoped team/projects (excluding self), and employees see only their own.
+    if caller.can("hrms:leave") and scope != "own":
         rows, total = await service.list_leave_requests(
             auth.organization.id, status=leave_status, limit=page.limit, offset=page.offset
+        )
+    elif caller.can("hrms:team_leave_approve") and scope != "own":
+        s = await site_scope(service.session, caller)
+        caller_emp = await service.repo.employee_for_user(auth.organization.id, auth.user.id)
+        emp_ids = await service.repo.scoped_employee_ids(
+            auth.organization.id,
+            caller_emp.id if caller_emp is not None else None,
+            s.project_ids(),
+        )
+        rows, total = await service.repo.list_scoped_leave_requests(
+            auth.organization.id,
+            employee_ids=emp_ids,
+            exclude_user_id=auth.user.id,
+            status=leave_status,
+            limit=page.limit,
+            offset=page.offset,
         )
     else:
         rows, total = await service.list_my_leave_requests(
@@ -257,14 +285,111 @@ async def list_leave_requests(
 @ops_router.patch(
     "/leave/requests/{request_id}",
     response_model=LeaveRequestRead,
-    dependencies=[LeaveWriter],
     responses=NOT_FOUND,
 )
 async def review_leave_request(
-    request_id: uuid.UUID, data: LeaveReview, service: OpsServiceDep, auth: CurrentAuth
+    request_id: uuid.UUID,
+    data: LeaveReview,
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    caller: Annotated[
+        ModuleCaller,
+        require_module_caller("hrms", "hrms:leave", "hrms:team_leave_approve", any_of=True),
+    ],
 ) -> LeaveRequestRead:
+    scoped_ids: set[uuid.UUID] | None = None
+    if not caller.can("hrms:leave"):
+        s = await site_scope(service.session, caller)
+        caller_emp = await service.repo.employee_for_user(auth.organization.id, auth.user.id)
+        scoped_ids = await service.repo.scoped_employee_ids(
+            auth.organization.id,
+            caller_emp.id if caller_emp is not None else None,
+            s.project_ids(),
+        )
     return LeaveRequestRead.model_validate(
-        await service.review_leave_request(auth.organization.id, auth.user.id, request_id, data)
+        await service.review_leave_request(
+            auth.organization.id,
+            auth.user.id,
+            request_id,
+            data,
+            scoped_employee_ids=scoped_ids,
+        )
+    )
+
+
+@ops_router.get(
+    "/holidays",
+    response_model=list[HolidayRead],
+    dependencies=[
+        require_module_caller(
+            "hrms",
+            "hrms:view",
+            "hrms:leave",
+            "hrms:leave_own",
+            "hrms:team_leave_approve",
+            any_of=True,
+        )
+    ],
+)
+async def list_holidays(
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    year: int | None = None,
+    project_id: uuid.UUID | None = None,
+) -> list[HolidayRead]:
+    rows = await service.list_holidays(auth.organization.id, year=year, project_id=project_id)
+    return [HolidayRead.model_validate(r) for r in rows]
+
+
+@ops_router.post(
+    "/holidays",
+    response_model=HolidayRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[LeaveWriter],
+)
+async def create_holiday(
+    data: HolidayCreate, service: OpsServiceDep, auth: CurrentAuth
+) -> HolidayRead:
+    return HolidayRead.model_validate(await service.create_holiday(auth.organization.id, data))
+
+
+@ops_router.delete(
+    "/holidays/{holiday_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[LeaveWriter],
+    responses=NOT_FOUND,
+)
+async def delete_holiday(
+    holiday_id: uuid.UUID, service: OpsServiceDep, auth: CurrentAuth
+) -> Response:
+    await service.delete_holiday(auth.organization.id, holiday_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@ops_router.get("/leave/balances", response_model=list[LeaveBalanceRow], dependencies=[Viewer])
+async def list_leave_balances(
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    year: int | None = None,
+    employee_id: uuid.UUID | None = None,
+) -> list[LeaveBalanceRow]:
+    target_year = year or datetime.now(tz=UTC).date().year
+    return await service.compute_leave_balances(
+        auth.organization.id, year=target_year, employee_id=employee_id
+    )
+
+
+@ops_router.post(
+    "/leave/adjustments",
+    response_model=LeaveAdjustmentRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[LeaveWriter],
+)
+async def create_leave_adjustment(
+    data: LeaveAdjustmentCreate, service: OpsServiceDep, auth: CurrentAuth
+) -> LeaveAdjustmentRead:
+    return LeaveAdjustmentRead.model_validate(
+        await service.create_leave_adjustment(auth.organization.id, auth.user.id, data)
     )
 
 
@@ -284,36 +409,59 @@ async def create_timesheet(
     return TimesheetRead.model_validate(await service.create_timesheet(auth.organization.id, data))
 
 
-@ops_router.get("/timesheets", response_model=Page[TimesheetRead], dependencies=[Viewer])
+@ops_router.get("/timesheets", response_model=Page[TimesheetRead])
 async def list_timesheets(
     page: PageQuery,
     service: OpsServiceDep,
     auth: CurrentAuth,
+    caller: Annotated[
+        ModuleCaller,
+        require_module_caller("hrms", "hrms:view", "hrms:timesheet_approve", any_of=True),
+    ],
     project_id: uuid.UUID | None = None,
     ts_status: Annotated[TimesheetStatus | None, Query(alias="status")] = None,
 ) -> Page[TimesheetRead]:
-    rows, total = await service.list_timesheets(
+    scoped_projects: set[uuid.UUID] | None = None
+    if not caller.can("hrms:view"):
+        s = await site_scope(service.session, caller)
+        scoped_projects = s.project_ids()
+    items, total = await service.list_timesheets(
         auth.organization.id,
         project_id=project_id,
         status=ts_status,
         limit=page.limit,
         offset=page.offset,
+        scoped_project_ids=scoped_projects,
     )
-    return _page(rows, total, page.limit, page.offset, TimesheetRead)
+    return Page(items=items, total=total, limit=page.limit, offset=page.offset)
 
 
 @ops_router.patch(
     "/timesheets/{timesheet_id}",
     response_model=TimesheetRead,
-    dependencies=[ShiftsWriter],
     responses=NOT_FOUND,
 )
 async def update_timesheet_status(
-    timesheet_id: uuid.UUID, data: TimesheetStatusUpdate, service: OpsServiceDep, auth: CurrentAuth
+    timesheet_id: uuid.UUID,
+    data: TimesheetStatusUpdate,
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    caller: Annotated[
+        ModuleCaller,
+        require_module_caller("hrms", "hrms:shifts", "hrms:timesheet_approve", any_of=True),
+    ],
 ) -> TimesheetRead:
+    scoped_projects: set[uuid.UUID] | None = None
+    if not caller.can("hrms:shifts"):
+        s = await site_scope(service.session, caller)
+        scoped_projects = s.project_ids()
     return TimesheetRead.model_validate(
         await service.update_timesheet_status(
-            auth.organization.id, auth.user.id, timesheet_id, data
+            auth.organization.id,
+            auth.user.id,
+            timesheet_id,
+            data,
+            scoped_project_ids=scoped_projects,
         )
     )
 

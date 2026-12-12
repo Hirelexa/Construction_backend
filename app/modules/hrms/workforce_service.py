@@ -1,20 +1,21 @@
 """Rules and transaction boundaries for trades, workers, work orders, rates and allocations."""
 
+import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.hrms.audit import Audit
-from app.modules.hrms.labour_safety_models import MusterRoll
+from app.modules.hrms.labour_safety_models import LabourContractor, MusterRoll
 from app.modules.hrms.scope import SiteScope
 from app.modules.hrms.sealed import FieldVault, SealedError
-from app.modules.hrms.site_models import WorkerAttendance
+from app.modules.hrms.site_models import ConstructionActivity, SiteLocation, WorkerAttendance
 from app.modules.hrms.workforce_models import (
     ContractorWorker,
     ContractorWorkerDocument,
@@ -26,6 +27,7 @@ from app.modules.hrms.workforce_models import (
 from app.modules.hrms.workforce_repository import WorkforceRepository
 from app.modules.hrms.workforce_schemas import (
     AllocationCreate,
+    AllocationUpdate,
     DocumentCreate,
     InboxCounts,
     RateCreate,
@@ -55,6 +57,40 @@ WORKER_TRANSITIONS: dict[str, tuple[tuple[str, ...], str, str]] = {
     ),
 }
 EXPIRY_WARNING_DAYS = 30
+
+
+def worker_matches(search: str) -> ColumnElement[bool]:
+    """A worker whose name or code contains ``search``, or whose mobile does when ``search`` looks
+    like a phone number (typed with spaces or dashes is fine; a code like W-000012 is not one)."""
+    like = f"%{search.strip()}%"
+    matches = [ContractorWorker.full_name.ilike(like), ContractorWorker.worker_code.ilike(like)]
+    digits = "".join(ch for ch in search if ch.isdigit())
+    if len(digits) >= 4 and re.fullmatch(r"[\d\s+\-().]+", search.strip()):
+        matches.append(ContractorWorker.mobile.like(f"%{digits}%"))
+    return or_(*matches)
+
+
+async def document_compliance(
+    repo: WorkforceRepository, org: uuid.UUID, worker_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """Each worker's documents: ``missing``, ``expired``, ``pending`` (awaiting HR) or
+    ``compliant``."""
+    today = datetime.now(UTC).date()
+    docs: dict[uuid.UUID, list[ContractorWorkerDocument]] = {}
+    for doc in await repo.documents_of(org, worker_ids):
+        docs.setdefault(doc.worker_id, []).append(doc)
+    result: dict[uuid.UUID, str] = {}
+    for worker_id in worker_ids:
+        items = docs.get(worker_id, [])
+        if not items:
+            result[worker_id] = "missing"
+        elif any(d.expiry_date is not None and d.expiry_date < today for d in items):
+            result[worker_id] = "expired"
+        elif any(d.verification_status != "verified" for d in items):
+            result[worker_id] = "pending"
+        else:
+            result[worker_id] = "compliant"
+    return result
 
 
 class WorkforceService:
@@ -99,6 +135,28 @@ class WorkforceService:
             offset,
         )
 
+    async def list_contractor_options(
+        self,
+        org: uuid.UUID,
+        *,
+        contractor_ids: set[uuid.UUID] | None,
+        contractor_status: str | None = None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[LabourContractor], int]:
+        filters: list[ColumnElement[bool]] = [LabourContractor.organization_id == org]
+        if contractor_ids is not None:
+            filters.append(LabourContractor.id.in_(contractor_ids) if contractor_ids else false())
+        if contractor_status is not None:
+            filters.append(LabourContractor.status == contractor_status)
+        return await self.repo.page(
+            LabourContractor,
+            filters,
+            [LabourContractor.status, LabourContractor.name],
+            limit,
+            offset,
+        )
+
     # ---- workers -------------------------------------------------------------------------------
 
     async def create_worker(
@@ -112,7 +170,7 @@ class WorkforceService:
     ) -> ContractorWorker:
         if await self.repo.contractor(org, data.contractor_id) is None:
             raise NotFoundError("Contractor not found.")
-        if await self.repo.get(Trade, org, data.trade_id) is None:
+        if data.trade_id is not None and await self.repo.get(Trade, org, data.trade_id) is None:
             raise NotFoundError("Trade not found.")
         if data.mobile and await self.repo.worker_by_mobile(org, data.mobile):
             raise ConflictError("A worker with this mobile number already exists.")
@@ -172,8 +230,18 @@ class WorkforceService:
         if contractors is not None and row.status not in ("pending_verification", "active"):
             raise ConflictError("This worker's details can no longer be changed.")
         changes = data.model_dump(exclude_unset=True)
-        if "trade_id" in changes and await self.repo.get(Trade, org, changes["trade_id"]) is None:
-            raise NotFoundError("Trade not found.")
+        if changes.get("custom_trade_name") is not None:
+            row.trade_id = None
+            row.custom_trade_name = " ".join(changes["custom_trade_name"].split())
+            changes.pop("trade_id", None)
+            changes.pop("custom_trade_name")
+        elif "trade_id" in changes:
+            trade_id = changes.pop("trade_id")
+            if trade_id is None or await self.repo.get(Trade, org, trade_id) is None:
+                raise NotFoundError("Trade not found.")
+            row.trade_id = trade_id
+            row.custom_trade_name = None
+            changes.pop("custom_trade_name", None)
         if (
             changes.get("mobile")
             and changes["mobile"] != row.mobile
@@ -216,22 +284,7 @@ class WorkforceService:
         self, org: uuid.UUID, worker_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, str]:
         """``missing``, ``expired``, ``pending`` (awaiting HR) or ``compliant``."""
-        today = datetime.now(UTC).date()
-        docs: dict[uuid.UUID, list[ContractorWorkerDocument]] = {}
-        for doc in await self.repo.documents_of(org, worker_ids):
-            docs.setdefault(doc.worker_id, []).append(doc)
-        result: dict[uuid.UUID, str] = {}
-        for worker_id in worker_ids:
-            items = docs.get(worker_id, [])
-            if not items:
-                result[worker_id] = "missing"
-            elif any(d.expiry_date is not None and d.expiry_date < today for d in items):
-                result[worker_id] = "expired"
-            elif any(d.verification_status != "verified" for d in items):
-                result[worker_id] = "pending"
-            else:
-                result[worker_id] = "compliant"
-        return result
+        return await document_compliance(self.repo, org, worker_ids)
 
     async def add_document(
         self,
@@ -311,13 +364,8 @@ class WorkforceService:
             filters.append(ContractorWorker.contractor_id == contractor_id)
         if status:
             filters.append(ContractorWorker.status == status)
-        if search:
-            like = f"%{search.strip()}%"
-            filters.append(
-                or_(
-                    ContractorWorker.full_name.ilike(like), ContractorWorker.worker_code.ilike(like)
-                )
-            )
+        if search and search.strip():
+            filters.append(worker_matches(search))
         return await self.repo.page(
             ContractorWorker, filters, [ContractorWorker.worker_code.desc()], limit, offset
         )
@@ -334,14 +382,56 @@ class WorkforceService:
         row = await self.get_worker(org, worker_id)
         if row.status != "pending_verification":
             raise ConflictError("Only a worker pending verification can be verified or rejected.")
+        proposed_trade = row.custom_trade_name
+        if approve and row.trade_id is None:
+            if proposed_trade is None:
+                raise ConflictError("A trade must be assigned before the worker can be verified.")
+            row.trade_id = (await self._approve_custom_trade(org, proposed_trade)).id
+            row.custom_trade_name = None
         row.status = "active" if approve else "blocked"
         row.verified_by = account_id
         row.verified_at = datetime.now(UTC)
         await audit(
-            "Worker verified" if approve else "Worker rejected", row.worker_code, row.id, "worker"
+            "Worker verified" if approve else "Worker rejected",
+            (
+                f"{row.worker_code}; approved custom trade: {proposed_trade}"
+                if approve and proposed_trade
+                else row.worker_code
+            ),
+            row.id,
+            "worker",
         )
         await self.session.commit()
         return row
+
+    async def _approve_custom_trade(self, org: uuid.UUID, name: str) -> Trade:
+        normalized_name = " ".join(name.split())
+        trade = await self.session.scalar(
+            select(Trade).where(
+                Trade.organization_id == org,
+                func.lower(func.trim(Trade.name)) == normalized_name.casefold(),
+                Trade.status == "active",
+            )
+        )
+        if trade is not None:
+            return trade
+        trade = await self.session.scalar(
+            select(Trade).where(
+                Trade.organization_id == org,
+                func.lower(func.trim(Trade.name)) == normalized_name.casefold(),
+            )
+        )
+        if trade is not None:
+            trade.status = "active"
+            return trade
+        trade = Trade(
+            organization_id=org,
+            code=f"CUSTOM-{uuid.uuid4().hex[:12].upper()}",
+            name=normalized_name,
+        )
+        self.session.add(trade)
+        await self.session.flush()
+        return trade
 
     # ---- work orders and rates -----------------------------------------------------------------
 
@@ -526,6 +616,13 @@ class WorkforceService:
             work_order.end_date is not None and data.start_date > work_order.end_date
         ):
             raise UnprocessableError("The allocation starts outside the work order's dates.")
+        await self._validate_allocation_defaults(
+            org,
+            project_id=work_order.project_id,
+            work_site_id=data.work_site_id,
+            activity_id=data.default_activity_id,
+            location_id=data.default_location_id,
+        )
         overridden = False
         if work_order.authorised_manpower and (
             await self.repo.active_allocation_count(org, work_order.id)
@@ -577,6 +674,72 @@ class WorkforceService:
         row.end_date = end_date
         row.status = "ended"
         await audit("Allocation ended", str(end_date), row.id, "allocation")
+        await self.session.commit()
+        return row
+
+    async def _validate_allocation_defaults(
+        self,
+        org: uuid.UUID,
+        *,
+        project_id: uuid.UUID,
+        work_site_id: uuid.UUID | None,
+        activity_id: uuid.UUID | None,
+        location_id: uuid.UUID | None,
+    ) -> None:
+        if activity_id is not None:
+            activity = await self.session.scalar(
+                select(ConstructionActivity).where(
+                    ConstructionActivity.id == activity_id,
+                    ConstructionActivity.organization_id == org,
+                    ConstructionActivity.project_id == project_id,
+                    ConstructionActivity.status == "active",
+                )
+            )
+            if activity is None:
+                raise UnprocessableError(
+                    "The selected activity is not active for this work order's project."
+                )
+        if location_id is not None:
+            location = await self.session.scalar(
+                select(SiteLocation).where(
+                    SiteLocation.id == location_id,
+                    SiteLocation.organization_id == org,
+                )
+            )
+            if location is None or (
+                work_site_id is not None and location.work_site_id != work_site_id
+            ):
+                raise UnprocessableError(
+                    "The selected location does not belong to the deployment's work site."
+                )
+
+    async def update_allocation_defaults(
+        self,
+        org: uuid.UUID,
+        allocation_id: uuid.UUID,
+        data: AllocationUpdate,
+        audit: Audit,
+        *,
+        scope: SiteScope,
+    ) -> WorkerAllocation:
+        row = await self.repo.get(WorkerAllocation, org, allocation_id)
+        if row is None or not scope.allows(row.project_id, row.work_site_id):
+            raise NotFoundError("Allocation not found.")
+        if row.status != "active":
+            raise ConflictError("Only active deployments can be updated.")
+        changes = data.model_dump(exclude_unset=True)
+        activity_id = changes.get("default_activity_id", row.default_activity_id)
+        location_id = changes.get("default_location_id", row.default_location_id)
+        await self._validate_allocation_defaults(
+            org,
+            project_id=row.project_id,
+            work_site_id=row.work_site_id,
+            activity_id=activity_id,
+            location_id=location_id,
+        )
+        for field, value in changes.items():
+            setattr(row, field, value)
+        await audit("Deployment activity updated", str(row.id), row.id, "allocation")
         await self.session.commit()
         return row
 

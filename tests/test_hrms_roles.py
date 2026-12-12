@@ -33,6 +33,8 @@ def test_site_contractor_and_employee_roles_do_not_hold_view() -> None:
 def test_the_site_manager_records_attendance_but_cannot_verify_or_lock() -> None:
     sm = role("site_manager")
     assert {"hrms:attendance_record", "hrms:muster_generate", "hrms:overtime_approve"} <= sm
+    assert "hrms:leave_own" in sm
+    assert "hrms:attendance_view_own" not in sm
     assert not sm & {"hrms:muster_verify", "hrms:muster_lock", "hrms:wage_rate_view"}
 
 
@@ -47,3 +49,16 @@ def test_hr_manager_keeps_every_existing_key_and_verifies_and_locks() -> None:
     assert {"hrms:view", "hrms:manage", "hrms:payroll", "hrms:leave"} <= hr
     assert {"hrms:worker_verify", "hrms:muster_verify", "hrms:muster_lock"} <= hr
     assert "hrms:attendance_record" not in hr  # HR audits, the Site Manager records
+
+
+def test_hr_plans_manpower_and_the_site_manager_only_requests_it() -> None:
+    assert {"hrms:manpower_plan", "hrms:manpower_request"} <= role("hr_manager")
+    assert "hrms:manpower_request" in role("site_manager")
+    assert "hrms:manpower_plan" not in role("site_manager")
+    for key in ("contractor", "employee"):
+        assert not role(key) & {"hrms:manpower_plan", "hrms:manpower_request"}, key
+
+
+def test_safety_clearances_belong_to_hr_and_the_site_manager() -> None:
+    holders = {r.key for r in HRMS_DEFAULT_ROLES if "hrms:clearance_manage" in r.permissions}
+    assert holders == {"hr_manager", "site_manager"}

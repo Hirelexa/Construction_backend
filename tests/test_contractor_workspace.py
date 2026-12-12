@@ -64,6 +64,69 @@ def back_to(client: AsyncClient, headers: dict[str, str]) -> None:
     client.headers.update(headers)
 
 
+async def test_contractor_worker_pages_allow_unset_trade_and_skill_fields(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    world = await build_world(client, allocate=False)
+    await link_contractor(client, session, world.contractor["id"])
+    await as_contractor(client)
+
+    trades = await client.get(f"{C}/trades")
+    assert trades.status_code == 200, trades.text
+    trade = next(item for item in trades.json() if item["id"] == world.trade["id"])
+    assert trade["skill_category"] is None
+
+    workers = await client.get(f"{C}/workers?limit=100")
+    assert workers.status_code == 200, workers.text
+    worker = next(item for item in workers.json()["items"] if item["id"] == world.worker["id"])
+    assert worker["skill_level"] is None
+
+
+async def test_custom_trade_is_available_only_after_hr_verifies_worker(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    world = await build_world(client, allocate=False)
+    await link_contractor(client, session, world.contractor["id"])
+    admin_headers = await as_contractor(client)
+
+    response = await client.post(
+        f"{C}/workers",
+        json={
+            "contractor_id": world.contractor["id"],
+            "full_name": "Mina Thomas",
+            "trade_id": None,
+            "custom_trade_name": "Tile setter",
+            "skill_level": "semi-skilled",
+        },
+    )
+    assert response.status_code == 201, response.text
+    worker = response.json()
+    assert worker["trade_id"] is None
+    assert worker["trade_name"] == "Tile setter"
+    assert worker["status"] == "pending_verification"
+    listed_workers = (await client.get(f"{C}/workers?limit=100")).json()["items"]
+    listed_worker = next(item for item in listed_workers if item["id"] == worker["id"])
+    assert listed_worker["trade_name"] == "Tile setter"
+    trades_before = (await client.get(f"{C}/trades")).json()
+    assert all(trade["name"] != "Tile setter" for trade in trades_before)
+
+    back_to(client, admin_headers)
+    notifications = await client.get("/api/v1/notifications")
+    assert notifications.status_code == 200, notifications.text
+    assert any(
+        item["kind"] == "worker_submitted"
+        and item["link"] == "/hrms/workforce"
+        and "Mina Thomas" in (item["body"] or "")
+        for item in notifications.json()["items"]
+    )
+    verified = await post(client, f"{WF}/workers/{worker['id']}/verify", {}, 200)
+    assert verified["status"] == "active"
+    assert verified["trade_id"] is not None
+    assert verified["custom_trade_name"] is None
+    trades_after = (await client.get(f"{WF}/trades?limit=100")).json()["items"]
+    assert any(trade["name"] == "Tile setter" for trade in trades_after)
+
+
 async def second_worker(
     client: AsyncClient, world: World, name: str = "Mohan Lal"
 ) -> dict[str, Any]:

@@ -6,6 +6,7 @@ through a status change that records the day. Recruitment turns a position into 
 hired candidate becomes an employee in the same step.
 """
 
+import base64
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -16,7 +17,7 @@ from app.modules.auth.dependencies import AuthContext, ClientInfo, ensure_org_or
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.service import AuditContext
 from app.modules.hrms.base import HrmsBase
-from app.modules.hrms.models import Candidate, Department, Employee, Position
+from app.modules.hrms.models import Candidate, Department, Employee, EmployeeHistory, Position
 from app.modules.hrms.repository import EmployeeFilters, Row
 from app.modules.hrms.schemas import (
     CandidateCreate,
@@ -30,7 +31,9 @@ from app.modules.hrms.schemas import (
     DepartmentUpdate,
     EmployeeCreate,
     EmployeeDetail,
+    EmployeeHistoryOut,
     EmployeePage,
+    EmployeeRevealResponse,
     EmployeeRow,
     EmployeeStatusChange,
     EmployeeUpdate,
@@ -38,11 +41,25 @@ from app.modules.hrms.schemas import (
     PositionCreate,
     PositionOut,
     PositionUpdate,
+    PublicApplyResponse,
+    PublicCandidateApply,
+    PublicPositionRead,
 )
+from app.modules.hrms.sealed import FieldVault, SealedError
 
 CODE_PREFIX = "EMP-"
 # Fields a person may clear with ``null``; the rest must always hold a value.
 EMPLOYEE_REQUIRED = {"full_name", "employment_type", "worker_kind", "joined_on"}
+TRACKED_HISTORY_FIELDS = (
+    "designation",
+    "department_id",
+    "grade",
+    "status",
+    "employment_type",
+    "worker_kind",
+    "manager_id",
+    "probation_end_date",
+)
 
 
 def _today() -> date:
@@ -187,6 +204,100 @@ class HrmsService(HrmsBase):
             raise NotFoundError("Employee not found.")
         return EmployeeDetail.model_validate(dict(row))
 
+    async def employee_history(
+        self, ctx: AuthContext, employee_id: uuid.UUID
+    ) -> list[EmployeeHistoryOut]:
+        org = ctx.organization.id
+        if await self.repo.employee(org, employee_id) is None:
+            raise NotFoundError("Employee not found.")
+        rows = await self.repo.employee_history(org, employee_id)
+        return [EmployeeHistoryOut.model_validate(r) for r in rows]
+
+    @staticmethod
+    def apply_sealed_fields(
+        employee: Employee,
+        vault: FieldVault,
+        *,
+        pan: str | None = None,
+        pan_sent: bool = False,
+        bank_account: str | None = None,
+        bank_sent: bool = False,
+    ) -> None:
+        if pan_sent:
+            if pan:
+                try:
+                    sealed = vault.seal("employee.pan", pan)
+                except SealedError as exc:
+                    raise UnprocessableError(str(exc)) from exc
+                employee.pan_encrypted = sealed.encrypted
+                employee.pan_key_id = sealed.key_id
+                employee.pan_hash = sealed.digest
+                employee.pan_last4 = sealed.last4
+            else:
+                employee.pan_encrypted = None
+                employee.pan_key_id = None
+                employee.pan_hash = None
+                employee.pan_last4 = None
+        if bank_sent:
+            if bank_account:
+                try:
+                    sealed = vault.seal("employee.bank_account", bank_account)
+                except SealedError as exc:
+                    raise UnprocessableError(str(exc)) from exc
+                employee.bank_account_encrypted = sealed.encrypted
+                employee.bank_account_key_id = sealed.key_id
+                employee.bank_account_hash = sealed.digest
+                employee.bank_account_last4 = sealed.last4
+            else:
+                employee.bank_account_encrypted = None
+                employee.bank_account_key_id = None
+                employee.bank_account_hash = None
+                employee.bank_account_last4 = None
+
+    async def reveal_sensitive(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        employee_id: uuid.UUID,
+        field: str,
+        reason: str,
+        vault: FieldVault,
+    ) -> EmployeeRevealResponse:
+        org = ctx.organization.id
+        employee = await self.repo.employee(org, employee_id)
+        if employee is None:
+            raise NotFoundError("Employee not found.")
+        if field == "pan":
+            if employee.pan_encrypted is None or employee.pan_key_id is None:
+                raise NotFoundError("PAN is not recorded for this employee.")
+            try:
+                value = vault.open("employee.pan", employee.pan_encrypted, employee.pan_key_id)
+            except SealedError as exc:
+                raise UnprocessableError(str(exc)) from exc
+            out = EmployeeRevealResponse(field="pan", value=value)
+        else:
+            if employee.bank_account_encrypted is None or employee.bank_account_key_id is None:
+                raise NotFoundError("Bank account is not recorded for this employee.")
+            try:
+                value = vault.open(
+                    "employee.bank_account",
+                    employee.bank_account_encrypted,
+                    employee.bank_account_key_id,
+                )
+            except SealedError as exc:
+                raise UnprocessableError(str(exc)) from exc
+            out = EmployeeRevealResponse(field="bank_account", value=value)
+        await self._audit(
+            ctx,
+            client,
+            "Employee sensitive field revealed",
+            f"{employee.employee_code} ({field}): {reason}",
+            employee.id,
+            "employee",
+        )
+        await self._commit()
+        return out
+
     async def _check_links(
         self,
         org: uuid.UUID,
@@ -304,6 +415,7 @@ class HrmsService(HrmsBase):
         data: EmployeeCreate,
         *,
         invitations: InvitationService | None = None,
+        vault: FieldVault | None = None,
     ) -> tuple[EmployeeDetail, Email | None]:
         org = ctx.organization.id
         await self._check_links(
@@ -327,9 +439,33 @@ class HrmsService(HrmsBase):
             invitations=invitations,
         )
         employee = await self._new_employee(
-            ctx, data.model_dump(exclude={"invite_module_role_id", "project_ids"})
+            ctx,
+            data.model_dump(
+                exclude={"invite_module_role_id", "project_ids", "pan", "bank_account"}
+            ),
         )
+        if vault is not None and (data.pan is not None or data.bank_account is not None):
+            self.apply_sealed_fields(
+                employee,
+                vault,
+                pan=data.pan,
+                pan_sent=data.pan is not None,
+                bank_account=data.bank_account,
+                bank_sent=data.bank_account is not None,
+            )
         await self.repo.set_employee_projects(org, employee.id, data.project_ids)
+        self.session.add(
+            EmployeeHistory(
+                organization_id=org,
+                employee_id=employee.id,
+                event_type="joined",
+                field_name="status",
+                previous_value=None,
+                new_value=employee.status,
+                effective_date=employee.joined_on,
+                changed_by=ctx.user.id,
+            )
+        )
         await self._audit(
             ctx,
             client,
@@ -349,6 +485,7 @@ class HrmsService(HrmsBase):
         data: EmployeeUpdate,
         *,
         invitations: InvitationService | None = None,
+        vault: FieldVault | None = None,
     ) -> tuple[EmployeeDetail, Email | None]:
         org = ctx.organization.id
         employee = await self.repo.employee(org, employee_id)
@@ -371,10 +508,35 @@ class HrmsService(HrmsBase):
         if employee.exited_on is not None and joined > employee.exited_on:
             raise UnprocessableError("The joining date is after the exit date.")
         for name, value in changes.items():
-            if name != "project_ids":
-                setattr(employee, name, value)
+            if name in ("project_ids", "pan", "bank_account"):
+                continue
+            if name in TRACKED_HISTORY_FIELDS:
+                prev = getattr(employee, name)
+                if prev != value:
+                    self.session.add(
+                        EmployeeHistory(
+                            organization_id=org,
+                            employee_id=employee.id,
+                            event_type="updated",
+                            field_name=name,
+                            previous_value=str(prev) if prev is not None else None,
+                            new_value=str(value) if value is not None else None,
+                            effective_date=_today(),
+                            changed_by=ctx.user.id,
+                        )
+                    )
+            setattr(employee, name, value)
         if "project_ids" in sent:
             await self.repo.set_employee_projects(org, employee.id, changes["project_ids"] or [])
+        if vault is not None and ("pan" in sent or "bank_account" in sent):
+            self.apply_sealed_fields(
+                employee,
+                vault,
+                pan=changes.get("pan"),
+                pan_sent="pan" in sent,
+                bank_account=changes.get("bank_account"),
+                bank_sent="bank_account" in sent,
+            )
         await self._flush()
         if data.invite_module_role_id is not None and employee.status == "exited":
             raise UnprocessableError("An employee who has left cannot be invited.")
@@ -411,6 +573,19 @@ class HrmsService(HrmsBase):
             raise NotFoundError("Employee not found.")
         if data.status == employee.status:
             raise ConflictError(f"The employee is already {employee.status.replace('_', ' ')}.")
+        prev_status = employee.status
+        self.session.add(
+            EmployeeHistory(
+                organization_id=org,
+                employee_id=employee.id,
+                event_type="status_change",
+                field_name="status",
+                previous_value=prev_status,
+                new_value=data.status,
+                effective_date=data.exited_on or _today(),
+                changed_by=ctx.user.id,
+            )
+        )
         if data.status == "exited":
             left = data.exited_on or _today()
             if left < employee.joined_on:
@@ -472,6 +647,9 @@ class HrmsService(HrmsBase):
             openings=data.openings,
             employment_type=data.employment_type,
             description=data.description,
+            job_boards=list(data.job_boards),
+            board_statuses={b: "pending_api_config" for b in data.job_boards},
+            application_questions=[q.model_dump() for q in data.application_questions],
             created_by=ctx.user.id,
             opened_on=_today(),
         )
@@ -510,6 +688,15 @@ class HrmsService(HrmsBase):
                 setattr(position, name, getattr(data, name))
         if "project_ids" in sent:
             await self.repo.set_position_projects(org, position.id, data.project_ids or [])
+        if "job_boards" in sent:
+            boards = [str(b) for b in (data.job_boards or [])]
+            position.job_boards = boards
+            existing_statuses = dict(position.board_statuses or {})
+            position.board_statuses = {
+                b: existing_statuses.get(b, "pending_api_config") for b in boards
+            }
+        if "application_questions" in sent and data.application_questions is not None:
+            position.application_questions = [q.model_dump() for q in data.application_questions]
         if "openings" in sent and data.openings is not None:
             if data.openings < hired:
                 raise UnprocessableError(f"{hired} people are already hired for this position.")
@@ -560,6 +747,122 @@ class HrmsService(HrmsBase):
         if row is None:
             raise NotFoundError("Candidate not found.")
         return CandidateOut.model_validate(dict(row))
+
+    async def publish_position(
+        self,
+        ctx: AuthContext,
+        client: ClientInfo,
+        position_id: uuid.UUID,
+        boards: list[str],
+    ) -> PositionOut:
+        org = ctx.organization.id
+        position = await self.repo.position(org, position_id)
+        if position is None:
+            raise NotFoundError("Position not found.")
+        merged = list(dict.fromkeys([*(position.job_boards or []), *boards]))
+        statuses = dict(position.board_statuses or {})
+        for b in boards:
+            statuses[b] = "pending_api_config"
+        position.job_boards = merged
+        position.board_statuses = statuses
+        await self._audit(
+            ctx,
+            client,
+            "Position job boards queued",
+            f"{position.title}: {', '.join(boards)}",
+            position.id,
+            "position",
+        )
+        await self._commit()
+        return await self._position_out(org, position.id)
+
+    async def public_position(self, share_token: str) -> PublicPositionRead:
+        row = await self.repo.public_position_by_token(share_token)
+        if row is None:
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        m = dict(row)
+        if m.get("status") != "open":
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        return PublicPositionRead.model_validate(m)
+
+    async def public_apply(
+        self,
+        share_token: str,
+        data: PublicCandidateApply,
+        *,
+        answers: dict[str, str] | None = None,
+        resume_filename: str | None = None,
+        resume_content_type: str | None = None,
+        resume_data: bytes | None = None,
+        file_attachments: list[dict[str, Any]] | None = None,
+    ) -> PublicApplyResponse:
+        row = await self.repo.public_position_by_token(share_token)
+        if row is None:
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        m = dict(row)
+        if m.get("status") != "open":
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        ans = dict(answers or {})
+        attachments = list(file_attachments or [])
+        attached_qids = {str(a.get("question_id", "")) for a in attachments}
+        for q in m.get("application_questions") or []:
+            qid = str(q.get("id", ""))
+            if not q.get("required"):
+                continue
+            if q.get("type") == "file":
+                if qid not in attached_qids:
+                    raise UnprocessableError(f"Please upload a file for: {q.get('label', qid)}")
+            elif not ans.get(qid, "").strip():
+                raise UnprocessableError(f"Please answer: {q.get('label', qid)}")
+        candidate = Candidate(
+            organization_id=m["organization_id"],
+            position_id=m["id"],
+            full_name=data.full_name,
+            email=data.email,
+            phone=data.phone,
+            source="share_link",
+            stage="applied",
+            notes=data.notes,
+            answers=ans,
+            resume_filename=resume_filename,
+            resume_content_type=resume_content_type,
+            resume_data=resume_data,
+            file_attachments=attachments,
+        )
+        self.session.add(candidate)
+        await self._commit()
+        return PublicApplyResponse(
+            candidate_id=candidate.id,
+            position_title=m["title"],
+            message="Application submitted successfully.",
+        )
+
+    async def candidate_resume(
+        self, ctx: AuthContext, candidate_id: uuid.UUID
+    ) -> tuple[str, str, bytes]:
+        candidate = await self.repo.candidate(ctx.organization.id, candidate_id)
+        if candidate is None or candidate.resume_data is None:
+            raise NotFoundError("Resume not found.")
+        return (
+            candidate.resume_filename or "resume",
+            candidate.resume_content_type or "application/octet-stream",
+            candidate.resume_data,
+        )
+
+    async def candidate_attachment(
+        self, ctx: AuthContext, candidate_id: uuid.UUID, question_id: str
+    ) -> tuple[str, str, bytes]:
+        candidate = await self.repo.candidate(ctx.organization.id, candidate_id)
+        if candidate is None:
+            raise NotFoundError("Candidate not found.")
+        for item in candidate.file_attachments or []:
+            if str(item.get("question_id")) == question_id and item.get("data_b64"):
+                return (
+                    str(item.get("filename") or "attachment"),
+                    str(item.get("content_type") or "application/octet-stream"),
+                    base64.b64decode(str(item["data_b64"])),
+                )
+        raise NotFoundError("Attachment not found.")
 
     async def create_candidate(
         self, ctx: AuthContext, client: ClientInfo, data: CandidateCreate

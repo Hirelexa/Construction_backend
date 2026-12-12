@@ -5,27 +5,34 @@ Every table carries ``organization_id``, and every parent link is a composite fo
 organization. Row level security backs the repository filters.
 """
 
+import secrets
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
+    CHAR,
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     SmallInteger,
+    String,
     Text,
     UniqueConstraint,
     Uuid,
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -105,6 +112,15 @@ class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         _fk("manager_id", to="employees"),
         Index("ix_employees_department", "department_id"),
         Index("ix_employees_status", "organization_id", "status"),
+        CheckConstraint(
+            "num_nonnulls(pan_encrypted, pan_key_id, pan_hash, pan_last4) IN (0, 4)",
+            name="pan_sealed",
+        ),
+        CheckConstraint(
+            "num_nonnulls(bank_account_encrypted, bank_account_key_id, "
+            "bank_account_hash, bank_account_last4) IN (0, 4)",
+            name="bank_sealed",
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -127,9 +143,53 @@ class Employee(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     emergency_contact_name: Mapped[str | None] = mapped_column(Text)
     emergency_contact_phone: Mapped[str | None] = mapped_column(Text)
     notes: Mapped[str | None] = mapped_column(Text)
+    date_of_birth: Mapped[date | None] = mapped_column(Date)
+    gender: Mapped[str | None] = mapped_column(String(20))
+    blood_group: Mapped[str | None] = mapped_column(String(10))
+    personal_email: Mapped[str | None] = mapped_column(String(200))
+    alternate_phone: Mapped[str | None] = mapped_column(String(30))
+    permanent_address: Mapped[str | None] = mapped_column(Text)
+    probation_end_date: Mapped[date | None] = mapped_column(Date)
+    grade: Mapped[str | None] = mapped_column(String(40))
+    statutory_uan: Mapped[str | None] = mapped_column(String(20))
+    pf_no: Mapped[str | None] = mapped_column(String(30))
+    esic_no: Mapped[str | None] = mapped_column(String(30))
+    bank_name: Mapped[str | None] = mapped_column(String(120))
+    bank_ifsc: Mapped[str | None] = mapped_column(String(20))
+    pan_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    pan_key_id: Mapped[int | None] = mapped_column(SmallInteger)
+    pan_hash: Mapped[str | None] = mapped_column(CHAR(64))
+    pan_last4: Mapped[str | None] = mapped_column(String(4))
+    bank_account_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    bank_account_key_id: Mapped[int | None] = mapped_column(SmallInteger)
+    bank_account_hash: Mapped[str | None] = mapped_column(CHAR(64))
+    bank_account_last4: Mapped[str | None] = mapped_column(String(4))
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
+
+
+class EmployeeHistory(UUIDPrimaryKeyMixin, Base):
+    """Audit trail of employee profile, role, compensation, and status changes."""
+
+    __tablename__ = "employee_history"
+    __table_args__ = (
+        _fk("employee_id", to="employees", ondelete="CASCADE"),
+        Index("ix_employee_history_organization_id", "organization_id"),
+        Index("ix_employee_history_employee", "employee_id", text("created_at DESC")),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    employee_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    field_name: Mapped[str] = mapped_column(String(60), nullable=False)
+    previous_value: Mapped[str | None] = mapped_column(Text)
+    new_value: Mapped[str | None] = mapped_column(Text)
+    effective_date: Mapped[date | None] = mapped_column(Date)
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -149,6 +209,18 @@ class Position(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(Text, server_default="open")
     opened_on: Mapped[date] = mapped_column(Date, server_default=func.current_date())
     closed_on: Mapped[date | None] = mapped_column(Date)
+    share_token: Mapped[str] = mapped_column(
+        Text, nullable=False, unique=True, default=lambda: secrets.token_urlsafe(16)
+    )
+    job_boards: Mapped[list[str]] = mapped_column(
+        JSONB, server_default="[]", default=list, nullable=False
+    )
+    board_statuses: Mapped[dict[str, str]] = mapped_column(
+        JSONB, server_default="{}", default=dict, nullable=False
+    )
+    application_questions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default="[]", default=list, nullable=False
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -207,6 +279,15 @@ class Candidate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     source: Mapped[str | None] = mapped_column(Text)
     stage: Mapped[str] = mapped_column(Text, server_default="applied")
     notes: Mapped[str | None] = mapped_column(Text)
+    answers: Mapped[dict[str, str]] = mapped_column(
+        JSONB, server_default="{}", default=dict, nullable=False
+    )
+    resume_filename: Mapped[str | None] = mapped_column(Text)
+    resume_content_type: Mapped[str | None] = mapped_column(Text)
+    resume_data: Mapped[bytes | None] = mapped_column(LargeBinary)
+    file_attachments: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default="[]", default=list, nullable=False
+    )
     rejected_reason: Mapped[str | None] = mapped_column(Text)
     employee_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     stage_changed_at: Mapped[datetime] = mapped_column(

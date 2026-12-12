@@ -613,3 +613,118 @@ async def import_inventory(
 
 # Construction milestones: their own module, served under the same project path.
 router.include_router(milestones_router)
+
+
+@router.get("/price-configs", dependencies=[Reader])
+async def list_price_configs(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> list[dict[str, object]]:
+    """List project/tower price configurations and components (E6 / S15)."""
+    from sqlalchemy import text
+
+    configs = (
+        await service.session.execute(
+            text(
+                "SELECT id, tower_id, version, effective_from, is_active, "
+                "base_rate_per_sqft, gst_percent "
+                "FROM price_configurations "
+                "WHERE organization_id = :oid AND project_id = :pid "
+                "ORDER BY version DESC, created_at DESC"
+            ),
+            {"oid": auth.organization.id, "pid": project_id},
+        )
+    ).all()
+    out: list[dict[str, object]] = []
+    for c in configs:
+        comps = (
+            await service.session.execute(
+                text(
+                    "SELECT id, code, label, calc_type, condition, "
+                    "rate_or_amount, taxable, sort_order "
+                    "FROM price_components WHERE config_id = :cid ORDER BY sort_order, code"
+                ),
+                {"cid": c[0]},
+            )
+        ).all()
+        out.append(
+            {
+                "id": str(c[0]),
+                "tower_id": str(c[1]) if c[1] else None,
+                "version": c[2],
+                "effective_from": c[3].isoformat(),
+                "is_active": c[4],
+                "base_rate_per_sqft": str(c[5]),
+                "gst_percent": str(c[6]),
+                "components": [
+                    {
+                        "id": str(cp[0]),
+                        "code": cp[1],
+                        "label": cp[2],
+                        "calc_type": cp[3],
+                        "condition": cp[4],
+                        "rate_or_amount": str(cp[5]),
+                        "taxable": cp[6],
+                        "sort_order": cp[7],
+                    }
+                    for cp in comps
+                ],
+            }
+        )
+    return out
+
+
+@router.post("/price-configs", status_code=status.HTTP_201_CREATED, dependencies=[Manager])
+async def create_price_config(
+    project_id: uuid.UUID,
+    body: dict[str, Any],
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> dict[str, object]:
+    """Create a new versioned project/tower price configuration (E6 / S15)."""
+    import json
+
+    from sqlalchemy import text
+
+    cfg_id = uuid.uuid4()
+    base_rate = Decimal(str(body.get("base_rate_per_sqft") or 6500))
+    gst = Decimal(str(body.get("gst_percent") or 5))
+    await service.session.execute(
+        text(
+            "INSERT INTO price_configurations "
+            "(id, organization_id, project_id, tower_id, version, base_rate_per_sqft, gst_percent) "
+            "VALUES (:id, :oid, :pid, :tid, :ver, :br, :gst)"
+        ),
+        {
+            "id": cfg_id,
+            "oid": auth.organization.id,
+            "pid": project_id,
+            "tid": body.get("tower_id"),
+            "ver": int(body.get("version") or 1),
+            "br": base_rate,
+            "gst": gst,
+        },
+    )
+    for idx, comp in enumerate(body.get("components") or []):
+        await service.session.execute(
+            text(
+                "INSERT INTO price_components "
+                "(id, config_id, code, label, calc_type, condition, "
+                "rate_or_amount, taxable, sort_order) "
+                "VALUES (:id, :cid, :code, :label, :ct, CAST(:cond AS jsonb), :amt, :tax, :so)"
+            ),
+            {
+                "id": uuid.uuid4(),
+                "cid": cfg_id,
+                "code": str(comp.get("code") or f"C{idx + 1}")[:40],
+                "label": str(comp.get("label") or "Charge")[:120],
+                "ct": str(comp.get("calc_type") or "flat")[:30],
+                "cond": json.dumps(comp.get("condition") or {}),
+                "amt": Decimal(str(comp.get("rate_or_amount") or 0)),
+                "tax": bool(comp.get("taxable", True)),
+                "so": idx,
+            },
+        )
+    await service.session.commit()
+    return {"id": str(cfg_id), "base_rate_per_sqft": str(base_rate), "gst_percent": str(gst)}

@@ -51,7 +51,11 @@ SELECT e.id, e.employee_code, e.full_name, e.email, e.phone, e.designation,
        (e.user_id IS NOT NULL) AS has_login,
        e.user_id, u.email AS user_email, mm.role_id AS user_role_id, mr.name AS user_role_name,
        e.address, e.emergency_contact_name,
-       e.emergency_contact_phone, e.notes, e.created_at
+       e.emergency_contact_phone, e.notes,
+       e.date_of_birth, e.gender, e.blood_group, e.personal_email, e.alternate_phone,
+       e.permanent_address, e.probation_end_date, e.grade, e.statutory_uan, e.pf_no,
+       e.esic_no, e.bank_name, e.bank_ifsc, e.pan_last4, e.bank_account_last4,
+       e.created_at
   FROM employees e
   LEFT JOIN departments d ON d.id = e.department_id AND d.organization_id = e.organization_id
   LEFT JOIN employees m ON m.id = e.manager_id AND m.organization_id = e.organization_id
@@ -85,7 +89,8 @@ SELECT x.id, x.title, x.department_id, d.name AS department_name,
               WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
               ORDER BY lower(p.name), p.id) AS project_names,
        x.openings, x.employment_type, x.description, x.status,
-       x.opened_on, x.closed_on,
+       x.opened_on, x.closed_on, x.share_token, x.job_boards, x.board_statuses,
+       x.application_questions,
        (SELECT count(*) FROM candidates c WHERE c.position_id = x.id
           AND c.organization_id = x.organization_id AND c.stage = 'hired') AS hired,
        (SELECT count(*) FROM candidates c WHERE c.position_id = x.id
@@ -99,7 +104,18 @@ SELECT x.id, x.title, x.department_id, d.name AS department_name,
 
 CANDIDATE_SELECT = """
 SELECT c.id, c.position_id, x.title AS position_title, d.name AS department_name,
-       c.full_name, c.email, c.phone, c.source, c.stage, c.notes, c.rejected_reason,
+       c.full_name, c.email, c.phone, c.source, c.stage, c.notes, c.answers,
+       c.resume_filename,
+       (SELECT COALESCE(
+            jsonb_agg(
+                jsonb_build_object(
+                    'question_id', f->>'question_id',
+                    'filename', f->>'filename'
+                )
+            ),
+            '[]'::jsonb
+        ) FROM jsonb_array_elements(c.file_attachments) f) AS attachment_files,
+       c.rejected_reason,
        c.employee_id, c.stage_changed_at, c.created_at
   FROM candidates c
   JOIN positions x ON x.id = c.position_id AND x.organization_id = c.organization_id
@@ -390,6 +406,20 @@ class HrmsRepository:
             select(Employee).where(Employee.organization_id == org, Employee.user_id == user_id)
         )
 
+    async def employee_history(
+        self, org: uuid.UUID, employee_id: uuid.UUID
+    ) -> list[dict[str, Any]]:
+        rows = await self._all(
+            "SELECT h.id, h.employee_id, h.event_type, h.field_name, h.previous_value, "
+            "h.new_value, h.effective_date, h.changed_by, u.name AS changed_by_name, h.created_at "
+            "FROM employee_history h "
+            "LEFT JOIN users u ON u.id = h.changed_by "
+            "WHERE h.organization_id = :org AND h.employee_id = :id "
+            "ORDER BY h.created_at DESC",
+            {"org": org, "id": employee_id},
+        )
+        return [dict(r) for r in rows]
+
     async def reports_to_chain(self, org: uuid.UUID, employee_id: uuid.UUID) -> list[uuid.UUID]:
         """The person and everyone above them, nearest first (to stop a reporting loop)."""
         rows = await self._all(
@@ -456,6 +486,32 @@ class HrmsRepository:
         return await self._one(
             f"{POSITION_SELECT} WHERE x.organization_id = :org AND x.id = :id",
             {"org": org, "id": position_id},
+        )
+
+    async def public_position_by_token(self, share_token: str) -> Row | None:
+        return await self._one(
+            """
+            SELECT x.id, x.organization_id, o.name AS organization_name,
+                   x.title, d.name AS department_name,
+                   ARRAY(SELECT pp.project_id FROM position_projects pp
+                           JOIN projects p ON p.id = pp.project_id
+                            AND p.organization_id = pp.organization_id
+                          WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
+                          ORDER BY lower(p.name), p.id) AS project_ids,
+                   ARRAY(SELECT p.name FROM position_projects pp
+                           JOIN projects p ON p.id = pp.project_id
+                            AND p.organization_id = pp.organization_id
+                          WHERE pp.position_id = x.id AND pp.organization_id = x.organization_id
+                          ORDER BY lower(p.name), p.id) AS project_names,
+                   x.openings, x.employment_type, x.description, x.status, x.opened_on,
+                   x.application_questions
+              FROM positions x
+              JOIN departments d ON d.id = x.department_id
+               AND d.organization_id = x.organization_id
+              JOIN organizations o ON o.id = x.organization_id
+             WHERE x.share_token = :token
+            """,
+            {"token": share_token},
         )
 
     async def hired_count(self, org: uuid.UUID, position_id: uuid.UUID) -> int:

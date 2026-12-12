@@ -52,14 +52,14 @@ def _org() -> Mapped[uuid.UUID]:
 
 
 def _child_fk(
-    table: str, column: str, parent: str, *, ondelete: str = "CASCADE"
+    table: str, column: str, parent: str, *, ondelete: str = "CASCADE", name: str | None = None
 ) -> ForeignKeyConstraint:
     """A composite foreign key ``(column, organization_id)`` to ``parent (id, organization_id)``."""
     return ForeignKeyConstraint(
         [column, "organization_id"],
         [f"{parent}.id", f"{parent}.organization_id"],
         ondelete=ondelete,
-        name=f"fk_{table}_{column}_{parent}",
+        name=name or f"fk_{table}_{column}_{parent}",
     )
 
 
@@ -124,6 +124,10 @@ class ContractorWorker(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(f"status IN ({_sql_in(WORKER_STATUSES)})", name="status"),
         CheckConstraint("experience_years IS NULL OR experience_years >= 0", name="experience"),
         CheckConstraint(
+            "trade_id IS NOT NULL OR custom_trade_name IS NOT NULL",
+            name="trade_or_custom_trade",
+        ),
+        CheckConstraint(
             "num_nonnulls(id_encrypted, id_key_id, id_hash, id_last4) IN (0, 4)", name="id_sealed"
         ),
         UniqueConstraint("id", "organization_id", name="uq_contractor_workers_id_organization_id"),
@@ -166,7 +170,8 @@ class ContractorWorker(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     id_key_id: Mapped[int | None] = mapped_column(SmallInteger)
     id_hash: Mapped[str | None] = mapped_column(CHAR(64))
     id_last4: Mapped[str | None] = mapped_column(CHAR(4))
-    trade_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    trade_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    custom_trade_name: Mapped[str | None] = mapped_column(String(100))
     skill_level: Mapped[str | None] = mapped_column(String(30))
     experience_years: Mapped[Decimal | None] = mapped_column(Numeric(4, 1))
     statutory_uan: Mapped[str | None] = mapped_column(String(20))
@@ -284,6 +289,20 @@ class WorkerAllocation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         _child_fk("worker_allocations", "work_site_id", "work_sites", ondelete="RESTRICT"),
         _child_fk("worker_allocations", "work_order_id", "contractor_work_orders"),
         _child_fk("worker_allocations", "shift_id", "hrms_shifts", ondelete="RESTRICT"),
+        _child_fk(
+            "worker_allocations",
+            "default_activity_id",
+            "construction_activities",
+            ondelete="RESTRICT",
+            name="fk_worker_allocations_default_activity",
+        ),
+        _child_fk(
+            "worker_allocations",
+            "default_location_id",
+            "site_locations",
+            ondelete="RESTRICT",
+            name="fk_worker_allocations_default_location",
+        ),
         Index("ix_worker_allocations_organization_id", "organization_id"),
         Index("ix_worker_allocations_worker_id", "worker_id"),
         Index("ix_worker_allocations_work_order_id", "work_order_id"),
@@ -295,6 +314,8 @@ class WorkerAllocation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     work_site_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     work_order_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     shift_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    default_activity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    default_location_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     supervisor_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     start_date: Mapped[date] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date)

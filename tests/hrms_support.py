@@ -20,11 +20,13 @@ PROJECTS = "/api/v1/projects"
 LOGIN = "/api/v1/auth/login"
 
 SITE_MANAGER_PERMISSIONS = (
+    "hrms:leave_own",
     "hrms:worker_initiate",
     "hrms:allocation_manage",
     "hrms:attendance_record",
     "hrms:muster_generate",
     "hrms:muster_view",
+    "hrms:clearance_manage",
 )
 
 CONTRACTOR_PERMISSIONS = (

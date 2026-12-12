@@ -26,6 +26,7 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     text,
@@ -34,7 +35,18 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
-TRIGGERS = ("on_booking", "on_agreement", "on_registration", "on_date", "on_stage")
+TRIGGERS = (
+    "on_booking",
+    "on_agreement",
+    "on_registration",
+    "on_date",
+    "on_stage",
+    "booking",
+    "date",
+    "tower_construction",
+    "unit_construction",
+    "registration_handover",
+)
 PAYMENT_MODES = ("cash", "cheque", "bank_transfer", "upi", "card", "demand_draft", "home_loan")
 HEAD_KINDS = ("operating", "commission", "refund", "financing")
 _TRIGGER_SQL = ", ".join(f"'{t}'" for t in TRIGGERS)
@@ -140,7 +152,7 @@ class PaymentPlanMilestone(UUIDPrimaryKeyMixin, Base):
     seq: Mapped[int] = mapped_column(SmallInteger)
     name: Mapped[str] = mapped_column(String(80))
     percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
-    trigger: Mapped[str] = mapped_column(String(15))
+    trigger: Mapped[str] = mapped_column(String(30))
     due_in_days: Mapped[int] = mapped_column(SmallInteger, server_default="7", default=7)
     # A construction stage: when it is expected to end, and the day it was completed.
     expected_on: Mapped[date | None] = mapped_column(Date)
@@ -194,7 +206,7 @@ class BookingMilestone(UUIDPrimaryKeyMixin, Base):
     name: Mapped[str] = mapped_column(String(80))
     percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
     amount: Mapped[Decimal] = _money()
-    trigger: Mapped[str] = mapped_column(String(15))
+    trigger: Mapped[str] = mapped_column(String(30))
     due_in_days: Mapped[int] = mapped_column(SmallInteger, server_default="7", default=7)
     due_date: Mapped[date | None] = mapped_column(Date)
     # The plan it was copied from (completing a plan's stage reaches it) and the expected date.
@@ -938,3 +950,82 @@ class ReconciliationPeriod(UUIDPrimaryKeyMixin, Base):
     reopened_by: Mapped[uuid.UUID | None] = _user()
     reopened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reopen_reason: Mapped[str | None] = mapped_column(String(300))
+
+
+class FinanceDemandLetter(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Automated milestone-to-demand letter & bank disbursal pack (E9 S21)."""
+
+    __tablename__ = "finance_demand_letters"
+    __table_args__ = (
+        UniqueConstraint("project_id", "letter_number", name="uq_demand_letter_proj_num"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False
+    )
+    milestone_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("unit_milestones.id", ondelete="SET NULL")
+    )
+    invoice_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("invoices.id", ondelete="SET NULL")
+    )
+    letter_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    milestone_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    amount_due: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), server_default="draft", default="draft")
+    reviewed_by: Mapped[uuid.UUID | None] = _user()
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bank_disbursal_pack_url: Mapped[str | None] = mapped_column(String(500))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class FinancePaymentReminderRule(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Configurable multi-stage payment reminder rule (E9 S22)."""
+
+    __tablename__ = "finance_payment_reminder_rules"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    stage: Mapped[str] = mapped_column(String(24), nullable=False)
+    offset_days: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    channel: Mapped[str] = mapped_column(String(20), server_default="whatsapp", default="whatsapp")
+    template_body: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+
+
+class FinancePaymentReminderLog(UUIDPrimaryKeyMixin, Base):
+    """Audit log of sent payment reminders per invoice & stage (E9 S22)."""
+
+    __tablename__ = "finance_payment_reminder_logs"
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False
+    )
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False
+    )
+    rule_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("finance_payment_reminder_rules.id", ondelete="SET NULL")
+    )
+    stage: Mapped[str] = mapped_column(String(24), nullable=False)
+    channel: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), server_default="sent", default="sent")
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )

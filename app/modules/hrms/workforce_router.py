@@ -23,6 +23,8 @@ from app.modules.hrms.workforce_schemas import (
     AllocationCreate,
     AllocationEnd,
     AllocationRead,
+    AllocationUpdate,
+    ContractorOptionRead,
     ContractorUserRead,
     DocumentCreate,
     DocumentDecision,
@@ -129,6 +131,29 @@ async def list_trades(caller: ReaderDep, service: ServiceDep, page: PageQuery) -
     )
     return Page[TradeRead](
         items=[TradeRead.model_validate(r) for r in rows],
+        total=total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@router.get("/contractors", response_model=Page[ContractorOptionRead])
+async def list_contractor_options(
+    caller: ReaderDep,
+    session: SessionDep,
+    service: ServiceDep,
+    page: PageQuery,
+    contractor_status: str | None = None,
+) -> Page[ContractorOptionRead]:
+    rows, total = await service.list_contractor_options(
+        caller.organization_id,
+        contractor_ids=await contractor_scope(session, caller),
+        contractor_status=contractor_status,
+        limit=page.limit,
+        offset=page.offset,
+    )
+    return Page[ContractorOptionRead](
+        items=[ContractorOptionRead.model_validate(r) for r in rows],
         total=total,
         limit=page.limit,
         offset=page.offset,
@@ -650,6 +675,28 @@ async def end_allocation(
     return AllocationRead.model_validate(row)
 
 
+@router.patch(
+    "/allocations/{allocation_id}",
+    response_model=AllocationRead,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def update_allocation(
+    allocation_id: uuid.UUID,
+    caller: AllocatorDep,
+    session: SessionDep,
+    service: ServiceDep,
+    body: AllocationUpdate,
+) -> AllocationRead:
+    row = await service.update_allocation_defaults(
+        caller.organization_id,
+        allocation_id,
+        body,
+        Audit(session, caller),
+        scope=await site_scope(session, caller),
+    )
+    return AllocationRead.model_validate(row)
+
+
 def get_document_files(session: SessionDep, settings: SettingsDep) -> WorkerDocumentFiles:
     storage: FileStorage = document_storage(settings)
     return WorkerDocumentFiles(session, storage)
@@ -681,6 +728,24 @@ async def upload_worker_document_file(
         contractors=await contractor_scope(session, caller),
     )
     return DocumentRead.model_validate(row)
+
+
+@router.delete(
+    "/workers/{worker_id}/documents/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={**NOT_FOUND, **CONFLICT},
+)
+async def delete_rejected_worker_document(
+    worker_id: uuid.UUID,
+    document_id: uuid.UUID,
+    caller: VerifierDep,
+    session: SessionDep,
+    files: FilesDep,
+) -> None:
+    """Delete a document HR rejected (and its file). Verified and pending documents stay."""
+    await files.remove_rejected(
+        caller.organization_id, worker_id, document_id, Audit(session, caller)
+    )
 
 
 @router.get(
