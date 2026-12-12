@@ -580,7 +580,8 @@ async def submit_booking_request(
         },
     )
     await service.session.commit()
-    return {"event_id": str(ev.id), "status": "submitted"}
+    # emit_domain_event returns None only without a project; this route always has one.
+    return {"event_id": str(ev.id) if ev is not None else None, "status": "submitted"}
 
 
 @router.get("/opportunities/{opportunity_id}/negotiations", dependencies=[Viewer])

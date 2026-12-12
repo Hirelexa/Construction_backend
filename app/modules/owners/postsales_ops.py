@@ -128,9 +128,7 @@ def _to_workflow_out(b: Booking) -> BookingWorkflowOut:
 def _to_snag_out(s: CustomerSnag) -> SnagOut:
     now = datetime.now(UTC)
     breached = (
-        s.sla_due_at is not None
-        and s.status in ("open", "in_progress")
-        and s.sla_due_at < now
+        s.sla_due_at is not None and s.status in ("open", "in_progress") and s.sla_due_at < now
     )
     return SnagOut(
         id=s.id,

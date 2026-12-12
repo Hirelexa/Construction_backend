@@ -334,13 +334,14 @@ class PartnerProject(Base):
 
 class PartnerCommission(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "partner_commissions"
+    __table_args__ = (Index("ix_partner_commissions_partner", "partner_id"),)
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    organization_id: Mapped[uuid.UUID] = _org(index=False)
     project_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     partner_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("partners.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("partners.id", ondelete="CASCADE"), nullable=False
     )
     booking_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     rule_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)

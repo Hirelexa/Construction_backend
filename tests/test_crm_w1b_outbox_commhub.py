@@ -24,6 +24,7 @@ from tests.test_automations_api import lead
 from tests.test_inventory_api import (  # noqa: F401
     ADMIN,
     BETA,
+    PM,
     SALES,
     VIEWER,
     api,
@@ -82,26 +83,32 @@ async def test_outbox_enqueue_process_retry_and_api(
     assert listed["total"] == 2
     assert {row["status"] for row in listed["items"]} == {"pending"}
 
-    # VIEWER cannot process outbox
-    await ok(await call(api, "POST", site.path("/outbox-events/process"), who=VIEWER), 403)
+    # Processing needs marketing:campaign: neither a Viewer nor a Sales executive holds it.
+    for who in (VIEWER, SALES):
+        await ok(await call(api, "POST", site.path("/outbox-events/process"), who=who), 403)
 
-    report = await ok(await call(api, "POST", site.path("/outbox-events/process"), who=SALES))
-    assert report["picked"] == 2
-    assert report["processed"] == 1
-    assert report["failed"] == 1
-    assert report["dead_lettered"] == 0
+    report = await ok(await call(api, "POST", site.path("/outbox-events/process"), who=PM))
+    # The failing event is marked "failed" and scheduled for a retry, not dead yet.
+    assert report == {"picked": 2, "processed": 1, "retrying": 1, "failed": 0}
     assert handled == [lead_id]
 
     after_ok = await ok(
         await call(api, "GET", site.path("/outbox-events?status=processed"), who=VIEWER)
     )
     assert after_ok["total"] == 1
-    assert after_ok["items"][0]["id"] == str(e1.id)
+    assert after_ok["items"][0]["id"] == str(e1)
 
-    # Simulate reaching MAX_ATTEMPTS -> dead_letter
+    retrying = await ok(
+        await call(api, "GET", site.path("/outbox-events?status=failed"), who=VIEWER)
+    )
+    assert retrying["total"] == 1
+    assert retrying["items"][0]["id"] == str(e2)
+    assert retrying["items"][0]["attempts"] == 1
+
+    # The last allowed attempt fails too: the event is counted as failed (the dead letter)
     async with tamper(session, app_role):
         row = await session.scalar(
-            select(CRMDomainEventOutbox).where(CRMDomainEventOutbox.id == e2.id)
+            select(CRMDomainEventOutbox).where(CRMDomainEventOutbox.id == e2)
         )
         assert row is not None
         row.attempts = MAX_ATTEMPTS - 1
@@ -110,12 +117,17 @@ async def test_outbox_enqueue_process_retry_and_api(
         rep2 = await OutboxProcessor(session).process_batch(
             project_id=proj_id, organization_id=org_id
         )
-        assert rep2.dead_lettered == 1
+        assert (rep2.picked, rep2.processed, rep2.retrying, rep2.failed) == (1, 0, 0, 1)
+        # ... and is never picked again.
+        rep3 = await OutboxProcessor(session).process_batch(
+            project_id=proj_id, organization_id=org_id
+        )
+        assert rep3.picked == 0
 
-    dead = await ok(
-        await call(api, "GET", site.path("/outbox-events?status=dead_letter"), who=VIEWER)
-    )
+    dead = await ok(await call(api, "GET", site.path("/outbox-events?status=failed"), who=VIEWER))
     assert dead["total"] == 1
+    assert dead["items"][0]["id"] == str(e2)
+    assert dead["items"][0]["attempts"] == MAX_ATTEMPTS
     assert "simulated webhook timeout" in (dead["items"][0]["last_error"] or "")
 
     # Cross-org isolation (RLS + scoping)
@@ -195,6 +207,7 @@ async def test_commhub_calls_send_history_and_triggers(
         409,
     )
 
+    # CommHub sends free text: no template needed.
     sent_email = await ok(
         await call(
             api,
@@ -240,7 +253,7 @@ async def test_commhub_calls_send_history_and_triggers(
                 select(LeadActivity).where(LeadActivity.lead_id == uuid.UUID(lead_id))
             )
         )
-    assert any(a.kind == "call" for a in acts)
+    assert any(a.type == "call" for a in acts)
 
     # Cross-org isolation
     await ok(await call(api, "GET", site.path("/commhub/history"), who=BETA), 404)

@@ -47,9 +47,9 @@ def _sql(values: tuple[str, ...]) -> str:
     return ", ".join(f"'{v}'" for v in values)
 
 
-def _org() -> Mapped[uuid.UUID]:
+def _org(*, index: bool = True) -> Mapped[uuid.UUID]:
     return mapped_column(
-        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=index, nullable=False
     )
 
 
@@ -280,13 +280,14 @@ class SiteVisit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class OpportunityNegotiation(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "opportunity_negotiations"
+    __table_args__ = (Index("ix_opportunity_negotiations_opp", "opportunity_id"),)
 
-    organization_id: Mapped[uuid.UUID] = _org()
+    organization_id: Mapped[uuid.UUID] = _org(index=False)
     project_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     opportunity_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("opportunities.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("opportunities.id", ondelete="CASCADE"), nullable=False
     )
     cost_sheet_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     unit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)

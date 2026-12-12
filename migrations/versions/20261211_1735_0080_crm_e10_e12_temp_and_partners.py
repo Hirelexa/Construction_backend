@@ -1,7 +1,7 @@
 """E10 & E12: AI Lead Temperature Engine, temperature history, and partner commissions.
 
-Revision ID: 0080
-Revises: 0079
+Revision ID: 0085
+Revises: 0084
 Create Date: 2026-12-11 17:35:00
 """
 
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0080"
-down_revision: str | None = "0079"
+revision: str = "0085"
+down_revision: str | None = "0084"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
