@@ -649,6 +649,70 @@ class SalesService(SalesBase):
                     ),
                     {"lid": visit.lead_id},
                 )
+                completed_count = (
+                    await self.session.execute(
+                        sa_text("SELECT site_visit_count FROM leads WHERE id = :lid"),
+                        {"lid": visit.lead_id},
+                    )
+                ).scalar() or 0
+                new_band = "Hot" if completed_count >= 2 else "Warm"
+                new_score = 80 if completed_count >= 2 else 55
+                await self.session.execute(
+                    sa_text(
+                        "UPDATE leads SET "
+                        "  rating = CASE WHEN rating = 'Hot' THEN 'Hot' ELSE :band END, "
+                        "  temperature_band = CASE "
+                        "    WHEN temperature_band = 'Hot' THEN 'Hot' ELSE :band END, "
+                        "  temperature_score = GREATEST(COALESCE(temperature_score, 0), :score) "
+                        "WHERE id = :lid"
+                    ),
+                    {"band": new_band, "score": new_score, "lid": visit.lead_id},
+                )
+                stages = await self.repo.ensure_stages(org, project_id)
+                done_stage = next(
+                    (s for s in stages if s.name == "Site Visit Done" and s.kind == "open"),
+                    None,
+                )
+                opp_row = (
+                    await self.session.execute(
+                        sa_text(
+                            "SELECT id FROM opportunities WHERE organization_id = :oid "
+                            "AND project_id = :pid AND lead_id = :lid AND outcome = 'open' LIMIT 1"
+                        ),
+                        {"oid": org, "pid": project_id, "lid": visit.lead_id},
+                    )
+                ).first()
+                if opp_row is None and done_stage is not None:
+                    opp = Opportunity(
+                        organization_id=org,
+                        project_id=project_id,
+                        opportunity_number=await self.repo.next_number(
+                            org, project_id, "opportunity"
+                        ),
+                        lead_id=visit.lead_id,
+                        stage_id=done_stage.id,
+                        owner_id=visit.host_id,
+                        unit_id=visit.unit_id,
+                        created_by=ctx.user.id,
+                    )
+                    self.session.add(opp)
+                    await self.session.flush()
+                    await self.session.execute(
+                        sa_text("UPDATE site_visits SET opportunity_id = :oid WHERE id = :vid"),
+                        {"oid": opp.id, "vid": visit.id},
+                    )
+                elif opp_row is not None and done_stage is not None:
+                    await self.session.execute(
+                        sa_text(
+                            "UPDATE opportunities SET stage_id = :sid "
+                            "WHERE id = :oid AND stage_id IN ("
+                            "  SELECT id FROM opportunity_stages "
+                            "  WHERE project_id = :pid "
+                            "    AND name IN ('New', 'Follow Up', 'Site Visit Scheduled')"
+                            ")"
+                        ),
+                        {"sid": done_stage.id, "oid": opp_row[0], "pid": project_id},
+                    )
         visit.version += 1
         await self.session.flush()  # the database trigger keeps leads.site_visit_count exact
         await self.session.commit()

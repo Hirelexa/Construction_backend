@@ -584,6 +584,47 @@ async def submit_booking_request(
     return {"event_id": str(ev.id) if ev is not None else None, "status": "submitted"}
 
 
+@router.get("/negotiations", dependencies=[Viewer])
+async def list_project_negotiations(
+    project_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> list[dict[str, object]]:
+    """List all discount/price negotiations across a project's opportunities (E5 / S13)."""
+    from sqlalchemy import text
+
+    rows = (
+        await service.session.execute(
+            text(
+                "SELECT n.id, n.opportunity_id, o.opportunity_number, "
+                "l.first_name, l.last_name, n.unit_id, n.requested_discount, "
+                "n.approved_discount, n.status, n.notes, n.created_at "
+                "FROM opportunity_negotiations n "
+                "JOIN opportunities o ON o.id = n.opportunity_id "
+                "JOIN leads l ON l.id = o.lead_id "
+                "WHERE n.organization_id = :oid AND n.project_id = :pid "
+                "ORDER BY n.created_at DESC"
+            ),
+            {"oid": auth.organization.id, "pid": project_id},
+        )
+    ).all()
+    return [
+        {
+            "id": str(r[0]),
+            "opportunity_id": str(r[1]),
+            "opportunity_number": r[2],
+            "lead_name": f"{r[3] or ''} {r[4] or ''}".strip() or f"OPP-{r[2]}",
+            "unit_id": str(r[5]) if r[5] else None,
+            "requested_discount": str(r[6]),
+            "approved_discount": str(r[7]) if r[7] is not None else None,
+            "status": r[8],
+            "notes": r[9],
+            "created_at": r[10].isoformat(),
+        }
+        for r in rows
+    ]
+
+
 @router.get("/opportunities/{opportunity_id}/negotiations", dependencies=[Viewer])
 async def list_negotiations(
     project_id: uuid.UUID,
