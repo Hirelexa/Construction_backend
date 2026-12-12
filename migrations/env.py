@@ -3,7 +3,7 @@
 import asyncio
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -34,15 +34,47 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+FORCED_TABLES = text(
+    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND c.relforcerowsecurity"
+)
+
+
+def _unforce(connection: Connection, forced: set[str]) -> None:
+    """Lift FORCE ROW LEVEL SECURITY from every table that has it, remembering which.
+
+    Migrations run as the database owner, which is not a superuser and cannot bypass row level
+    security (deploy/postgres-init). With FORCE on, PostgreSQL refuses the checks it runs while
+    adding a foreign key or validating a constraint ("query would be affected by row-level
+    security policy"). The owner may switch FORCE off and on; it is restored before commit.
+    """
+    for (name,) in connection.execute(FORCED_TABLES).all():
+        forced.add(name)
+        connection.execute(text(f'ALTER TABLE "{name}" NO FORCE ROW LEVEL SECURITY'))
+
+
+def _restore_force(connection: Connection, forced: set[str]) -> None:
+    for name in sorted(forced):
+        exists = connection.execute(text("SELECT to_regclass(:name)"), {"name": name}).scalar()
+        if exists is not None:  # a downgrade may have dropped it
+            connection.execute(text(f'ALTER TABLE "{name}" FORCE ROW LEVEL SECURITY'))
+
+
 def _do_run_migrations(connection: Connection) -> None:
+    forced: set[str] = set()
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
         include_object=include_object,
+        # A migration that creates tables forces RLS on them; lift it again before the next one.
+        on_version_apply=lambda **_: _unforce(connection, forced),
     )
     with context.begin_transaction():
+        # One transaction: FORCE is off only inside it, and comes back on before it commits.
+        _unforce(connection, forced)
         context.run_migrations()
+        _restore_force(connection, forced)
 
 
 async def run_migrations_online() -> None:
