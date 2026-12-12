@@ -686,7 +686,9 @@ class SalesService(SalesBase):
                     opp = Opportunity(
                         organization_id=org,
                         project_id=project_id,
-                        opportunity_number=await self.repo.next_number(org, project_id, "opportunity"),
+                        opportunity_number=await self.repo.next_number(
+                            org, project_id, "opportunity"
+                        ),
                         lead_id=visit.lead_id,
                         stage_id=done_stage.id,
                         owner_id=visit.host_id,
@@ -696,9 +698,7 @@ class SalesService(SalesBase):
                     self.session.add(opp)
                     await self.session.flush()
                     await self.session.execute(
-                        sa_text(
-                            "UPDATE site_visits SET opportunity_id = :oid WHERE id = :vid"
-                        ),
+                        sa_text("UPDATE site_visits SET opportunity_id = :oid WHERE id = :vid"),
                         {"oid": opp.id, "vid": visit.id},
                     )
                 elif opp_row is not None and done_stage is not None:
@@ -707,7 +707,8 @@ class SalesService(SalesBase):
                             "UPDATE opportunities SET stage_id = :sid "
                             "WHERE id = :oid AND stage_id IN ("
                             "  SELECT id FROM opportunity_stages "
-                            "  WHERE project_id = :pid AND name IN ('New', 'Follow Up', 'Site Visit Scheduled')"
+                            "  WHERE project_id = :pid "
+                            "    AND name IN ('New', 'Follow Up', 'Site Visit Scheduled')"
                             ")"
                         ),
                         {"sid": done_stage.id, "oid": opp_row[0], "pid": project_id},
