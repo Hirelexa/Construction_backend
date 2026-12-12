@@ -2,8 +2,8 @@
 
 HR Manager: hrms:manpower_plan and hrms:manpower_request. Site Manager: hrms:manpower_request.
 
-Revision ID: 0080
-Revises: 0079
+Revision ID: 0085
+Revises: 0084
 Create Date: 2026-12-10 10:10:00
 """
 
@@ -11,8 +11,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0080"
-down_revision: str | None = "0079"
+revision: str = "0085"
+down_revision: str | None = "0084"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
