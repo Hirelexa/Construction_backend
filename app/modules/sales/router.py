@@ -706,7 +706,7 @@ async def create_negotiation(
         )
     ).first()
     if opp_row is not None:
-        detail = f"Discount requested: Rs. {req_disc:,.0f}"
+        detail = f"Negotiation requested for Rs. {req_disc:,.0f} discount"
         if notes:
             detail += f" — {notes}"
         await log_activity(
@@ -790,12 +790,13 @@ async def decide_negotiation(
         ).first()
         if opp_row is not None:
             amt = approved_disc if approved_disc is not None else Decimal(str(neg_row[1]))
+            verb = "accepted" if decision == "approved" else "rejected"
             await log_activity(
                 service.session,
                 org=auth.organization.id,
                 lead_id=opp_row[0],
                 kind="note",
-                detail=f"Discount {decision}: Rs. {amt:,.0f}",
+                detail=f"Negotiation {verb}: Rs. {amt:,.0f} discount",
                 actor_id=auth.user.id,
                 actor_label=auth.user.name,
             )
