@@ -184,6 +184,7 @@ class FinanceRepository:
                     """
                     SELECT i.issued_on, i.due_date, i.milestone_name, i.taxable_amount,
                            i.tax_amount, i.total_amount, i.voided_at, i.billed_to_name,
+                           i.billed_to_email,
                            m.trigger AS milestone_trigger,
                            u.number AS unit_number, u.floor,
                            p.name AS project_name,

@@ -16,6 +16,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.mailer import Email, EmailSender
 from app.core.textpdf import make_pdf
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_system_audit
 from app.modules.finance import demand
@@ -813,6 +814,74 @@ class BillingService(FinanceBase):
         )
         name = f"Demand letter {row.unit_number} {row.issued_on:%d-%m-%Y}.pdf"
         return name, make_pdf(text, labelled=False)
+
+    async def _demand_model(
+        self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID
+    ) -> tuple[Any, demand.Demand]:
+        await self.project(auth, project_id)
+        row = await self.repo.demand_context(auth.organization.id, project_id, invoice_id)
+        if row is None:
+            raise NotFoundError("Invoice not found.")
+        if row.voided_at is not None:
+            raise ConflictError("A voided invoice has no demand letter.")
+        account = demand.Account(
+            row.collection_account_name or auth.organization.name,
+            row.collection_account_no or "To be updated in project settings",
+            row.collection_ifsc or "—",
+            row.collection_bank or "—",
+            row.collection_branch or "—",
+        )
+        model = demand.Demand(
+            issued_on=row.issued_on,
+            due_date=row.due_date,
+            buyers=[row.buyers or row.billed_to_name.upper()],
+            unit=row.unit_number,
+            floor=row.floor,
+            project=row.project_name,
+            stage=row.milestone_name,
+            construction_stage=row.milestone_trigger == "on_stage",
+            base=Decimal(row.taxable_amount),
+            gst=Decimal(row.tax_amount),
+            total=Decimal(row.total_amount),
+            account=account,
+        )
+        return row, model
+
+    async def demand_letter_html(
+        self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID
+    ) -> dict[str, str | None]:
+        row, model = await self._demand_model(auth, project_id, invoice_id)
+        html = demand.letter_html(model, company_name=auth.organization.name)
+        return {
+            "html": html,
+            "word_filename": f"Demand-letter-{row.unit_number}-{row.issued_on:%d-%m-%Y}.doc",
+            "buyer_email": row.billed_to_email,
+            "subject": demand.SUBJECT,
+        }
+
+    async def send_demand_letter_email(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        invoice_id: uuid.UUID,
+        mailer: EmailSender,
+        to_email: str | None = None,
+    ) -> dict[str, str]:
+        row, model = await self._demand_model(auth, project_id, invoice_id)
+        recipient = (to_email or row.billed_to_email or "").strip()
+        if not recipient or "@" not in recipient:
+            raise UnprocessableError("Buyer email is required to send the demand letter.")
+        plain = demand.letter(model)
+        html = demand.letter_html(model, company_name=auth.organization.name)
+        await mailer.send(
+            Email(
+                to=recipient,
+                subject=f"{demand.SUBJECT} — Flat {row.unit_number} ({row.project_name})",
+                text=plain,
+                html=html,
+            )
+        )
+        return {"sent_to": recipient}
 
     # --- payments ---------------------------------------------------------------------------------
 

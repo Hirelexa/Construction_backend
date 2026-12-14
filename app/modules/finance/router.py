@@ -14,7 +14,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response, status
 
-from app.api.deps import SessionDep
+from app.api.deps import EmailSenderDep, SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
 from app.modules.auth.dependencies import (
     ClientDep,
@@ -221,6 +221,27 @@ async def demand_letter(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
+
+
+@router.get("/invoices/{invoice_id}/demand-letter/html", dependencies=[Viewer])
+async def demand_letter_html(
+    project_id: uuid.UUID, invoice_id: uuid.UUID, service: BillingDep, auth: CurrentAuth
+) -> dict[str, str | None]:
+    """Rendered HTML demand letter for preview and Word export."""
+    return await service.demand_letter_html(auth, project_id, invoice_id)
+
+
+@router.post("/invoices/{invoice_id}/demand-letter/email", dependencies=[Invoicer])
+async def send_demand_letter_email(
+    project_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    service: BillingDep,
+    auth: CurrentAuth,
+    mailer: EmailSenderDep,
+    to_email: str | None = None,
+) -> dict[str, str]:
+    """Send the rendered HTML demand letter to the buyer's email."""
+    return await service.send_demand_letter_email(auth, project_id, invoice_id, mailer, to_email)
 
 
 @router.post(

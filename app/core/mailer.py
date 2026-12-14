@@ -25,6 +25,7 @@ class Email:
     to: str
     subject: str
     text: str
+    html: str | None = None
 
     def __post_init__(self) -> None:
         # Stops header injection ("a@b.c\nBcc: attacker@evil.test") before it reaches a provider.
@@ -70,6 +71,8 @@ class SmtpEmailSender:
         message["To"] = email.to
         message["Subject"] = email.subject
         message.set_content(email.text)
+        if email.html:
+            message.add_alternative(email.html, subtype="html")
         await asyncio.to_thread(self._deliver, message)
 
     def _deliver(self, message: EmailMessage) -> None:
