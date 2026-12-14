@@ -674,8 +674,11 @@ async def create_negotiation(
 
     from sqlalchemy import text
 
+    from app.modules.leads.interface import log_activity
+
     neg_id = uuid.uuid4()
     req_disc = Decimal(str(body.get("requested_discount") or 0))
+    notes = (body.get("notes") or "").strip() or None
     await service.session.execute(
         text(
             "INSERT INTO opportunity_negotiations "
@@ -690,9 +693,48 @@ async def create_negotiation(
             "opid": opportunity_id,
             "uid": body.get("unit_id"),
             "rd": req_disc,
-            "notes": body.get("notes"),
+            "notes": notes,
         },
     )
+    opp_row = (
+        await service.session.execute(
+            text(
+                "SELECT lead_id FROM opportunities "
+                "WHERE id = :opid AND project_id = :pid AND organization_id = :oid"
+            ),
+            {"opid": opportunity_id, "pid": project_id, "oid": auth.organization.id},
+        )
+    ).first()
+    if opp_row is not None:
+        detail = f"Discount requested: Rs. {req_disc:,.0f}"
+        if notes:
+            detail += f" — {notes}"
+        await log_activity(
+            service.session,
+            org=auth.organization.id,
+            lead_id=opp_row[0],
+            kind="note",
+            detail=detail,
+            actor_id=auth.user.id,
+            actor_label=auth.user.name,
+        )
+        await service.session.execute(
+            text(
+                "UPDATE opportunities SET stage_id = ("
+                "  SELECT id FROM opportunity_stages "
+                "  WHERE project_id = :pid AND name = 'Negotiation' LIMIT 1"
+                ") "
+                "WHERE id = :opid AND organization_id = :oid "
+                "  AND EXISTS (SELECT 1 FROM opportunity_stages "
+                "              WHERE project_id = :pid AND name = 'Negotiation') "
+                "  AND stage_id IN ("
+                "    SELECT id FROM opportunity_stages "
+                "    WHERE project_id = :pid "
+                "      AND name IN ('New', 'Follow Up', 'Site Visit Scheduled', 'Site Visit Done')"
+                "  )"
+            ),
+            {"opid": opportunity_id, "pid": project_id, "oid": auth.organization.id},
+        )
     await service.session.commit()
     return {"id": str(neg_id), "requested_discount": str(req_disc), "status": "pending"}
 
@@ -710,26 +752,52 @@ async def decide_negotiation(
 
     from sqlalchemy import text
 
+    from app.modules.leads.interface import log_activity
+
     decision = "approved" if body.get("status") == "approved" else "rejected"
     approved_disc = (
         Decimal(str(body["approved_discount"]))
         if body.get("approved_discount") is not None
         else None
     )
-    await service.session.execute(
-        text(
-            "UPDATE opportunity_negotiations "
-            "SET status = :st, approved_discount = :ad, approver_id = :uid "
-            "WHERE id = :nid AND project_id = :pid AND organization_id = :oid"
-        ),
-        {
-            "st": decision,
-            "ad": approved_disc,
-            "uid": auth.user.id,
-            "nid": negotiation_id,
-            "pid": project_id,
-            "oid": auth.organization.id,
-        },
-    )
+    neg_row = (
+        await service.session.execute(
+            text(
+                "UPDATE opportunity_negotiations "
+                "SET status = :st, approved_discount = :ad, approver_id = :uid "
+                "WHERE id = :nid AND project_id = :pid AND organization_id = :oid "
+                "RETURNING opportunity_id, requested_discount"
+            ),
+            {
+                "st": decision,
+                "ad": approved_disc,
+                "uid": auth.user.id,
+                "nid": negotiation_id,
+                "pid": project_id,
+                "oid": auth.organization.id,
+            },
+        )
+    ).first()
+    if neg_row is not None:
+        opp_row = (
+            await service.session.execute(
+                text(
+                    "SELECT lead_id FROM opportunities "
+                    "WHERE id = :opid AND project_id = :pid AND organization_id = :oid"
+                ),
+                {"opid": neg_row[0], "pid": project_id, "oid": auth.organization.id},
+            )
+        ).first()
+        if opp_row is not None:
+            amt = approved_disc if approved_disc is not None else Decimal(str(neg_row[1]))
+            await log_activity(
+                service.session,
+                org=auth.organization.id,
+                lead_id=opp_row[0],
+                kind="note",
+                detail=f"Discount {decision}: Rs. {amt:,.0f}",
+                actor_id=auth.user.id,
+                actor_label=auth.user.name,
+            )
     await service.session.commit()
     return {"id": str(negotiation_id), "status": decision}
