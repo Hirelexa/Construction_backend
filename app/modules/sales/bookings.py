@@ -453,6 +453,16 @@ class BookingService(SalesBase):
             actor_label=ctx.user.name,
             note=f"Rating set to Booked by booking {number('BK', booking.booking_number)}",
         )
+        from sqlalchemy import text as sa_text
+
+        await self.session.execute(
+            sa_text(
+                "UPDATE leads SET status = 'Converted to Opportunity' "
+                "WHERE id = :lid AND organization_id = :oid "
+                "  AND status IN ('Not Contacted', 'Active', 'Interested', 'Requested Callback')"
+            ),
+            {"lid": lead.id, "oid": org},
+        )
 
         # The form's other sections, in the same transaction: the buyers, the deposits and the
         # receipt for the booking amount. Any refusal here undoes the whole booking.

@@ -218,6 +218,111 @@ async def create_partner(
     return await service.create(ctx, body, client)
 
 
+@router.get("/partners/commissions", dependencies=[Reader])
+async def list_partner_commissions(
+    ctx: CurrentAuth,
+    service: ServiceDep,
+    partner_id: uuid.UUID | None = None,
+) -> list[dict[str, object]]:
+    """List accrued/approved/paid channel partner commissions (E12 / S28)."""
+    from sqlalchemy import text
+
+    sql = (
+        "SELECT c.id, c.project_id, c.partner_id, c.booking_id, c.gross_amount, c.tds_amount, "
+        "       c.gst_amount, c.net_payable, c.status, c.paid_at, c.created_at, "
+        "       p.name AS partner_name, p.partner_code, "
+        "       b.booking_number, b.buyer_name, u.number AS unit_number "
+        "FROM partner_commissions c "
+        "LEFT JOIN partners p ON p.id = c.partner_id AND p.organization_id = c.organization_id "
+        "LEFT JOIN bookings b ON b.id = c.booking_id AND b.organization_id = c.organization_id "
+        "LEFT JOIN units u ON u.id = b.unit_id AND u.organization_id = c.organization_id "
+        "WHERE c.organization_id = :oid"
+    )
+    params: dict[str, object] = {"oid": ctx.organization.id}
+    if partner_id is not None:
+        sql += " AND c.partner_id = :pid"
+        params["pid"] = partner_id
+    sql += " ORDER BY c.created_at DESC LIMIT 100"
+    rows = (await service.session.execute(text(sql), params)).all()
+    return [
+        {
+            "id": str(r[0]),
+            "project_id": str(r[1]),
+            "partner_id": str(r[2]),
+            "booking_id": str(r[3]) if r[3] else None,
+            "gross_amount": str(r[4]),
+            "tds_amount": str(r[5]),
+            "gst_amount": str(r[6]),
+            "net_payable": str(r[7]),
+            "status": r[8],
+            "paid_at": r[9].isoformat() if r[9] else None,
+            "created_at": r[10].isoformat(),
+            "partner_name": r[11],
+            "partner_code": r[12],
+            "booking_number": r[13],
+            "buyer_name": r[14],
+            "unit_number": r[15],
+        }
+        for r in rows
+    ]
+
+
+@router.post(
+    "/partners/commissions/{commission_id}/approve",
+    dependencies=[require_module_permission("crm", "partners:commission_approve")],
+)
+async def approve_partner_commission(
+    commission_id: uuid.UUID,
+    ctx: CurrentAuth,
+    service: ServiceDep,
+) -> dict[str, str]:
+    from sqlalchemy import text
+
+    res = await service.session.execute(
+        text(
+            "UPDATE partner_commissions SET status = 'approved' "
+            "WHERE id = :cid AND organization_id = :oid AND status = 'accrued' "
+            "RETURNING status"
+        ),
+        {"cid": commission_id, "oid": ctx.organization.id},
+    )
+    row = res.first()
+    if row is None:
+        from app.core.errors import ConflictError
+
+        raise ConflictError("Commission not found or not in accrued status.")
+    await service.session.commit()
+    return {"status": row[0]}
+
+
+@router.post(
+    "/partners/commissions/{commission_id}/pay",
+    dependencies=[require_module_permission("crm", "partners:commission_pay")],
+)
+async def pay_partner_commission(
+    commission_id: uuid.UUID,
+    ctx: CurrentAuth,
+    service: ServiceDep,
+) -> dict[str, str]:
+    from sqlalchemy import text
+
+    res = await service.session.execute(
+        text(
+            "UPDATE partner_commissions SET status = 'paid', paid_at = NOW() "
+            "WHERE id = :cid AND organization_id = :oid AND status IN ('accrued', 'approved') "
+            "RETURNING status"
+        ),
+        {"cid": commission_id, "oid": ctx.organization.id},
+    )
+    row = res.first()
+    if row is None:
+        from app.core.errors import ConflictError
+
+        raise ConflictError("Commission not found or already paid.")
+    await service.session.commit()
+    return {"status": row[0]}
+
+
 # --- one partner -----------------------------------------------------------------------------
 
 
@@ -330,108 +435,3 @@ async def update_rule(
     client: ClientDep,
 ) -> RuleOut:
     return await service.update_rule(ctx, project_id, rule_id, body, client)
-
-
-@router.get("/partners/commissions", dependencies=[Reader])
-async def list_partner_commissions(
-    ctx: CurrentAuth,
-    service: ServiceDep,
-    partner_id: uuid.UUID | None = None,
-) -> list[dict[str, object]]:
-    """List accrued/approved/paid channel partner commissions (E12 / S28)."""
-    from sqlalchemy import text
-
-    sql = (
-        "SELECT c.id, c.project_id, c.partner_id, c.booking_id, c.gross_amount, c.tds_amount, "
-        "       c.gst_amount, c.net_payable, c.status, c.paid_at, c.created_at, "
-        "       p.name AS partner_name, p.partner_code, "
-        "       b.booking_number, b.buyer_name, u.number AS unit_number "
-        "FROM partner_commissions c "
-        "LEFT JOIN partners p ON p.id = c.partner_id AND p.organization_id = c.organization_id "
-        "LEFT JOIN bookings b ON b.id = c.booking_id AND b.organization_id = c.organization_id "
-        "LEFT JOIN units u ON u.id = b.unit_id AND u.organization_id = c.organization_id "
-        "WHERE c.organization_id = :oid"
-    )
-    params: dict[str, object] = {"oid": ctx.organization.id}
-    if partner_id is not None:
-        sql += " AND c.partner_id = :pid"
-        params["pid"] = partner_id
-    sql += " ORDER BY c.created_at DESC LIMIT 100"
-    rows = (await service.session.execute(text(sql), params)).all()
-    return [
-        {
-            "id": str(r[0]),
-            "project_id": str(r[1]),
-            "partner_id": str(r[2]),
-            "booking_id": str(r[3]) if r[3] else None,
-            "gross_amount": str(r[4]),
-            "tds_amount": str(r[5]),
-            "gst_amount": str(r[6]),
-            "net_payable": str(r[7]),
-            "status": r[8],
-            "paid_at": r[9].isoformat() if r[9] else None,
-            "created_at": r[10].isoformat(),
-            "partner_name": r[11],
-            "partner_code": r[12],
-            "booking_number": r[13],
-            "buyer_name": r[14],
-            "unit_number": r[15],
-        }
-        for r in rows
-    ]
-
-
-@router.post(
-    "/partners/commissions/{commission_id}/approve",
-    dependencies=[require_module_permission("crm", "partners:commission_approve")],
-)
-async def approve_partner_commission(
-    commission_id: uuid.UUID,
-    ctx: CurrentAuth,
-    service: ServiceDep,
-) -> dict[str, str]:
-    from sqlalchemy import text
-
-    res = await service.session.execute(
-        text(
-            "UPDATE partner_commissions SET status = 'approved' "
-            "WHERE id = :cid AND organization_id = :oid AND status = 'accrued' "
-            "RETURNING status"
-        ),
-        {"cid": commission_id, "oid": ctx.organization.id},
-    )
-    row = res.first()
-    if row is None:
-        from app.core.errors import ConflictError
-
-        raise ConflictError("Commission not found or not in accrued status.")
-    await service.session.commit()
-    return {"status": row[0]}
-
-
-@router.post(
-    "/partners/commissions/{commission_id}/pay",
-    dependencies=[require_module_permission("crm", "partners:commission_pay")],
-)
-async def pay_partner_commission(
-    commission_id: uuid.UUID,
-    ctx: CurrentAuth,
-    service: ServiceDep,
-) -> dict[str, str]:
-    from sqlalchemy import text
-
-    res = await service.session.execute(
-        text(
-            "UPDATE partner_commissions SET status = 'paid', paid_at = NOW() "
-            "WHERE id = :cid AND organization_id = :oid AND status IN ('accrued', 'approved') "
-            "RETURNING status"
-        ),
-        {"cid": commission_id, "oid": ctx.organization.id},
-    )
-    row = res.first()
-    if row is None:
-        from app.core.errors import ConflictError
-
-        raise ConflictError("Commission not found or already paid.")
-    await service.session.commit()
-    return {"status": row[0]}
