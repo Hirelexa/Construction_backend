@@ -305,12 +305,32 @@ def _conditions(f: LeadFilters) -> list[Any]:
     if f.q:
         term = f.q.strip()
         digits = "".join(ch for ch in term if ch.isdigit())
+        lead_code = func.concat("LD-", func.lpad(sa_cast(Lead.lead_number, String), 6, "0"))
         found = [
             (Lead.first_name + " " + Lead.last_name).ilike(_like(term), escape="\\"),
             Lead.email.ilike(_like(term), escape="\\"),
+            lead_code.ilike(_like(term), escape="\\"),
+            exists(
+                select(1).where(
+                    LeadSource.id == Lead.source_id,
+                    LeadSource.organization_id == Lead.organization_id,
+                    LeadSource.name.ilike(_like(term), escape="\\"),
+                )
+            ),
+            exists(
+                select(1).where(
+                    LeadSubSource.id == Lead.sub_source_id,
+                    LeadSubSource.organization_id == Lead.organization_id,
+                    LeadSubSource.name.ilike(_like(term), escape="\\"),
+                )
+            ),
         ]
         if len(digits) >= 3:
             found.append(Lead.phone_e164.like(f"%{digits}%"))
+        if digits:
+            stripped = digits.lstrip("0")
+            if stripped:
+                found.append(sa_cast(Lead.lead_number, String).like(f"%{stripped}%"))
         clauses.append(or_(*found))
     if f.labels:
         clauses.append(Lead.labels.overlap(list(f.labels)))
