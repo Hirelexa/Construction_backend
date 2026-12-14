@@ -313,23 +313,21 @@ def _conditions(f: LeadFilters) -> list[Any]:
                 func.coalesce(Lead.last_name, ""),
             )
         )
+        source_alias = aliased(LeadSource)
+        sub_source_alias = aliased(LeadSubSource)
         found = [
             full_name.ilike(_like(term), escape="\\"),
             Lead.email.ilike(_like(term), escape="\\"),
             lead_code.ilike(_like(term), escape="\\"),
-            exists(
-                select(1).where(
-                    LeadSource.id == Lead.source_id,
-                    LeadSource.organization_id == Lead.organization_id,
-                    LeadSource.name.ilike(_like(term), escape="\\"),
-                )
+            exists().where(
+                source_alias.id == Lead.source_id,
+                source_alias.organization_id == Lead.organization_id,
+                source_alias.name.ilike(_like(term), escape="\\"),
             ),
-            exists(
-                select(1).where(
-                    LeadSubSource.id == Lead.sub_source_id,
-                    LeadSubSource.organization_id == Lead.organization_id,
-                    LeadSubSource.name.ilike(_like(term), escape="\\"),
-                )
+            exists().where(
+                sub_source_alias.id == Lead.sub_source_id,
+                sub_source_alias.organization_id == Lead.organization_id,
+                sub_source_alias.name.ilike(_like(term), escape="\\"),
             ),
         ]
         if digits:
