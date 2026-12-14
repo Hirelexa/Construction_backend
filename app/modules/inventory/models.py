@@ -102,6 +102,7 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("base_rate >= 0", name="base_rate"),
         CheckConstraint("floor_rise_amount >= 0", name="floor_rise_amount"),
         CheckConstraint("view_charge_amount >= 0", name="view_charge_amount"),
+        CheckConstraint("additional_price_amount >= 0", name="additional_price_amount"),
         CheckConstraint(f"status IN ({_STATUS_SQL})", name="status"),
         CheckConstraint("saleable_area >= carpet_area", name="saleable_covers_carpet"),
         CheckConstraint("corpus_fund IS NULL OR corpus_fund >= 0", name="corpus_fund"),
@@ -156,6 +157,10 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     view_charge_amount: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), server_default="0", default=Decimal(0)
     )
+    additional_price_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), server_default="0", default=Decimal(0)
+    )
+    additional_price_reason: Mapped[str | None] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(
         String(20), server_default="not_released", default="not_released"
     )

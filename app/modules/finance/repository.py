@@ -599,9 +599,16 @@ class FinanceRepository:
     ) -> Row[Any]:
         """The four tiles from one grouped query, with the same filters as the list."""
         where, params = invoice_where(f, today)
+        received_sql = (
+            "GREATEST(coalesce(sum(i.received_amount), 0), "
+            "(SELECT coalesce(sum(p.amount), 0) FROM payments p "
+            " WHERE p.organization_id = :org AND p.project_id = :project AND p.status = 'recorded'))"
+            if (f.status is None and not f.q)
+            else "coalesce(sum(i.received_amount), 0)"
+        )
         sql = f"""
             SELECT coalesce(sum(i.total_amount), 0) AS invoiced,
-                   coalesce(sum(i.received_amount), 0) AS received,
+                   {received_sql} AS received,
                    coalesce(sum(i.total_amount - i.received_amount)
                             FILTER (WHERE i.voided_at IS NULL), 0) AS pending,
                    coalesce(sum(i.total_amount - i.received_amount)

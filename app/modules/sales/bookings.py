@@ -302,13 +302,26 @@ class BookingService(SalesBase):
             raise UnprocessableError("Choose parking bays or a parking amount, not both.")
         quote = await parking_quote(self.session, org, project_id, data.parking_slot_ids)
 
+        if preview.additional_price_amount > 0:
+            lines = [
+                *lines,
+                ChargeLineIn(
+                    name=preview.additional_price_reason or "Additional price",
+                    amount=preview.additional_price_amount,
+                ),
+            ]
         # The booking form's cost sheet: the server works out what the screen shows.
         form = data.cost
         gst_rate = form.gst_rate if form is not None else None
         if form is not None and form.unit_cost is not None:
             if sheet is not None or "discount_amount" in data.model_fields_set:
                 raise UnprocessableError("Give the unit cost or a discount, not both.")
-            listed = preview.base_price + preview.floor_rise_amount + preview.view_charge_amount
+            listed = (
+                preview.base_price
+                + preview.floor_rise_amount
+                + preview.view_charge_amount
+                + preview.additional_price_amount
+            )
             if form.unit_cost > listed:
                 raise UnprocessableError(
                     f"The unit cost cannot be more than the unit's listed price ({listed:,.2f})."
@@ -485,6 +498,9 @@ class BookingService(SalesBase):
                 dedupe_key=f"booking:{booking.id}",
                 actor_id=ctx.user.id,
             )
+        from app.modules.partners.service import accrue_partner_commission
+
+        await accrue_partner_commission(self.session, org, project_id, booking.id)
         await self.repo.finish_key(key, 201, {"id": str(booking.id)})
         await self.session.commit()
         return 201, await self.detail(ctx, project_id, booking.id)

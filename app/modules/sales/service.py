@@ -640,34 +640,10 @@ class SalesService(SalesBase):
             if data.status == "completed":
                 from sqlalchemy import text as sa_text
 
-                await self.session.execute(
-                    sa_text(
-                        "UPDATE leads SET site_visit_count = ("
-                        "  SELECT count(*) FROM site_visits sv "
-                        "  WHERE sv.lead_id = :lid AND sv.status = 'completed'"
-                        ") WHERE id = :lid"
-                    ),
-                    {"lid": visit.lead_id},
-                )
-                completed_count = (
-                    await self.session.execute(
-                        sa_text("SELECT site_visit_count FROM leads WHERE id = :lid"),
-                        {"lid": visit.lead_id},
-                    )
-                ).scalar() or 0
-                new_band = "Hot" if completed_count >= 2 else "Warm"
-                new_score = 80 if completed_count >= 2 else 55
-                await self.session.execute(
-                    sa_text(
-                        "UPDATE leads SET "
-                        "  rating = CASE WHEN rating = 'Hot' THEN 'Hot' ELSE :band END, "
-                        "  temperature_band = CASE "
-                        "    WHEN temperature_band = 'Hot' THEN 'Hot' ELSE :band END, "
-                        "  temperature_score = GREATEST(COALESCE(temperature_score, 0), :score) "
-                        "WHERE id = :lid"
-                    ),
-                    {"band": new_band, "score": new_score, "lid": visit.lead_id},
-                )
+                from app.modules.leads.scoring import recompute_lead_temperature
+
+                await self.session.flush()
+                await recompute_lead_temperature(self.session, org, visit.lead_id)
                 stages = await self.repo.ensure_stages(org, project_id)
                 done_stage = next(
                     (s for s in stages if s.name == "Site Visit Done" and s.kind == "open"),

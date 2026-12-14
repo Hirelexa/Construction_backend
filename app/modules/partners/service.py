@@ -880,3 +880,92 @@ def csv_chunks(rows: Sequence[PartnerRow], batch: int = 500) -> Iterator[str]:
         buffer.truncate(0)
     if buffer.tell():
         yield buffer.getvalue()
+
+
+async def accrue_partner_commission(
+    session: AsyncSession, org: uuid.UUID, project_id: uuid.UUID, booking_id: uuid.UUID
+) -> None:
+    """Create an accrued partner_commissions row for a partner booking if not already created."""
+    from sqlalchemy import text as sa_text
+
+    existing = (
+        await session.execute(
+            sa_text(
+                "SELECT 1 FROM partner_commissions "
+                "WHERE organization_id = :oid AND booking_id = :bid LIMIT 1"
+            ),
+            {"oid": org, "bid": booking_id},
+        )
+    ).first()
+    if existing is not None:
+        return
+
+    row = (
+        await session.execute(
+            sa_text(
+                "SELECT b.status, b.agreement_value, b.base_price, l.partner_id, "
+                "       p.commission_percent, p.tds_percent "
+                "FROM bookings b "
+                "JOIN leads l ON l.id = b.lead_id AND l.organization_id = b.organization_id "
+                "JOIN partners p ON p.id = l.partner_id AND p.organization_id = b.organization_id "
+                "WHERE b.organization_id = :oid AND b.project_id = :pid AND b.id = :bid"
+            ),
+            {"oid": org, "pid": project_id, "bid": booking_id},
+        )
+    ).first()
+    if row is None or row[0] == "cancelled" or row[3] is None:
+        return
+
+    _, agreement_value, base_price, partner_id, partner_rate, partner_tds = row
+    rule = (
+        await session.execute(
+            sa_text(
+                "SELECT id, rate_percent, basis, gst_percent "
+                "FROM commission_rules "
+                "WHERE organization_id = :oid AND project_id = :pid "
+                "  AND effective_from <= CURRENT_DATE "
+                "  AND (effective_to IS NULL OR effective_to >= CURRENT_DATE) "
+                "ORDER BY is_default DESC, created_at DESC LIMIT 1"
+            ),
+            {"oid": org, "pid": project_id},
+        )
+    ).first()
+
+    rule_id = rule[0] if rule else None
+    rate = (
+        Decimal(str(rule[1]))
+        if rule
+        else (Decimal(str(partner_rate)) if partner_rate else Decimal("0"))
+    )
+    if rate <= 0:
+        return
+    basis = rule[2] if rule else "agreement_value"
+    gst_pct = Decimal(str(rule[3])) if rule and rule[3] is not None else Decimal("0")
+    tds_pct = Decimal(str(partner_tds)) if partner_tds is not None else Decimal("0")
+
+    base_amt = Decimal(str(base_price if basis == "base_price" else agreement_value))
+    gross = (base_amt * rate / Decimal("100")).quantize(Decimal("0.01"))
+    tds = (gross * tds_pct / Decimal("100")).quantize(Decimal("0.01"))
+    gst = (gross * gst_pct / Decimal("100")).quantize(Decimal("0.01"))
+    net = max(Decimal("0.00"), gross + gst - tds)
+
+    await session.execute(
+        sa_text(
+            "INSERT INTO partner_commissions "
+            "(id, organization_id, project_id, partner_id, booking_id, rule_id, "
+            " gross_amount, tds_amount, gst_amount, net_payable, status) "
+            "VALUES (:id, :oid, :pid, :part, :bid, :rid, :gross, :tds, :gst, :net, 'accrued')"
+        ),
+        {
+            "id": uuid.uuid4(),
+            "oid": org,
+            "pid": project_id,
+            "part": partner_id,
+            "bid": booking_id,
+            "rid": rule_id,
+            "gross": gross,
+            "tds": tds,
+            "gst": gst,
+            "net": net,
+        },
+    )

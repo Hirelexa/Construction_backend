@@ -195,7 +195,7 @@ class UnitCreate(Strict):
 class UnitUpdate(Strict):
     """A partial edit. ``version`` is the one the client read; a stale one is a 409."""
 
-    nullable_fields: ClassVar[frozenset[str]] = frozenset({"view_label"})
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"view_label", "additional_price_reason"})
     version: Annotated[int, Field(ge=1)]
     tower_id: uuid.UUID | None = None
     unit_type_id: uuid.UUID | None = None
@@ -209,6 +209,10 @@ class UnitUpdate(Strict):
     base_rate: Money | None = None
     floor_rise_amount: Money | None = None
     view_charge_amount: Money | None = None
+    additional_price_amount: Money | None = None
+    additional_price_reason: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None
+    ) = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -321,6 +325,8 @@ class UnitFull(UnitGrid):
     base_rate: Decimal
     floor_rise_amount: Decimal
     view_charge_amount: Decimal
+    additional_price_amount: Decimal = Decimal(0)
+    additional_price_reason: str | None = None
     version: int
     # Facts and tags kept on the flat.
     labels: list[str]
@@ -346,6 +352,8 @@ class PriceBreakup(BaseModel):
     base: Decimal  # saleable area x base rate
     floor_rise: Decimal
     view_charge: Decimal
+    additional_price: Decimal = Decimal(0)
+    additional_price_reason: str | None = None
     total: Decimal
 
 

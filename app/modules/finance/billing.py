@@ -905,6 +905,9 @@ class BillingService(FinanceBase):
                 dedupe_key=f"payment:{payment.id}",
                 actor_id=auth.user.id,
             )
+            from app.modules.partners.service import accrue_partner_commission
+
+            await accrue_partner_commission(self.session, org, project_id, booking.id)
         if commit:
             await self.commit()
         return await self._payment_row(auth, project_id, payment.id), created
