@@ -632,11 +632,37 @@ class SalesService(SalesBase):
                 ),
                 {"vid": visit.id},
             )
+            await log_activity(
+                self.session,
+                org=org,
+                lead_id=visit.lead_id,
+                kind="note",
+                detail=f"Site visit rescheduled to {data.scheduled_at:%Y-%m-%d %H:%M}",
+                actor_id=ctx.user.id,
+                actor_label=ctx.user.name,
+            )
         else:
             assert data.status is not None  # noqa: S101 - validated by the schema
             visit.status = data.status
             visit.completed_at = datetime.now(UTC) if data.status == "completed" else None
             visit.outcome_note = data.outcome_note
+            outcome_label = {
+                "completed": "Site visit completed",
+                "no_show": "Site visit no show",
+                "cancelled": "Site visit cancelled",
+            }[data.status]
+            detail = (
+                f"{outcome_label} — {data.outcome_note}" if data.outcome_note else outcome_label
+            )
+            await log_activity(
+                self.session,
+                org=org,
+                lead_id=visit.lead_id,
+                kind="note",
+                detail=detail,
+                actor_id=ctx.user.id,
+                actor_label=ctx.user.name,
+            )
             if data.status == "completed":
                 from sqlalchemy import text as sa_text
 
