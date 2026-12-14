@@ -127,8 +127,8 @@ def letter_html(
     buyers_html = escape(" & ".join(d.buyers))
     org_title = escape(company_name or d.project)
     logo_html = (
-        f'<img src="{escape(logo_data_url)}" alt="{org_title}" '
-        'style="max-height:54px;max-width:180px;object-fit:contain;" />'
+        f'<img src="{escape(logo_data_url)}" height="42" alt="{org_title}" '
+        'style="height:42px;width:auto;display:block;" />'
         if logo_data_url
         else "<!--COMPANY_LOGO-->"
     )
