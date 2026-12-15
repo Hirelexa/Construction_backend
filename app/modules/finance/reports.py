@@ -21,6 +21,7 @@ from app.core.errors import UnprocessableError
 from app.modules.auth.dependencies import AuthContext
 from app.modules.finance.base import FinanceBase
 from app.modules.finance.common import money, month_start, next_month
+from app.modules.finance.repository import InvoiceFilters
 from app.modules.finance.schemas import (
     CashFlowOut,
     CashFlowPoint,
@@ -182,6 +183,10 @@ class ReportService(FinanceBase):
                 params,
             )
         ).all()
+        # The invoice tiles' own figure, so this page and the Dashboard cannot disagree.
+        invoices = await self.repo.invoice_stats(
+            auth.organization.id, project_id, InvoiceFilters(), project.today
+        )
 
         labels = periods(start, end, granularity)
         by: dict[str, dict[str, Decimal]] = {
@@ -247,6 +252,7 @@ class ReportService(FinanceBase):
             expected_inflow=[
                 ExpectedInflow(period=r.period, amount=money(r.total)) for r in expected
             ],
+            open_invoices_total=money(invoices.pending),
         )
 
     async def profit_loss(

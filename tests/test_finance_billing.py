@@ -23,6 +23,7 @@ from tests.conftest import AppRole
 from tests.finance_support import (
     ACCOUNTS,
     ADMIN,
+    BETA,
     PM,
     SALES,
     TODAY,
@@ -614,6 +615,128 @@ async def test_auto_allocation_goes_to_the_oldest_due_invoice_first(
     assert payment["allocated_amount"] == "7000.00"
     assert (await get(api, fin, f"/invoices/{sooner['id']}"))["status"] == "paid"
     assert (await get(api, fin, f"/invoices/{later['id']}"))["received_amount"] == "2000.00"
+
+
+async def test_money_paid_before_the_invoice_is_shown_on_the_invoice(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    b = await booking(session, app_role, fin)
+    payment = await pay(api, fin, b, "40000.00", auto_allocate=True)  # no invoice exists yet
+    assert payment["unallocated"] == "40000.00"
+    key = uuid.uuid4().hex
+    raised = await raise_invoice(api, fin, b, "100000.00", key=key)
+    assert raised["received_amount"] == "40000.00" and raised["balance"] == "60000.00"
+    assert raised["status"] == "partly_paid" and raised["percent_paid"] == "40.00"
+    assert [(t["receipt_number"], t["amount"]) for t in raised["timeline"]] == [
+        (payment["receipt_number"], "40000.00")
+    ]
+    row = (await get(api, fin, "/invoices"))["items"][0]
+    assert row["received_amount"] == "40000.00" and row["status"] == "partly_paid"
+    stats = await get(api, fin, "/invoices/stats")
+    assert stats["received"] == "40000.00" and stats["pending"] == "60000.00"
+    view = await get(api, fin, f"/bookings/{b}/finance")
+    assert view["received"] == "40000.00" and view["advance"] == "0.00"  # counted once
+    # the same request again raises nothing and applies nothing more
+    body = {
+        "booking_id": b, "amount": "100000.00", "tax_percent": "0",
+        "due_date": str(TODAY + timedelta(days=30)),
+    }  # fmt: skip
+    again = await ok(
+        await call(api, "POST", fin.path("/invoices"), json=body, headers={"Idempotency-Key": key})
+    )
+    assert again["id"] == raised["id"] and again["received_amount"] == "40000.00"
+
+
+async def test_an_advance_pays_the_new_invoices_oldest_payment_first_and_the_rest_waits(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    b = await booking(session, app_role, fin)
+    newer = await pay(api, fin, b, "90000.00")
+    older = await pay(api, fin, b, "50000.00", day=TODAY - timedelta(days=5))
+
+    async def left() -> dict[str, str]:
+        rows = (await get(api, fin, "/payments", booking_id=b))["items"]
+        return {p["id"]: p["unallocated"] for p in rows}
+
+    first = await raise_invoice(api, fin, b, "60000.00")
+    assert first["status"] == "paid" and first["received_amount"] == "60000.00"
+    assert [(t["receipt_number"], t["amount"]) for t in first["timeline"]] == [
+        (older["receipt_number"], "50000.00"),
+        (newer["receipt_number"], "10000.00"),
+    ]
+    assert await left() == {older["id"]: "0.00", newer["id"]: "80000.00"}
+    second = await raise_invoice(api, fin, b, "100000.00")  # what was left over goes here
+    assert second["received_amount"] == "80000.00" and second["balance"] == "20000.00"
+    assert await left() == {older["id"]: "0.00", newer["id"]: "0.00"}
+    third = await raise_invoice(api, fin, b, "1000.00")  # nothing is left
+    assert third["received_amount"] == "0.00" and third["status"] == "open"
+
+
+async def test_bounced_void_and_other_peoples_payments_are_not_applied_to_a_new_invoice(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    b = await booking(session, app_role, fin, "A-0101")
+    for action in ("bounce", "void"):
+        dead = await pay(api, fin, b, "5000.00")
+        await post(
+            api,
+            fin,
+            "/payments/actions",
+            {"action": action, "payment_id": dead["id"], "reason": "Not good"},
+        )
+    neighbour = await booking(session, app_role, fin, "A-0102")
+    theirs = await pay(api, fin, neighbour, "6000.00")
+    beta = await build(api, session, app_role, BETA, "birch")
+    beta_booking = await booking(session, app_role, beta)
+    foreign = await pay(api, beta, beta_booking, "7000.00", who=BETA)
+    invoice = await raise_invoice(api, fin, b, "9000.00")
+    assert invoice["received_amount"] == "0.00" and invoice["status"] == "open"
+    assert invoice["timeline"] == []
+    rows = (await get(api, fin, "/payments", booking_id=neighbour))["items"]
+    assert [(p["id"], p["unallocated"]) for p in rows] == [(theirs["id"], "6000.00")]
+    rows = (await get(api, beta, "/payments", who=BETA))["items"]
+    assert [(p["id"], p["unallocated"]) for p in rows] == [(foreign["id"], "7000.00")]
+
+
+async def test_an_advance_pays_the_invoices_that_milestones_raise(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    """Every way an invoice is raised: applying the plan, the job, and a person completing a
+    stage."""
+    fin = await build(api, session, app_role)
+    items = [("On booking", 30, "on_booking"), ("Foundation", 30, "on_stage")]
+    await make_plan(api, fin, [*items, ("Possession", 40, "on_registration")])
+    b = await booking(session, app_role, fin)  # 50,00,000
+    await pay(api, fin, b, "4000000.00")
+    schedule = await apply_plan(api, fin, b)
+    first = await get(api, fin, f"/invoices/{schedule[0]['invoice_id']}")
+    assert first["total_amount"] == "1500000.00" and first["status"] == "paid"
+    await sql(
+        session,
+        app_role,
+        "update bookings set status = 'registered', registered_on = :d where id = :b",
+        d=TODAY,
+        b=uuid.UUID(b),
+    )
+    assert await run_due_milestones(session, app_role) == 1
+    await post(
+        api,
+        fin,
+        "/milestones/actions",
+        {"action": "complete", "milestone_ids": [schedule[1]["id"]]},
+    )
+    view = await get(api, fin, f"/bookings/{b}/finance")
+    paid = {i["milestone_name"]: i["received_amount"] for i in view["invoices"]}
+    assert paid == {
+        "On booking": "1500000.00",
+        "Possession": "2000000.00",
+        "Foundation": "500000.00",
+    }
+    assert view["received"] == "4000000.00" and view["advance"] == "0.00"
+    assert view["pending"] == "1000000.00"
 
 
 async def test_a_payment_can_be_allocated_later_and_deallocated(

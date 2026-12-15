@@ -1,6 +1,7 @@
 """HTTP only for campaigns, under ``/api/v1/projects/{project_id}``.
 
 Seeing campaigns needs ``marketing:view``; planning and changing them needs ``marketing:campaign``.
+The names offered when a lead is added (``/lead-campaigns/options``) need only ``sales:view``.
 A campaign's people are read through the leads list (``GET /leads?campaign_id=``), so the leads
 permissions and visibility rules apply to them unchanged. Nothing here sends a message.
 """
@@ -16,6 +17,7 @@ from app.core.pagination import Page, PageParams
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
+    require_any_permission,
     require_module_permission,
 )
 from app.modules.leads.campaigns import CampaignService
@@ -23,6 +25,7 @@ from app.modules.leads.schemas import (
     Audience,
     AudiencePreview,
     CampaignAction,
+    CampaignChoice,
     CampaignCreate,
     CampaignDetail,
     CampaignKind,
@@ -43,6 +46,8 @@ CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 
 Viewer = require_module_permission("crm", "marketing:view")
 Manager = require_module_permission("crm", "marketing:campaign")
+# The people who add leads (Pre-Sales, Sales) usually cannot open Marketing.
+Chooser = require_any_permission("sales:view", "marketing:view")
 
 
 def get_service(session: SessionDep) -> CampaignService:
@@ -53,7 +58,7 @@ ServiceDep = Annotated[CampaignService, Depends(get_service)]
 
 
 def _page(
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> PageParams:
     return PageParams(limit=limit, offset=offset)
@@ -83,6 +88,14 @@ async def list_campaigns(
         kind=kind,
         page=page,
     )
+
+
+@router.get("/lead-campaigns/options", response_model=list[CampaignChoice], dependencies=[Chooser])
+async def campaign_options(
+    project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> list[CampaignChoice]:
+    """The campaigns a new lead can come from, newest first: names and channels only."""
+    return await service.choices(auth, project_id)
 
 
 @router.post(

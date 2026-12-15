@@ -8,6 +8,7 @@ The rules that matter most:
 - Completing a milestone raises its invoice in the same transaction, and a milestone has at most one
   live invoice, so completing twice returns the same one.
 - One allocation function is used by recording, allocating, deallocating and bouncing.
+- A new invoice is paid at once from what the buyer has already paid and no invoice has used yet.
 """
 
 import uuid
@@ -43,6 +44,7 @@ from app.modules.finance.models import (
 from app.modules.finance.repository import InvoiceFilters, PaymentFilters
 from app.modules.finance.schemas import (
     ActionResult,
+    AllocationIn,
     ApplyPlan,
     BookingFinance,
     BookingMilestoneOut,
@@ -581,7 +583,27 @@ class BillingService(FinanceBase):
             due_date=due_date,
             created_by=created_by,
         )
-        return await self.guarded(lambda: self.repo.add(invoice))
+        invoice = await self.guarded(lambda: self.repo.add(invoice))
+        await self._apply_advances(invoice, by=created_by)
+        return invoice
+
+    async def _apply_advances(self, invoice: Invoice, *, by: uuid.UUID | None) -> None:
+        """Pay a new invoice from the booking's payments that came before it: the recorded ones with
+        money no invoice has used, oldest first, up to the invoice total. What is left stays an
+        advance for the next invoice."""
+        left = invoice.total_amount
+        for payment in await self.repo.advances(invoice.organization_id, invoice.booking_id):
+            take = min(left, payment.amount - payment.allocated_amount)
+            if take <= 0:
+                break
+            await self._allocate(
+                invoice.organization_id,
+                payment,
+                [AllocationIn(invoice_id=invoice.id, amount=take)],
+                auto=False,
+                by=by,
+            )
+            left -= take
 
     async def create_invoice(
         self,
@@ -655,6 +677,7 @@ class BillingService(FinanceBase):
         if created:
             if milestone is not None:
                 await self.repo.complete_milestone(milestone.id, auth.user.id)
+            await self._apply_advances(invoice, by=auth.user.id)
             await self.audit(
                 auth,
                 client,
@@ -951,7 +974,7 @@ class BillingService(FinanceBase):
         if created:
             if data.allocations or data.auto_allocate:
                 await self._allocate(
-                    auth, payment, data.allocations, auto=data.auto_allocate, by=auth.user.id
+                    org, payment, data.allocations, auto=data.auto_allocate, by=auth.user.id
                 )
             await self.audit(
                 auth,
@@ -983,21 +1006,21 @@ class BillingService(FinanceBase):
 
     async def _allocate(
         self,
-        auth: AuthContext,
+        org: uuid.UUID,
         payment: Payment,
         items: list[Any],
         *,
         auto: bool,
-        by: uuid.UUID,
+        by: uuid.UUID | None,
     ) -> Decimal:
         """The one allocation function. Spread a payment over invoices of the same booking, either
         as
         asked or oldest due first. The database also refuses an over-allocation and an allocation
-        across bookings, and keeps the running totals exact. Returns the amount allocated."""
-        org = auth.organization.id
+        across bookings, and keeps the running totals exact. The payment is locked first, so the
+        same money is never given out twice. Returns the amount allocated."""
+        await self.session.refresh(payment, with_for_update=True)
         if payment.status != "recorded":
             raise ConflictError(f"A {payment.status} payment cannot be allocated.")
-        await self.session.refresh(payment)
         free = payment.amount - payment.allocated_amount
         plan: list[tuple[Invoice, Decimal]] = []
         if auto:
@@ -1111,7 +1134,7 @@ class BillingService(FinanceBase):
             raise NotFoundError("Payment not found.")
         if data.action == "allocate":
             amount = await self._allocate(
-                auth, payment, data.allocations, auto=data.auto_allocate, by=auth.user.id
+                org, payment, data.allocations, auto=data.auto_allocate, by=auth.user.id
             )
             await self.audit(
                 auth, client, "Allocated payment", f"{payment.receipt_number}: {amount}",

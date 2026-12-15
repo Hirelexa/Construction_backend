@@ -15,8 +15,8 @@ from app.core.errors import NotFoundError
 from app.modules.auth.dependencies import AuthContext
 from app.modules.finance.models import FinanceDemandLetter, Invoice
 from app.modules.inventory.milestone_models import UnitMilestone
-from app.modules.inventory.models import Unit
-from app.modules.leads.models import Lead
+from app.modules.inventory.models import ConstructionMilestone, Unit
+from app.modules.leads.interface import count_leads
 from app.modules.owners.models import CustomerSnag
 from app.modules.sales.models import Booking, Opportunity, SiteVisit
 
@@ -55,24 +55,8 @@ async def get_command_centre(
 
     org_id = auth.organization.id
 
-    total_leads = (
-        await session.scalar(
-            select(func.count())
-            .select_from(Lead)
-            .where(Lead.organization_id == org_id, Lead.project_id == project_id)
-        )
-    ) or 0
-    hot_leads = (
-        await session.scalar(
-            select(func.count())
-            .select_from(Lead)
-            .where(
-                Lead.organization_id == org_id,
-                Lead.project_id == project_id,
-                Lead.temperature_band == "Hot",
-            )
-        )
-    ) or 0
+    total_leads = await count_leads(session, org=org_id, project=project_id)
+    hot_leads = await count_leads(session, org=org_id, project=project_id, rating="Hot")
     open_opps = (
         await session.scalar(
             select(func.count())
@@ -121,7 +105,7 @@ async def get_command_centre(
             .where(
                 Unit.organization_id == org_id,
                 Unit.project_id == project_id,
-                Unit.status == "available",
+                Unit.status == "open",
             )
         )
     ) or 0
@@ -132,19 +116,31 @@ async def get_command_centre(
             .where(
                 Unit.organization_id == org_id,
                 Unit.project_id == project_id,
-                Unit.status.in_(("booked", "sold", "registered")),
+                Unit.status.in_(("booked", "registered")),
             )
         )
     ) or 0
 
+    # What the Approvals queue lists (MilestoneService.approvals_queue): towers and units.
     pending_ms = (
+        await session.scalar(
+            select(func.count())
+            .select_from(ConstructionMilestone)
+            .where(
+                ConstructionMilestone.organization_id == org_id,
+                ConstructionMilestone.project_id == project_id,
+                ConstructionMilestone.approval_status == "submitted",
+            )
+        )
+    ) or 0
+    pending_ms += (
         await session.scalar(
             select(func.count())
             .select_from(UnitMilestone)
             .where(
                 UnitMilestone.organization_id == org_id,
                 UnitMilestone.project_id == project_id,
-                UnitMilestone.status == "submitted_for_approval",
+                UnitMilestone.status == "submitted",
             )
         )
     ) or 0
@@ -202,7 +198,7 @@ async def get_command_centre(
                 Booking.organization_id == org_id,
                 Booking.project_id == project_id,
                 Booking.booking_approval_status == "pending",
-                Booking.status != "cancelled",
+                Booking.status == "booked",  # a registered booking is past approval
             )
         )
     ) or 0

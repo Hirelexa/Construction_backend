@@ -177,7 +177,7 @@ async def list_access_requests(
     status_filter: Annotated[
         str | None, Query(alias="status", pattern="^(pending|approved|rejected)$")
     ] = "pending",
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[AccessRequestOut]:
     rows = await service.list(status_filter, limit)
     return [AccessRequestOut.model_validate(r, from_attributes=True) for r in rows]

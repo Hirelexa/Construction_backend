@@ -102,7 +102,7 @@ For a project and a date range, per channel:
 | `qualified_leads` | Qualification status `Qualified`. |
 | `site_visit_leads` | `site_visit_count > 0`. |
 | `converted_leads` | Status `Converted to Opportunity`. |
-| `booked_leads` | Rating `Booked`. This is the lead's own state today. When bookings exist the same field is taken from them in one place. |
+| `booked_leads` | The live (not cancelled) bookings of those leads, so a lead that bought two flats counts as 2, as on the Bookings page. The `Booked` rating is not used: it can be edited after the booking. |
 | `cost_per_lead` | `spend / leads`. |
 | `cost_per_qualified_lead`, `cost_per_site_visit`, `cost_per_booking` | `spend` divided by the matching count. |
 | `visit_rate` | `site_visit_leads / leads`. |
@@ -286,4 +286,4 @@ Module `app/modules/marketing/`, same layout as the other modules, with:
 - Date limits: not in the future, at most two years back. Amount limit 1,000,000,000.
 - Attachments: PDF, PNG, JPEG, 5 MB, at most 5 per entry.
 - Reporting uses the project's timezone (default `Asia/Kolkata`).
-- Booked leads come from the lead's `Booked` rating until bookings exist.
+- Booked leads come from the booking records, never from the lead's `Booked` rating.

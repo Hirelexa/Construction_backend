@@ -805,7 +805,7 @@ class ReconciliationService(FinanceBase):
         booking = await self.repo.booking(auth.organization.id, project_id, invoice.booking_id)
         payment = await self._receipt_for(auth, project_id, line, booking, data)
         await self.billing._allocate(
-            auth,
+            auth.organization.id,
             payment,
             [type("Item", (), {"invoice_id": invoice.id, "amount": line.credit})()],
             auto=False,

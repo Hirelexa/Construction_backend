@@ -14,7 +14,6 @@ from app.api.deps import SessionDep
 from app.core.errors import NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, CurrentAuth, require_module_permission
 from app.modules.automations.outbox import emit_domain_event
-from app.modules.inventory.models import Unit
 from app.modules.owners.models import CustomerSnag
 from app.modules.sales.models import Booking
 
@@ -269,18 +268,14 @@ async def update_registration_handover(
         booking.handover_checklist = merged
 
     if data.complete_handover:
+        if booking.status == "cancelled":
+            raise UnprocessableError("A cancelled booking cannot be handed over.")
         checklist = dict(booking.handover_checklist or {})
         if checklist and not all(bool(v) for v in checklist.values()):
             raise UnprocessableError("All handover checklist items must be completed.")
         booking.handover_completed_at = now
+        # The flat's status is left alone: registering the booking (Sales) moves both to registered.
         booking.workflow_step = "key_handover"
-        unit = await session.scalar(
-            select(Unit).where(
-                Unit.id == booking.unit_id, Unit.organization_id == auth.organization.id
-            )
-        )
-        if unit is not None:
-            unit.status = "sold"
         await emit_domain_event(
             session,
             organization_id=auth.organization.id,

@@ -183,8 +183,10 @@ class MarketingRepository:
         source_id: uuid.UUID | None = None,
     ) -> list[Row[Any]]:
         """Per group: the lead counts and the spend. Leads are counted by their created time in
-        the project's timezone and spend by its calendar date, so both use the same days. The two
-        aggregates are joined only after they are grouped. An empty key means "none"."""
+        the project's timezone and spend by its calendar date, so both use the same days. Bookings
+        are the leads' live bookings (two for a lead that bought two flats), never the ``Booked``
+        rating, which can be edited after the booking. The two aggregates are joined only after
+        they are grouped. An empty key means "none"."""
         lead_campaign = f"AND campaign_key = {_NORMALISED_CAMPAIGN}" if campaign else ""
         spend_campaign = lead_campaign
         if source_id:
@@ -198,7 +200,11 @@ class MarketingRepository:
                 count(*) FILTER (WHERE qualification_status = 'Qualified') AS qualified_leads,
                 count(*) FILTER (WHERE site_visit_count > 0) AS site_visit_leads,
                 count(*) FILTER (WHERE status = 'Converted to Opportunity') AS converted_leads,
-                count(*) FILTER (WHERE rating = 'Booked') AS booked_leads,
+                coalesce(sum((
+                  SELECT count(*) FROM bookings b
+                  WHERE b.lead_id = leads.id AND b.organization_id = :org
+                    AND b.status <> 'cancelled'
+                )), 0)::bigint AS booked_leads,
                 coalesce(sum((
                   SELECT sum(b.agreement_value) FROM bookings b
                   WHERE b.lead_id = leads.id AND b.organization_id = :org

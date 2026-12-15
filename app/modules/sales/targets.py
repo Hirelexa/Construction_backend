@@ -249,6 +249,8 @@ class TargetsRepository:
     async def received(
         self, org: uuid.UUID, project: uuid.UUID, tower: uuid.UUID | None
     ) -> list[Any]:
+        """The money the live bookings have paid, by month. The same bookings as ``expected``: a
+        cancelled one is owed nothing more, so its payments must not hide what the others owe."""
         rows = await self.session.execute(
             text(
                 "SELECT date_trunc('month', pay.received_on)::date AS month,"
@@ -256,7 +258,7 @@ class TargetsRepository:
                 " FROM payments pay JOIN bookings b ON b.id = pay.booking_id"
                 " JOIN units u ON u.id = b.unit_id"
                 " WHERE pay.project_id = :p AND pay.organization_id = :o"
-                " AND pay.status = 'recorded'"
+                " AND pay.status = 'recorded' AND b.status <> 'cancelled'"
                 " AND (CAST(:t AS uuid) IS NULL OR u.tower_id = CAST(:t AS uuid))"
                 " GROUP BY 1"
             ),

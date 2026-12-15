@@ -27,6 +27,7 @@ from app.modules.sales.models import CostSheet, Opportunity, SiteVisit
 from app.modules.sales.pricing import build_price
 from app.modules.sales.repository import (
     OpportunityFilters,
+    Viewer,
     decode_cursor,
     number,
 )
@@ -111,7 +112,9 @@ def booking_row(row: Any) -> BookingRow:
         sales_executive_name=row.sales_executive_name,
         agreement_value=row.agreement_value,
         token_amount=row.token_amount,
+        amount_paid=row.amount_paid,
         registered_on=row.registered_on,
+        booking_approval_status=row.booking_approval_status,
     )
 
 
@@ -229,6 +232,7 @@ class SalesService(SalesBase):
                     id=s.id,
                     sheet_number=number("CS", s.sheet_number),
                     lead_id=s.lead_id,
+                    lead_name=(row.lead_name or "").strip(),
                     unit_id=s.unit_id,
                     unit_number=s.unit_number,
                     total_amount=s.total_amount,
@@ -239,6 +243,22 @@ class SalesService(SalesBase):
             ],
             booking=booking_row(booking) if booking else None,
         )
+
+    @classmethod
+    def negotiation_viewer(cls, ctx: AuthContext) -> Viewer:
+        """Who may read which negotiation: those on the opportunities they may see, and all of them
+        for someone who approves or rejects them."""
+        if "sales:manage_bookings" in ctx.permissions:
+            return cls.viewer_all(ctx)
+        return cls.viewer(ctx)
+
+    async def check_opportunity(
+        self, ctx: AuthContext, project_id: uuid.UUID, opportunity_id: uuid.UUID, viewer: Viewer
+    ) -> None:
+        """404 unless ``viewer`` may see the opportunity."""
+        org = ctx.organization.id
+        if await self.repo.opportunity_row(org, project_id, opportunity_id, viewer) is None:
+            raise NotFoundError("Opportunity not found.")
 
     # --- opportunities: convert, edit, actions -------------------------------------------------
 
@@ -748,6 +768,7 @@ class SalesService(SalesBase):
                     id=r.id,
                     sheet_number=number("CS", r.sheet_number),
                     lead_id=r.lead_id,
+                    lead_name=(r.lead_name or "").strip(),
                     unit_id=r.unit_id,
                     unit_number=r.unit_number,
                     total_amount=r.total_amount,
