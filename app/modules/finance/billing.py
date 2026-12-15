@@ -584,15 +584,21 @@ class BillingService(FinanceBase):
             created_by=created_by,
         )
         invoice = await self.guarded(lambda: self.repo.add(invoice))
-        await self._apply_advances(invoice, by=created_by)
+        if milestone is not None and milestone.trigger == "on_booking":
+            # The booking form takes the booking amount before this invoice exists: it is not asked
+            # for again. Every other invoice starts unpaid, whatever advance the buyer has.
+            await self._apply_advances(invoice, by=created_by)
         return invoice
 
-    async def _apply_advances(self, invoice: Invoice, *, by: uuid.UUID | None) -> None:
-        """Pay a new invoice from the booking's payments that came before it: the recorded ones with
-        money no invoice has used, oldest first, up to the invoice total. What is left stays an
-        advance for the next invoice."""
-        left = invoice.total_amount
-        for payment in await self.repo.advances(invoice.organization_id, invoice.booking_id):
+    async def _apply_advances(self, invoice: Invoice, *, by: uuid.UUID | None) -> Decimal:
+        """Pay an invoice from the booking's payments that no invoice has used: the recorded ones,
+        oldest first, up to the balance. What is left stays an advance. Returns the amount
+        applied."""
+        payments = await self.repo.advances(invoice.organization_id, invoice.booking_id)
+        # Read after the payments are locked, so two people applying at once see each other's work.
+        await self.session.refresh(invoice, with_for_update=True)
+        balance = left = invoice.total_amount - invoice.received_amount
+        for payment in payments:
             take = min(left, payment.amount - payment.allocated_amount)
             if take <= 0:
                 break
@@ -604,6 +610,35 @@ class BillingService(FinanceBase):
                 by=by,
             )
             left -= take
+        return balance - left
+
+    async def apply_advance(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        invoice_id: uuid.UUID,
+        client: ClientInfo,
+    ) -> InvoiceDetail:
+        """A person pays an invoice from the money the buyer has already paid."""
+        await self.project(auth, project_id)
+        invoice = await self.repo.invoice(auth.organization.id, project_id, invoice_id)
+        if invoice is None:
+            raise NotFoundError("Invoice not found.")
+        if invoice.voided_at is not None:
+            raise ConflictError(f"Invoice {invoice.invoice_number} is void.")
+        applied = await self._apply_advances(invoice, by=auth.user.id)
+        if applied <= 0:
+            raise ConflictError("There is no advance to apply to this invoice.")
+        await self.audit(
+            auth,
+            client,
+            "Applied advance",
+            f"{applied} to {invoice.invoice_number}",
+            target_type="invoice",
+            target_id=invoice.id,
+        )
+        await self.commit()
+        return await self.invoice_detail(auth, project_id, invoice_id)
 
     async def create_invoice(
         self,
@@ -614,7 +649,8 @@ class BillingService(FinanceBase):
         client: ClientInfo,
     ) -> tuple[InvoiceDetail, bool]:
         """Raise an invoice from a milestone or an ad hoc amount. The client sends the booking, the
-        milestone or amount, the due date and a tax percentage, never a total."""
+        milestone or amount, the due date and a tax percentage, never a total. It starts unpaid: an
+        advance the buyer has is applied by a person (``apply_advance``), never by raising."""
         project = await self.project(auth, project_id)
         org = auth.organization.id
         fingerprint = request_hash(str(project_id), data.model_dump(mode="json"))
@@ -677,7 +713,6 @@ class BillingService(FinanceBase):
         if created:
             if milestone is not None:
                 await self.repo.complete_milestone(milestone.id, auth.user.id)
-            await self._apply_advances(invoice, by=auth.user.id)
             await self.audit(
                 auth,
                 client,
@@ -793,6 +828,7 @@ class BillingService(FinanceBase):
         reminders = await self.repo.reminders(org, invoice_id)
         return InvoiceDetail(
             **dict(row._mapping),
+            advance_available=money(await self.repo.advance_left(org, row.booking_id)),
             timeline=[TimelineEntry.model_validate(dict(t._mapping)) for t in timeline],
             reminders=[ReminderOut.model_validate(r, from_attributes=True) for r in reminders],
         )

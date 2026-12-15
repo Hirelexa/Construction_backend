@@ -754,6 +754,17 @@ class FinanceRepository:
             )
         )
 
+    async def advance_left(self, org: uuid.UUID, booking_id: uuid.UUID) -> Decimal:
+        """What the buyer has paid that no invoice has used yet."""
+        total = await self.session.scalar(
+            select(func.coalesce(func.sum(Payment.amount - Payment.allocated_amount), 0)).where(
+                Payment.organization_id == org,
+                Payment.booking_id == booking_id,
+                Payment.status == "recorded",
+            )
+        )
+        return Decimal(total or 0)
+
     async def cash_received_on(self, org: uuid.UUID, booking_id: uuid.UUID, day: date) -> Decimal:
         """Cash recorded for one booking on one day: the figure the cash limit is checked
         against."""

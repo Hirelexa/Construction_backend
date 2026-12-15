@@ -285,6 +285,24 @@ async def invoice_actions(
     return await service.invoice_action(auth, project_id, data, client)
 
 
+@router.post(
+    "/invoices/{invoice_id}/apply-advance",
+    response_model=InvoiceDetail,
+    dependencies=[Payer],
+    responses=CONFLICT,
+)
+async def apply_advance(
+    project_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    service: BillingDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> InvoiceDetail:
+    """Pay the invoice from the buyer's advance, oldest payment first, up to its balance. A repeat
+    finds nothing left to apply (409)."""
+    return await service.apply_advance(auth, project_id, invoice_id, client)
+
+
 # --- payments -------------------------------------------------------------------------------------
 
 

@@ -257,6 +257,7 @@ class InvoiceDetail(InvoiceRow):
     tax_percent: Decimal
     tax_amount: Decimal
     void_reason: str | None
+    advance_available: Decimal  # paid by the buyer and not used by any invoice yet
     timeline: list[TimelineEntry]
     reminders: list[ReminderOut]
 
