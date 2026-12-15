@@ -824,6 +824,62 @@ class FinanceRepository:
             )
         ).first()
 
+    async def receipt_context(
+        self, org: uuid.UUID, project_id: uuid.UUID, payment_id: uuid.UUID
+    ) -> Row[Any] | None:
+        """What the receipt prints for one payment, with its booking, flat, project and the primary
+        buyer's address."""
+        return (
+            await self.session.execute(
+                text(
+                    """
+                    SELECT p.receipt_number, p.received_on, p.payer_name, p.amount, p.mode,
+                           p.reference, p.instrument_date, p.drawee_bank, p.status,
+                           p.amount - p.allocated_amount AS unallocated,
+                           b.booking_number, b.buyer_name, u.number AS unit_number,
+                           pr.name AS project_name,
+                           (SELECT concat_ws(', ', c.address_line, c.city, c.state, c.postal_code)
+                              FROM booking_parties bp
+                              JOIN customers c ON c.id = bp.customer_id
+                                              AND c.organization_id = bp.organization_id
+                             WHERE bp.booking_id = b.id AND bp.role = 'primary') AS address
+                      FROM payments p
+                      JOIN bookings b ON b.id = p.booking_id AND b.organization_id = p.organization_id
+                      JOIN units u ON u.id = b.unit_id AND u.organization_id = b.organization_id
+                      JOIN projects pr ON pr.id = p.project_id
+                                      AND pr.organization_id = p.organization_id
+                     WHERE p.id = :id AND p.project_id = :project AND p.organization_id = :org
+                    """
+                ),
+                {"id": payment_id, "project": project_id, "org": org},
+            )
+        ).first()
+
+    async def receipt_lines(self, org: uuid.UUID, payment_id: uuid.UUID) -> list[Row[Any]]:
+        """The invoices a payment pays, in the order they were raised."""
+        sql = """
+            SELECT i.invoice_number, i.milestone_name, sum(a.amount) AS amount
+              FROM payment_allocations a
+              JOIN invoices i ON i.id = a.invoice_id AND i.organization_id = a.organization_id
+             WHERE a.payment_id = :id AND a.organization_id = :org AND a.voided_at IS NULL
+             GROUP BY i.id, i.invoice_number, i.milestone_name, i.issued_on, i.seq
+             ORDER BY i.issued_on, i.seq
+        """
+        return list((await self.session.execute(text(sql), {"id": payment_id, "org": org})).all())
+
+    async def booking_paid_invoices(self, org: uuid.UUID, booking_id: uuid.UUID) -> list[Row[Any]]:
+        """Which invoices each of the booking's payments paid, in the order they were raised."""
+        sql = """
+            SELECT a.payment_id, i.id AS invoice_id, i.invoice_number, i.milestone_name,
+                   sum(a.amount) AS amount
+              FROM payment_allocations a
+              JOIN invoices i ON i.id = a.invoice_id AND i.organization_id = a.organization_id
+             WHERE a.booking_id = :b AND a.organization_id = :org AND a.voided_at IS NULL
+             GROUP BY a.payment_id, i.id, i.invoice_number, i.milestone_name, i.issued_on, i.seq
+             ORDER BY i.issued_on, i.seq
+        """
+        return list((await self.session.execute(text(sql), {"b": booking_id, "org": org})).all())
+
     async def booking_payments(self, org: uuid.UUID, booking_id: uuid.UUID) -> list[Row[Any]]:
         sql = f"""
             SELECT p.id, p.receipt_number, p.booking_id, b.booking_number, p.payer_name, p.amount,

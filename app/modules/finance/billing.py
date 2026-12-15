@@ -8,7 +8,8 @@ The rules that matter most:
 - Completing a milestone raises its invoice in the same transaction, and a milestone has at most one
   live invoice, so completing twice returns the same one.
 - One allocation function is used by recording, allocating, deallocating and bouncing.
-- A new invoice is paid at once from what the buyer has already paid and no invoice has used yet.
+- A new invoice starts unpaid. What the buyer has already paid and no invoice has used is applied to
+  it by a person; only the booking milestone's invoice uses the booking amount by itself.
 """
 
 import uuid
@@ -17,9 +18,12 @@ from decimal import Decimal
 from typing import Any
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.core.files import FileStorage
 from app.core.mailer import Email, EmailSender
+from app.core.pdf import picture
 from app.core.textpdf import make_pdf
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_system_audit
+from app.modules.auth.interface import organization_logo
 from app.modules.finance import demand
 from app.modules.finance.base import FinanceBase, check_key, request_hash
 from app.modules.finance.common import (
@@ -41,6 +45,7 @@ from app.modules.finance.models import (
     PaymentPlan,
     PaymentPlanMilestone,
 )
+from app.modules.finance.receipt import Paid, Receipt, receipt_pdf
 from app.modules.finance.repository import InvoiceFilters, PaymentFilters
 from app.modules.finance.schemas import (
     ActionResult,
@@ -48,6 +53,7 @@ from app.modules.finance.schemas import (
     ApplyPlan,
     BookingFinance,
     BookingMilestoneOut,
+    BookingPaymentRow,
     BookingPick,
     InvoiceAction,
     InvoiceCreate,
@@ -57,6 +63,7 @@ from app.modules.finance.schemas import (
     InvoiceStats,
     MilestoneAction,
     MilestoneOut,
+    PaidInvoice,
     PaymentAction,
     PaymentCreate,
     PaymentPage,
@@ -1215,6 +1222,49 @@ class BillingService(FinanceBase):
         await self.commit()
         return await self._payment_row(auth, project_id, payment.id)
 
+    async def payment_receipt(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        payment_id: uuid.UUID,
+        storage: FileStorage,
+    ) -> tuple[str, bytes]:
+        """The receipt for one payment, as a PDF, with its file name."""
+        await self.project(auth, project_id)
+        org = auth.organization.id
+        row = await self.repo.receipt_context(org, project_id, payment_id)
+        if row is None:
+            raise NotFoundError("Payment not found.")
+        if row.status != "recorded":
+            raise ConflictError(f"A {row.status} payment has no receipt.")
+        lines = await self.repo.receipt_lines(org, payment_id)
+        logo = await organization_logo(self.session, storage, org)
+        pdf = receipt_pdf(
+            Receipt(
+                company=auth.organization.name,
+                project=row.project_name,
+                number=row.receipt_number,
+                received_on=row.received_on,
+                payer=row.payer_name,
+                buyer=row.buyer_name,
+                address=row.address or None,
+                unit=row.unit_number,
+                booking=row.booking_number,
+                amount=Decimal(row.amount),
+                mode=row.mode,
+                reference=row.reference,
+                instrument_date=row.instrument_date,
+                drawee_bank=row.drawee_bank,
+                paid=[
+                    Paid(i.invoice_number, i.milestone_name or "Invoice", Decimal(i.amount))
+                    for i in lines
+                ],
+                advance=Decimal(row.unallocated),
+            ),
+            picture(*logo) if logo else None,
+        )
+        return f"Receipt {row.receipt_number.replace('/', '-')}.pdf", pdf
+
     async def _payment_row(
         self, auth: AuthContext, project_id: uuid.UUID, payment_id: uuid.UUID
     ) -> PaymentRow:
@@ -1277,6 +1327,11 @@ class BillingService(FinanceBase):
             raise NotFoundError("Booking not found.")
         invoices = await self.repo.booking_invoices(org, booking_id, project.today)
         payments = await self.repo.booking_payments(org, booking_id)
+        paid: dict[uuid.UUID, list[PaidInvoice]] = {}
+        for line in await self.repo.booking_paid_invoices(org, booking_id):
+            paid.setdefault(line.payment_id, []).append(
+                PaidInvoice.model_validate(dict(line._mapping))
+            )
         live = [i for i in invoices if i.status != "void"]
         recorded = [p for p in payments if p.status == "recorded"]
         settlement = await self.repo.settlement(org, booking_id)
@@ -1293,7 +1348,10 @@ class BillingService(FinanceBase):
             advance=money(sum((p.unallocated for p in recorded), Decimal(0))),
             milestones=await self._schedule_out(auth, booking_id, project.today, invoices),
             invoices=[InvoiceRow.model_validate(dict(i._mapping)) for i in invoices],
-            payments=[PaymentRow.model_validate(dict(p._mapping)) for p in payments],
+            payments=[
+                BookingPaymentRow.model_validate({**p._mapping, "paid": paid.get(p.id, [])})
+                for p in payments
+            ],
             settlement=await self._settlement_out(org, settlement) if settlement else None,
         )
 

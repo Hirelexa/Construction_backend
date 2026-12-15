@@ -1001,6 +1001,32 @@ async def test_the_running_totals_always_equal_the_live_allocations(
     assert wrong == []
 
 
+async def test_a_bookings_payments_say_which_invoices_they_paid(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    b = await booking(session, app_role, fin)
+    other = await booking(session, app_role, fin, "A-0102")
+    first = await raise_invoice(api, fin, b, "5000.00", days=10, description="Parking")
+    second = await raise_invoice(api, fin, b, "4000.00", days=20, description="Club house")
+    await pay(api, fin, b, "7000.00", auto_allocate=True, day=TODAY - timedelta(days=2))
+    await pay(api, fin, b, "1000.00", day=TODAY - timedelta(days=1))  # an advance
+    undone = await pay(api, fin, b, "2000.00", auto_allocate=True)
+    body = {"action": "deallocate", "payment_id": undone["id"], "reason": "Wrong invoice"}
+    await post(api, fin, "/payments/actions", body)
+    await pay(api, fin, other, "9000.00")
+
+    rows = (await get(api, fin, f"/bookings/{b}/finance"))["payments"]
+    assert [
+        [(i["invoice_id"], i["milestone_name"], i["amount"]) for i in r["paid"]] for r in rows
+    ] == [
+        [(first["id"], "Parking", "5000.00"), (second["id"], "Club house", "2000.00")],
+        [],
+        [],  # what was taken back is not shown
+    ]
+    assert rows[0]["paid"][0]["invoice_number"] == first["invoice_number"]
+
+
 async def test_the_payment_list_filters(
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
