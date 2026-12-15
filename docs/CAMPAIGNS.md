@@ -63,6 +63,7 @@ Under `/api/v1/projects/{project_id}`. Seeing needs `marketing:view`; changing n
 | Endpoint | Notes |
 |---|---|
 | `GET /lead-campaigns` | `q`, `status` (repeatable), `kind`, `limit` (≤100), `offset`. Newest first. |
+| `GET /lead-campaigns/options` | The campaigns Add lead offers: acquisition ones with a tracking name that are scheduled, running or completed. Names and channels only, so `sales:view` is enough. |
 | `POST /lead-campaigns`, `GET/PATCH/DELETE /lead-campaigns/{id}` | PATCH needs `version` (409 when stale or when a field is locked by the status). |
 | `POST /lead-campaigns/{id}/actions` | `{action, version}` |
 | `POST /lead-campaigns/audience-preview` | The audience now, each person once. Saves nothing. |

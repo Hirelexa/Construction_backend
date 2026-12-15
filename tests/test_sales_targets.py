@@ -11,12 +11,14 @@ from decimal import Decimal
 from typing import Any
 
 from httpx import AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.sales.targets import NONE_SOLD, Sold, add_months, label, rollup
 from tests import finance_support as fx
 from tests.conftest import AppRole
 from tests.finance_support import ADMIN, SALES, TODAY, apply_plan, build, call, make_plan, ok, pay
+from tests.test_inventory_api import tamper
 
 world = fx.world
 accounts = fx.accounts
@@ -73,6 +75,17 @@ async def test_targets_sales_and_receivables_month_by_month(
     booked = await fx.booking(session, app_role, fin, "A-0101", price="5000000.00")
     await apply_plan(api, fin, booked)
     await pay(api, fin, booked, "500000.00")
+    # A cancelled booking's payment is in neither side: it must not hide what the others still owe.
+    gone = await fx.booking(session, app_role, fin, "A-0102", price="4000000.00")
+    await pay(api, fin, gone, "200000.00")
+    async with tamper(session, app_role):
+        await session.execute(
+            text(
+                "update bookings set status = 'cancelled', cancelled_at = now(), "
+                "cancel_reason = 'Changed their mind' where id = :id"
+            ),
+            {"id": gone},
+        )
 
     report = await ok(await call(api, "GET", put + f"/report?start={label(THIS)}&months=2", ADMIN))
     assert report["months"] == [label(THIS), label(NEXT)]

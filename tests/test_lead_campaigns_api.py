@@ -311,6 +311,32 @@ async def test_an_acquisition_campaign_needs_its_name_to_start(
     assert (await act(api, site, c, "start")).status_code == 422
 
 
+async def test_the_campaigns_a_new_lead_can_come_from(api: AsyncClient, site: Setup) -> None:
+    """Sales cannot open campaigns but adds leads, so it may read the names to choose from."""
+    path = site.path("/lead-campaigns/options")
+    assert await ok(await call(api, "GET", path, SALES)) == []
+
+    async def acquisition(name: str, tracking: str | None, *actions: str) -> None:
+        c = await campaign(
+            api, site, name=name, kind="acquisition", channels=["print"], tracking_name=tracking
+        )
+        for action in actions:
+            c = await ok(await act(api, site, c, action))
+
+    await acquisition("Diwali hoardings", "Diwali Launch 2026", "start")
+    await acquisition("Summer hoardings", "Summer 2026", "start", "complete")
+    await acquisition("Still a draft", "Draft 2026")
+    await acquisition("Called off", "Called off 2026", "start", "cancel")
+    await campaign(api, site, name="Message to old leads")  # reaches leads, brings none in
+    offered = await ok(await call(api, "GET", path, SALES))
+    # One transaction per test, so they all have the same creation time: the order is not checked.
+    assert sorted(offered, key=lambda c: c["name"]) == [
+        {"name": "Diwali hoardings", "tracking_name": "Diwali Launch 2026", "channels": ["print"]},
+        {"name": "Summer hoardings", "tracking_name": "Summer 2026", "channels": ["print"]},
+    ]
+    assert (await call(api, "GET", path, BETA)).status_code == 404
+
+
 # --- permissions and tenancy ---------------------------------------------------------------------
 
 

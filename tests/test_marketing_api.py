@@ -280,7 +280,7 @@ async def test_the_counts_and_rates_follow_the_definitions(
     await lead(session, app_role, mk, "Google Ads", qualification="Qualified", visits=2)
     await lead(session, app_role, mk, "Google Ads", qualification="Qualified", visits=1)
     await lead(session, app_role, mk, "Google Ads", status="Converted to Opportunity", visits=1)
-    await lead(session, app_role, mk, "Google Ads", rating="Booked")
+    await lead(session, app_role, mk, "Google Ads", rating="Booked")  # rated, but not booked
     await lead(session, app_role, mk, "Google Ads")
     await add_spend(api, mk, "Google Ads", "6000.00")
     google = row(await summary(api, mk), "Google Ads")
@@ -288,13 +288,13 @@ async def test_the_counts_and_rates_follow_the_definitions(
     assert (google["site_visit_leads"], google["converted_leads"], google["booked_leads"]) == (
         3,
         1,
-        1,
+        0,
     )
     assert google["visit_rate"] == "0.5000"
     assert google["cost_per_lead"] == "1000.00"
     assert google["cost_per_qualified_lead"] == "3000.00"
     assert google["cost_per_site_visit"] == "2000.00"
-    assert google["cost_per_booking"] == "6000.00"
+    assert google["cost_per_booking"] is None
 
 
 async def test_a_channel_with_few_leads_is_flagged_low_volume(
@@ -994,8 +994,8 @@ async def test_the_summary_values_the_bookings_and_works_out_the_return_on_spend
             )
     units = list(site.units.values())
     first = await lead(session, app_role, mk, "Google Ads", rating="Booked")
-    second = await lead(session, app_role, mk, "Google Ads", rating="Booked")
-    third = await lead(session, app_role, mk, "Google Ads")
+    second = await lead(session, app_role, mk, "Google Ads", rating="Hot")  # edited since
+    third = await lead(session, app_role, mk, "Google Ads", rating="Booked")
     await lead(session, app_role, mk, "Hoarding")
     await lead(session, app_role, mk, "AI calling")
     await book(session, app_role, mk, first, units[0])
@@ -1009,6 +1009,9 @@ async def test_the_summary_values_the_bookings_and_works_out_the_return_on_spend
     # Two live bookings of 50,00,000 on 25,00,000 spent: the money made back is three times the spend.
     assert google["booking_value"] == "10000000.00"
     assert google["roi"] == "3.0000"
+    # The same two are the bookings counted: by the booking, not by what the lead is rated.
+    assert google["booked_leads"] == 2
+    assert google["cost_per_booking"] == "1250000.00"
     # Spend and nothing booked loses all of it; no spend gives no ratio, never zero.
     hoarding = row(data, "Hoarding")
     assert (hoarding["booking_value"], hoarding["roi"]) == ("0.00", "-1.0000")

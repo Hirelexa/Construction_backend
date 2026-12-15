@@ -208,7 +208,11 @@ class PartnersRepository:
                 WITH lead_agg AS (
                   SELECT l.partner_id, count(*) AS leads,
                     count(*) FILTER (WHERE l.site_visit_count > 0) AS site_visit_leads,
-                    count(*) FILTER (WHERE l.rating = 'Booked') AS booked_leads
+                    count(*) FILTER (WHERE EXISTS (
+                      SELECT 1 FROM bookings b
+                      WHERE b.lead_id = l.id AND b.organization_id = l.organization_id
+                        AND b.status <> 'cancelled'
+                    )) AS booked_leads
                   FROM leads l
                   WHERE l.organization_id = :org AND l.partner_id IS NOT NULL
                     AND l.merged_into_id IS NULL AND l.anonymized_at IS NULL

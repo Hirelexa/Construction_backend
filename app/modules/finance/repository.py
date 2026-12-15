@@ -177,14 +177,19 @@ class FinanceRepository:
         self, org: uuid.UUID, project_id: uuid.UUID, invoice_id: uuid.UUID
     ) -> Row[Any] | None:
         """What the demand letter prints for one invoice: the invoice, its milestone's trigger,
-        the flat, the project and its collection account, and the buyers (primary first)."""
+        the flat, the project and its collection account, the buyers (primary first) and the
+        primary buyer's email (an invoice keeps no email of its own)."""
         return (
             await self.session.execute(
                 text(
                     """
                     SELECT i.issued_on, i.due_date, i.milestone_name, i.taxable_amount,
                            i.tax_amount, i.total_amount, i.voided_at, i.billed_to_name,
-                           i.billed_to_email,
+                           (SELECT c.email::text
+                              FROM booking_parties bp
+                              JOIN customers c ON c.id = bp.customer_id
+                                              AND c.organization_id = bp.organization_id
+                             WHERE bp.booking_id = b.id AND bp.role = 'primary') AS billed_to_email,
                            m.trigger AS milestone_trigger,
                            u.number AS unit_number, u.floor,
                            p.name AS project_name,
@@ -608,14 +613,14 @@ class FinanceRepository:
             else "coalesce(sum(i.received_amount), 0)"
         )
         sql = f"""
-            SELECT coalesce(sum(i.total_amount), 0) AS invoiced,
+            SELECT coalesce(sum(i.total_amount) FILTER (WHERE i.voided_at IS NULL), 0) AS invoiced,
                    {received_sql} AS received,
                    coalesce(sum(i.total_amount - i.received_amount)
                             FILTER (WHERE i.voided_at IS NULL), 0) AS pending,
                    coalesce(sum(i.total_amount - i.received_amount)
                             FILTER (WHERE i.voided_at IS NULL AND i.due_date < :today
                                     AND i.received_amount < i.total_amount), 0) AS overdue,
-                   count(*) AS invoice_count,
+                   count(*) FILTER (WHERE i.voided_at IS NULL) AS invoice_count,
                    count(*) FILTER (WHERE i.voided_at IS NULL AND i.due_date < :today
                                     AND i.received_amount < i.total_amount) AS overdue_count
               FROM invoices i
@@ -730,6 +735,24 @@ class FinanceRepository:
                 )
             )
         ).first()
+
+    async def advances(self, org: uuid.UUID, booking_id: uuid.UUID) -> list[Payment]:
+        """The booking's recorded payments with money not applied to an invoice yet, oldest first.
+        Locked until the transaction ends, so two invoices never take the same money."""
+        return list(
+            await self.session.scalars(
+                select(Payment)
+                .where(
+                    Payment.organization_id == org,
+                    Payment.booking_id == booking_id,
+                    Payment.status == "recorded",
+                    Payment.allocated_amount < Payment.amount,
+                )
+                .order_by(Payment.received_on, Payment.created_at, Payment.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
 
     async def cash_received_on(self, org: uuid.UUID, booking_id: uuid.UUID, day: date) -> Decimal:
         """Cash recorded for one booking on one day: the figure the cash limit is checked

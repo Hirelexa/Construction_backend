@@ -22,6 +22,7 @@ from sqlalchemy import (
     Date as SADate,
 )
 from sqlalchemy import (
+    Numeric,
     Select,
     String,
     Uuid,
@@ -89,6 +90,13 @@ UNITS = table(
 )
 TOWERS = table(
     "towers", column("id", Uuid), column("organization_id", Uuid), column("name", String)
+)
+PAYMENTS = table(
+    "payments",
+    column("organization_id", Uuid),
+    column("booking_id", Uuid),
+    column("amount", Numeric),
+    column("status", String),
 )
 IDEMPOTENCY = table(
     "idempotency_keys",
@@ -272,6 +280,18 @@ _OPPORTUNITY_COLUMNS = (
     Opportunity.created_at,
 )
 
+# The money received on a booking: its recorded payments, as the owners' booking list counts it.
+_AMOUNT_PAID = (
+    select(func.coalesce(func.sum(PAYMENTS.c.amount), 0))
+    .where(
+        PAYMENTS.c.booking_id == Booking.id,
+        PAYMENTS.c.organization_id == Booking.organization_id,
+        PAYMENTS.c.status == "recorded",
+    )
+    .correlate(Booking)
+    .scalar_subquery()
+)
+
 _BOOKING_COLUMNS = (
     Booking.id,
     Booking.booking_number,
@@ -286,7 +306,9 @@ _BOOKING_COLUMNS = (
     USERS.c.name.label("sales_executive_name"),
     Booking.agreement_value,
     Booking.token_amount,
+    _AMOUNT_PAID.label("amount_paid"),
     Booking.registered_on,
+    Booking.booking_approval_status,
 )
 
 

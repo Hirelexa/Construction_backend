@@ -118,6 +118,7 @@ class CostSheetRow(BaseModel):
     id: uuid.UUID
     sheet_number: str
     lead_id: uuid.UUID
+    lead_name: str
     unit_id: uuid.UUID
     unit_number: str
     total_amount: OutMoney
@@ -139,7 +140,11 @@ class BookingRow(BaseModel):
     sales_executive_name: str | None
     agreement_value: OutMoney
     token_amount: OutMoney
+    amount_paid: OutMoney  # the sum of the recorded payments
     registered_on: date | None
+    # 'pending', 'approved' or 'rejected'. It only matters while ``status`` is 'booked': a
+    # registered booking is past approval, and registering does not change this value.
+    booking_approval_status: str
 
 
 class OpportunityDetail(OpportunityRow):
