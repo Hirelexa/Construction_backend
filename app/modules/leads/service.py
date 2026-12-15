@@ -657,6 +657,11 @@ class LeadService:
             # The lead's next follow-up is the earliest one still open, not simply the newest.
             await self.session.flush()
             lead.next_follow_up_at = await self.repo.earliest_open_follow_up(org, lead.id)
+        else:
+            await self.session.flush()
+        from app.modules.leads.scoring import recompute_lead_temperature
+
+        await recompute_lead_temperature(self.session, org, lead.id)
         await self.session.commit()
         activity = next(a for a in await self.repo.activities(org, lead.id, 5) if a.id == row_id)
         return activity_out(activity)
@@ -703,6 +708,9 @@ class LeadService:
         lead.activity_at = datetime.now(UTC)
         await self.session.flush()
         lead.next_follow_up_at = await self.repo.earliest_open_follow_up(org, lead.id)
+        from app.modules.leads.scoring import recompute_lead_temperature
+
+        await recompute_lead_temperature(self.session, org, lead.id)
         await self.session.commit()
         done = next(a for a in await self.repo.activities(org, lead.id, 5) if a.id == row_id)
         return activity_out(done)

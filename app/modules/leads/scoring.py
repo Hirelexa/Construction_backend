@@ -235,3 +235,68 @@ class ScoringService:
             await self.session.commit()
             await self.session.refresh(row)
         return await self._out(org, project_id, row)
+
+
+async def recompute_lead_temperature(
+    session: AsyncSession, org: uuid.UUID, lead_id: uuid.UUID
+) -> None:
+    """Recompute a lead's temperature_score and temperature_band from all engagement signals
+    (completed site visits, logged calls, emails/notes/follow-ups, qualification, and opp stage)."""
+    from sqlalchemy import text as sa_text
+
+    row = (
+        await session.execute(
+            sa_text(
+                "SELECT l.status, l.qualification_status, "
+                "  (SELECT count(*) FROM site_visits sv "
+                "   WHERE sv.lead_id = l.id AND sv.organization_id = l.organization_id "
+                "     AND sv.status = 'completed') AS visits_done, "
+                "  (SELECT count(*) FROM lead_activities la "
+                "   WHERE la.lead_id = l.id AND la.organization_id = l.organization_id "
+                "     AND la.type = 'call') AS calls_count, "
+                "  (SELECT count(*) FROM lead_activities la "
+                "   WHERE la.lead_id = l.id AND la.organization_id = l.organization_id "
+                "     AND la.type IN ('email', 'follow_up', 'note')) AS other_acts, "
+                "  EXISTS (SELECT 1 FROM opportunities o JOIN opportunity_stages os "
+                "          ON os.id = o.stage_id "
+                "          WHERE o.lead_id = l.id AND o.organization_id = l.organization_id "
+                "            AND (o.outcome = 'won' "
+                "                 OR os.name IN ('Negotiation', 'Booking'))) AS hot_stage "
+                "FROM leads l WHERE l.id = :lid AND l.organization_id = :oid"
+            ),
+            {"lid": lead_id, "oid": org},
+        )
+    ).first()
+    if row is None:
+        return
+    status, qualification, visits_done, calls_count, other_acts, hot_stage = row
+    if status in ("Lost", "Junk/Invalid"):
+        score, band = 0, "Cold"
+    elif hot_stage:
+        score, band = 85, "Hot"
+    else:
+        visit_pts = min(70, int(visits_done or 0) * 40 if int(visits_done or 0) <= 1 else 70)
+        call_pts = min(30, int(calls_count or 0) * 15)
+        other_pts = min(20, int(other_acts or 0) * 10)
+        qual_pts = 15 if (qualification == "Qualified" or status == "Qualified") else 0
+        score = min(100, visit_pts + call_pts + other_pts + qual_pts)
+        band = "Hot" if score >= 70 else ("Warm" if score >= 40 else "Cold")
+
+    await session.execute(
+        sa_text(
+            "UPDATE leads SET "
+            "  site_visit_count = :vc, "
+            "  temperature_score = :sc, "
+            "  temperature_band = :bd, "
+            "  rating = CASE WHEN status IN ('Lost', 'Junk/Invalid') THEN 'Cold' "
+            "    ELSE CAST(:bd AS varchar) END "
+            "WHERE id = :lid AND organization_id = :oid"
+        ),
+        {
+            "vc": int(visits_done or 0),
+            "sc": score,
+            "bd": band,
+            "lid": lead_id,
+            "oid": org,
+        },
+    )

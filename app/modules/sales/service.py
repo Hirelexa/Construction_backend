@@ -632,42 +632,44 @@ class SalesService(SalesBase):
                 ),
                 {"vid": visit.id},
             )
+            await log_activity(
+                self.session,
+                org=org,
+                lead_id=visit.lead_id,
+                kind="note",
+                detail=f"Site visit rescheduled to {data.scheduled_at:%Y-%m-%d %H:%M}",
+                actor_id=ctx.user.id,
+                actor_label=ctx.user.name,
+            )
         else:
             assert data.status is not None  # noqa: S101 - validated by the schema
             visit.status = data.status
             visit.completed_at = datetime.now(UTC) if data.status == "completed" else None
             visit.outcome_note = data.outcome_note
+            outcome_label = {
+                "completed": "Site visit completed",
+                "no_show": "Site visit no show",
+                "cancelled": "Site visit cancelled",
+            }[data.status]
+            detail = (
+                f"{outcome_label} — {data.outcome_note}" if data.outcome_note else outcome_label
+            )
+            await log_activity(
+                self.session,
+                org=org,
+                lead_id=visit.lead_id,
+                kind="note",
+                detail=detail,
+                actor_id=ctx.user.id,
+                actor_label=ctx.user.name,
+            )
             if data.status == "completed":
                 from sqlalchemy import text as sa_text
 
-                await self.session.execute(
-                    sa_text(
-                        "UPDATE leads SET site_visit_count = ("
-                        "  SELECT count(*) FROM site_visits sv "
-                        "  WHERE sv.lead_id = :lid AND sv.status = 'completed'"
-                        ") WHERE id = :lid"
-                    ),
-                    {"lid": visit.lead_id},
-                )
-                completed_count = (
-                    await self.session.execute(
-                        sa_text("SELECT site_visit_count FROM leads WHERE id = :lid"),
-                        {"lid": visit.lead_id},
-                    )
-                ).scalar() or 0
-                new_band = "Hot" if completed_count >= 2 else "Warm"
-                new_score = 80 if completed_count >= 2 else 55
-                await self.session.execute(
-                    sa_text(
-                        "UPDATE leads SET "
-                        "  rating = CASE WHEN rating = 'Hot' THEN 'Hot' ELSE :band END, "
-                        "  temperature_band = CASE "
-                        "    WHEN temperature_band = 'Hot' THEN 'Hot' ELSE :band END, "
-                        "  temperature_score = GREATEST(COALESCE(temperature_score, 0), :score) "
-                        "WHERE id = :lid"
-                    ),
-                    {"band": new_band, "score": new_score, "lid": visit.lead_id},
-                )
+                from app.modules.leads.scoring import recompute_lead_temperature
+
+                await self.session.flush()
+                await recompute_lead_temperature(self.session, org, visit.lead_id)
                 stages = await self.repo.ensure_stages(org, project_id)
                 done_stage = next(
                     (s for s in stages if s.name == "Site Visit Done" and s.kind == "open"),

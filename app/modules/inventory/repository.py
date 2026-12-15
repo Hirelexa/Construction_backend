@@ -41,7 +41,11 @@ from app.modules.inventory.models import (
 
 # price = saleable area x base rate + floor rise + view charge. One definition, used everywhere.
 PRICE = func.round(
-    Unit.saleable_area * Unit.base_rate + Unit.floor_rise_amount + Unit.view_charge_amount, 2
+    Unit.saleable_area * Unit.base_rate
+    + Unit.floor_rise_amount
+    + Unit.view_charge_amount
+    + Unit.additional_price_amount,
+    2,
 )
 
 # A hold counts as expired once expires_at has passed, even before the sweep writes the release.
@@ -137,6 +141,8 @@ _FULL: tuple[Any, ...] = (
     Unit.base_rate,
     Unit.floor_rise_amount,
     Unit.view_charge_amount,
+    Unit.additional_price_amount,
+    Unit.additional_price_reason,
     Unit.version,
     Unit.labels,
     Unit.is_mortgaged,
