@@ -613,14 +613,14 @@ class FinanceRepository:
             else "coalesce(sum(i.received_amount), 0)"
         )
         sql = f"""
-            SELECT coalesce(sum(i.total_amount), 0) AS invoiced,
+            SELECT coalesce(sum(i.total_amount) FILTER (WHERE i.voided_at IS NULL), 0) AS invoiced,
                    {received_sql} AS received,
                    coalesce(sum(i.total_amount - i.received_amount)
                             FILTER (WHERE i.voided_at IS NULL), 0) AS pending,
                    coalesce(sum(i.total_amount - i.received_amount)
                             FILTER (WHERE i.voided_at IS NULL AND i.due_date < :today
                                     AND i.received_amount < i.total_amount), 0) AS overdue,
-                   count(*) AS invoice_count,
+                   count(*) FILTER (WHERE i.voided_at IS NULL) AS invoice_count,
                    count(*) FILTER (WHERE i.voided_at IS NULL AND i.due_date < :today
                                     AND i.received_amount < i.total_amount) AS overdue_count
               FROM invoices i
