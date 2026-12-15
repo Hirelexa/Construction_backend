@@ -222,11 +222,17 @@ async def create_partner(
 async def list_partner_commissions(
     ctx: CurrentAuth,
     service: ServiceDep,
+    page: PageQuery,
     partner_id: uuid.UUID | None = None,
-) -> list[dict[str, object]]:
+) -> dict[str, object]:
     """List accrued/approved/paid channel partner commissions (E12 / S28)."""
     from sqlalchemy import text
 
+    params: dict[str, object] = {"oid": ctx.organization.id}
+    agg_sql = (
+        "SELECT COUNT(*), COALESCE(SUM(c.net_payable), 0) "
+        "FROM partner_commissions c WHERE c.organization_id = :oid"
+    )
     sql = (
         "SELECT c.id, c.project_id, c.partner_id, c.booking_id, c.gross_amount, c.tds_amount, "
         "       c.gst_amount, c.net_payable, c.status, c.paid_at, c.created_at, "
@@ -238,33 +244,45 @@ async def list_partner_commissions(
         "LEFT JOIN units u ON u.id = b.unit_id AND u.organization_id = c.organization_id "
         "WHERE c.organization_id = :oid"
     )
-    params: dict[str, object] = {"oid": ctx.organization.id}
     if partner_id is not None:
+        agg_sql += " AND c.partner_id = :pid"
         sql += " AND c.partner_id = :pid"
         params["pid"] = partner_id
-    sql += " ORDER BY c.created_at DESC LIMIT 100"
-    rows = (await service.session.execute(text(sql), params)).all()
-    return [
-        {
-            "id": str(r[0]),
-            "project_id": str(r[1]),
-            "partner_id": str(r[2]),
-            "booking_id": str(r[3]) if r[3] else None,
-            "gross_amount": str(r[4]),
-            "tds_amount": str(r[5]),
-            "gst_amount": str(r[6]),
-            "net_payable": str(r[7]),
-            "status": r[8],
-            "paid_at": r[9].isoformat() if r[9] else None,
-            "created_at": r[10].isoformat(),
-            "partner_name": r[11],
-            "partner_code": r[12],
-            "booking_number": r[13],
-            "buyer_name": r[14],
-            "unit_number": r[15],
-        }
-        for r in rows
-    ]
+
+    agg = (await service.session.execute(text(agg_sql), params)).one()
+    total = int(agg[0] or 0)
+    total_net = str(agg[1] or "0")
+
+    sql += " ORDER BY c.created_at DESC LIMIT :limit OFFSET :offset"
+    page_params = {**params, "limit": page.limit, "offset": page.offset}
+    rows = (await service.session.execute(text(sql), page_params)).all()
+    return {
+        "items": [
+            {
+                "id": str(r[0]),
+                "project_id": str(r[1]),
+                "partner_id": str(r[2]),
+                "booking_id": str(r[3]) if r[3] else None,
+                "gross_amount": str(r[4]),
+                "tds_amount": str(r[5]),
+                "gst_amount": str(r[6]),
+                "net_payable": str(r[7]),
+                "status": r[8],
+                "paid_at": r[9].isoformat() if r[9] else None,
+                "created_at": r[10].isoformat(),
+                "partner_name": r[11],
+                "partner_code": r[12],
+                "booking_number": r[13],
+                "buyer_name": r[14],
+                "unit_number": r[15],
+            }
+            for r in rows
+        ],
+        "total": total,
+        "total_net": total_net,
+        "limit": page.limit,
+        "offset": page.offset,
+    }
 
 
 @router.post(
