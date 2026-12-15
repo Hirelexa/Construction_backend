@@ -759,7 +759,8 @@ async def test_the_dashboard_counts_each_partners_leads_bookings_and_commission(
     assert page["total"] == 2 and set(rows) == {"Ravi Kumar", "Sita Rao"}  # not the other org's
     assert other_org["id"] not in {r["id"] for r in page["items"]}
     ravi, sita = rows["Ravi Kumar"], rows["Sita Rao"]
-    assert (ravi["leads"], ravi["site_visit_leads"], ravi["booked_leads"]) == (3, 2, 2)
+    # One of the two leads rated Booked had its booking cancelled, so it is not a booking.
+    assert (ravi["leads"], ravi["site_visit_leads"], ravi["booked_leads"]) == (3, 2, 1)
     assert ravi["bookings"] == 1 and ravi["booking_value"] == "5000000.00"
     # 2% of the one live booking, from the partner's own default percentage.
     assert ravi["commission_estimate"] == "100000.00"
