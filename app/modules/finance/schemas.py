@@ -257,6 +257,7 @@ class InvoiceDetail(InvoiceRow):
     tax_percent: Decimal
     tax_amount: Decimal
     void_reason: str | None
+    advance_available: Decimal  # paid by the buyer and not used by any invoice yet
     timeline: list[TimelineEntry]
     reminders: list[ReminderOut]
 
@@ -334,6 +335,19 @@ class PaymentRow(BaseModel):
     recon_state: Literal["reconciled", "match_suggested", "unmatched"]
 
 
+class PaidInvoice(BaseModel):
+    """What one payment paid of one invoice."""
+
+    invoice_id: uuid.UUID
+    invoice_number: str
+    milestone_name: str | None
+    amount: Decimal
+
+
+class BookingPaymentRow(PaymentRow):
+    paid: list[PaidInvoice]  # empty while the whole payment is an advance
+
+
 class PaymentPage(BaseModel):
     items: list[PaymentRow]
     next_cursor: str | None
@@ -366,7 +380,7 @@ class BookingFinance(BaseModel):
     advance: Decimal  # received and not allocated to an invoice
     milestones: list[BookingMilestoneOut]
     invoices: list[InvoiceRow]
-    payments: list[PaymentRow]
+    payments: list[BookingPaymentRow]
     settlement: "SettlementOut | None" = None
 
 

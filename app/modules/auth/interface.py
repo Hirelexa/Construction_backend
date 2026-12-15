@@ -5,11 +5,14 @@ authorisation lives in ``dependencies.py``; this file is for a service that need
 holds a permission (for example to tell the right people about an event). Nothing here commits.
 """
 
+import logging
 import uuid
 
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import NotFoundError
+from app.core.files import FileStorage
 from app.modules.auth.models import (
     ModuleMembership,
     ModuleRolePermission,
@@ -17,8 +20,11 @@ from app.modules.auth.models import (
     RolePermission,
     User,
 )
+from app.modules.auth.organization_logo import OrganizationLogoService
 from app.modules.auth.permissions import is_valid_permission
 from app.modules.auth.repository import AuthRepository
+
+logger = logging.getLogger(__name__)
 
 # A guard against a huge organization: nobody is told about an event more than this many times.
 MAX_RECIPIENTS = 500
@@ -119,3 +125,20 @@ async def module_permissions(
 ) -> frozenset[str]:
     """What the person's role in ``module_id`` lets them do (empty when they have none)."""
     return await AuthRepository(session).module_permissions(account_id, organization_id, module_id)
+
+
+async def organization_logo(
+    session: AsyncSession, storage: FileStorage, organization_id: uuid.UUID
+) -> tuple[bytes, str] | None:
+    """The organization's logo and its type, for printing on a document. None when there is none or
+    it cannot be read: a document is never refused for its logo."""
+    logos = OrganizationLogoService(session, storage)
+    try:
+        info = await logos.info(organization_id)
+    except NotFoundError:
+        return None
+    try:
+        return await logos.load(info), info.content_type
+    except Exception:
+        logger.warning("The logo could not be read for a document", exc_info=True)
+        return None

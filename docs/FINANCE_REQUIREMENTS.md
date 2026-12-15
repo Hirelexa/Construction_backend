@@ -92,6 +92,13 @@ out when read, so they cannot drift. The only stored running figures are `invoic
 - **Allocation**: a payment can be split across invoices of the same booking (the database enforces the same booking),
   and part of it can stay unallocated as an advance. Allocation can be done in the recording call, applied oldest due
   first, or later.
+- **A raised invoice starts due.** An advance is never used by raising an invoice: a person applies it
+  (`POST /invoices/{id}/apply-advance`, oldest payment first, up to the balance). The one exception is the invoice of
+  the on-booking milestone, which uses the booking amount the booking form already took.
+- **The buyer's receipt** is a PDF of one payment (`GET /payments/{id}/receipt`): the company's logo and name, the
+  receipt number and date, who paid and for which flat, the amount in figures and words, how it was paid, and the
+  invoices it paid (what no invoice has used is printed as an advance). A bounced or void payment has none (409). A
+  logo that is missing or cannot be read never stops a receipt.
 - **The database keeps the running figures exact.** Every allocation change updates the invoice's `received_amount` and
   the payment's `allocated_amount` in the same statement. An invoice cannot receive more than its total, and a payment
   cannot allocate more than its amount (check constraints).
