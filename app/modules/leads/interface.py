@@ -448,6 +448,20 @@ async def search_leads(
 # (no person), and never commit.
 
 EVERYONE = Viewer(user_id=uuid.UUID(int=0), see_all=True)
+
+
+async def count_leads(
+    session: AsyncSession, *, org: uuid.UUID, project: uuid.UUID, rating: str | None = None
+) -> int:
+    """How many leads the Leads page lists for the project (with that rating), whoever owns them.
+    It is the page's own filter, so a total shown elsewhere cannot drift from the list."""
+    statement = select(func.count(Lead.id)).where(
+        Lead.organization_id == org, Lead.project_id == project
+    )
+    filters = LeadFilters(rating=(rating,) if rating else ())
+    return int(await session.scalar(apply_lead_filters(statement, filters, EVERYONE)) or 0)
+
+
 CONVERTED = "Converted to Opportunity"
 # What ``convert_lead`` writes; every other status change reads "Status: <old> to <new>".
 CONVERTED_DETAIL = "Status: converted to an opportunity"

@@ -36,6 +36,7 @@ from app.modules.leads.schemas import (
     AudiencePreview,
     AudienceSource,
     CampaignAction,
+    CampaignChoice,
     CampaignCreate,
     CampaignDetail,
     CampaignOut,
@@ -48,6 +49,7 @@ from app.modules.leads.schemas import (
     TrackingPreview,
 )
 
+MAX_CHOICES = 200  # campaigns offered when a lead is added, newest first
 STALE = "Someone else changed this campaign meanwhile. Reload it and try again."
 ALL_FIELDS = frozenset(
     {
@@ -346,6 +348,25 @@ class CampaignService:
             limit=page.limit,
             offset=page.offset,
         )
+
+    async def choices(self, ctx: AuthContext, project_id: uuid.UUID) -> list[CampaignChoice]:
+        """The acquisition campaigns a new lead can come from. One that is over stays on offer,
+        because people still call about last month's hoarding; a draft or cancelled one does not."""
+        org = await self._project(ctx, project_id)
+        rows, _ = await self.repo.campaigns(
+            org,
+            project_id,
+            q=None,
+            statuses=["scheduled", "running", "completed"],
+            kind="acquisition",
+            limit=MAX_CHOICES,
+            offset=0,
+        )
+        return [
+            CampaignChoice(name=r.name, tracking_name=r.tracking_name, channels=list(r.channels))
+            for r in rows
+            if r.tracking_name
+        ]
 
     async def _detail(self, row: LeadCampaign) -> CampaignDetail:
         org, project = row.organization_id, row.project_id

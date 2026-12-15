@@ -1094,6 +1094,14 @@ class CampaignOut(BaseModel):
     version: int
 
 
+class CampaignChoice(BaseModel):
+    """A campaign a new lead can be said to come from. ``tracking_name`` is what the lead stores."""
+
+    name: str
+    tracking_name: str
+    channels: list[str]
+
+
 class Performance(BaseModel):
     people: int
     contacted: int

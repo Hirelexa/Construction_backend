@@ -288,7 +288,11 @@ async def recompute_lead_temperature(
             "  site_visit_count = :vc, "
             "  temperature_score = :sc, "
             "  temperature_band = :bd, "
-            "  rating = CASE WHEN status IN ('Lost', 'Junk/Invalid') THEN 'Cold' "
+            # A booked lead stays Booked until its booking is cancelled.
+            "  rating = CASE WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.lead_id = leads.id "
+            "      AND b.organization_id = leads.organization_id AND b.status <> 'cancelled') "
+            "      THEN 'Booked' "
+            "    WHEN status IN ('Lost', 'Junk/Invalid') THEN 'Cold' "
             "    ELSE CAST(:bd AS varchar) END "
             "WHERE id = :lid AND organization_id = :oid"
         ),

@@ -23,7 +23,7 @@ from app.modules.auth.dependencies import (
 )
 from app.modules.sales.bookings import BookingService
 from app.modules.sales.drafts import DraftService
-from app.modules.sales.repository import BookingFilters, OpportunityFilters
+from app.modules.sales.repository import BookingFilters, OpportunityFilters, number
 from app.modules.sales.schemas import (
     ActionResult,
     BoardOut,
@@ -590,9 +590,12 @@ async def list_project_negotiations(
     service: ServiceDep,
     auth: CurrentAuth,
 ) -> list[dict[str, object]]:
-    """List all discount/price negotiations across a project's opportunities (E5 / S13)."""
+    """List the discount/price negotiations across a project's opportunities (E5 / S13): those on
+    the caller's own opportunities, or all of them with ``sales:view_all`` or the permission that
+    decides them. As on the Opportunities screen, deactivated and merged leads are left out."""
     from sqlalchemy import text
 
+    viewer = service.negotiation_viewer(auth)
     rows = (
         await service.session.execute(
             text(
@@ -603,17 +606,25 @@ async def list_project_negotiations(
                 "JOIN opportunities o ON o.id = n.opportunity_id "
                 "JOIN leads l ON l.id = o.lead_id "
                 "WHERE n.organization_id = :oid AND n.project_id = :pid "
+                "AND l.archived_at IS NULL AND l.merged_into_id IS NULL "
+                # The same rule as apply_opportunity_filters.
+                "AND (CAST(:see_all AS boolean) OR o.owner_id = :uid OR o.created_by = :uid) "
                 "ORDER BY n.created_at DESC"
             ),
-            {"oid": auth.organization.id, "pid": project_id},
+            {
+                "oid": auth.organization.id,
+                "pid": project_id,
+                "see_all": viewer.see_all,
+                "uid": viewer.user_id,
+            },
         )
     ).all()
     return [
         {
             "id": str(r[0]),
             "opportunity_id": str(r[1]),
-            "opportunity_number": r[2],
-            "lead_name": f"{r[3] or ''} {r[4] or ''}".strip() or f"OPP-{r[2]}",
+            "opportunity_number": number("OP", r[2]),
+            "lead_name": f"{r[3] or ''} {r[4] or ''}".strip() or number("OP", r[2]),
             "unit_id": str(r[5]) if r[5] else None,
             "requested_discount": str(r[6]),
             "approved_discount": str(r[7]) if r[7] is not None else None,
@@ -635,6 +646,8 @@ async def list_negotiations(
     """List discount/price negotiation rounds on an opportunity (E5 / S13)."""
     from sqlalchemy import text
 
+    viewer = service.negotiation_viewer(auth)
+    await service.check_opportunity(auth, project_id, opportunity_id, viewer)
     rows = (
         await service.session.execute(
             text(
@@ -676,6 +689,7 @@ async def create_negotiation(
 
     from app.modules.leads.interface import log_activity
 
+    await service.check_opportunity(auth, project_id, opportunity_id, service.viewer(auth))
     neg_id = uuid.uuid4()
     req_disc = Decimal(str(body.get("requested_discount") or 0))
     notes = (body.get("notes") or "").strip() or None

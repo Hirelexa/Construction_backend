@@ -102,7 +102,7 @@ For a project and a date range, per channel:
 | `qualified_leads` | Qualification status `Qualified`. |
 | `site_visit_leads` | `site_visit_count > 0`. |
 | `converted_leads` | Status `Converted to Opportunity`. |
-| `booked_leads` | The lead has a live (not cancelled) booking. The `Booked` rating is not used: it can be edited after the booking. |
+| `booked_leads` | The live (not cancelled) bookings of those leads, so a lead that bought two flats counts as 2, as on the Bookings page. The `Booked` rating is not used: it can be edited after the booking. |
 | `cost_per_lead` | `spend / leads`. |
 | `cost_per_qualified_lead`, `cost_per_site_visit`, `cost_per_booking` | `spend` divided by the matching count. |
 | `visit_rate` | `site_visit_leads / leads`. |

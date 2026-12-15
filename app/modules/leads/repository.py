@@ -286,10 +286,9 @@ def _conditions(f: LeadFilters) -> list[Any]:
         clauses.append(Lead.qualification_status.in_(f.qualification))
     if f.rating:
         rated = [r for r in f.rating if r != "Unknown"]
+        rating = shown_rating()
         clauses.append(
-            or_(Lead.rating.in_(rated), Lead.rating.is_(None))
-            if "Unknown" in f.rating
-            else Lead.rating.in_(rated)
+            or_(rating.in_(rated), rating.is_(None)) if "Unknown" in f.rating else rating.in_(rated)
         )
     if f.unassigned:
         clauses.append(Lead.owner_id.is_(None))
@@ -433,6 +432,22 @@ def _conditions(f: LeadFilters) -> list[Any]:
     if f.predicate is not None:
         clauses.append(f.predicate)
     return clauses
+
+
+def shown_rating() -> Any:
+    """The lead's rating as every page shows it: ``Booked`` while it has a live booking, and only
+    then, whatever a later call, note or edit set the stored rating to. A stored ``Booked`` with no
+    live booking behind it gives way to the temperature worked out from the lead's activity."""
+    booked = exists().where(
+        BOOKINGS.c.organization_id == Lead.organization_id,
+        BOOKINGS.c.lead_id == Lead.id,
+        BOOKINGS.c.status != "cancelled",
+    )
+    return case(
+        (booked, "Booked"),
+        (Lead.rating == "Booked", Lead.temperature_band),
+        else_=Lead.rating,
+    )
 
 
 def apply_lead_filters(statement: Select[Any], f: LeadFilters, viewer: Viewer) -> Select[Any]:
@@ -634,7 +649,7 @@ def _row_columns(viewer: Viewer, scoring: Scoring | None = None) -> tuple[Any, .
         Lead.phone_e164.label("phone"),
         Lead.status,
         Lead.qualification_status,
-        Lead.rating,
+        shown_rating().label("rating"),
         Lead.source_id,
         LeadSource.name.label("source_name"),
         LeadSource.kind.label("source_kind"),

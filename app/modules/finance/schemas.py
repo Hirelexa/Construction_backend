@@ -564,6 +564,8 @@ class CashFlowOut(BaseModel):
     # interest. Adds up to ``inflow``.
     inflow_by_source: list[HeadTotal] = Field(default_factory=list)
     expected_inflow: list[ExpectedInflow]
+    # All that is still unpaid on invoices that are not voided, whatever the dates asked for.
+    open_invoices_total: Decimal
 
 
 class WaterfallStep(BaseModel):

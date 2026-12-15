@@ -259,6 +259,29 @@ async def test_a_plan_is_a_share_of_the_price_before_gst_and_each_demand_adds_th
     assert b"Demand letter for Disbursement-Reg." in pdf.content
     assert b"41822520544" in pdf.content and b"1,05,000/-" in pdf.content
 
+    # The same letter on screen, addressed to the primary buyer's email when there is one.
+    preview = await ok(await call(api, "GET", f"{letter}/html", ADMIN))
+    assert "41822520544" in preview["html"] and "1,05,000/-" in preview["html"]
+    assert preview["buyer_email"] is None
+    async with inv.tamper(session, app_role):
+        buyer = {"c": uuid.uuid4(), "org": fin.org, "b": b}
+        await session.execute(
+            text(
+                "insert into customers (id, organization_id, full_name, email) "
+                "values (:c, :org, 'Asha Rao', 'buyer@example.com')"
+            ),
+            {"c": buyer["c"], "org": buyer["org"]},
+        )
+        await session.execute(
+            text(
+                "insert into booking_parties (id, organization_id, booking_id, customer_id, role) "
+                "values (gen_random_uuid(), :org, :b, :c, 'primary')"
+            ),
+            buyer,
+        )
+    preview = await ok(await call(api, "GET", f"{letter}/html", ADMIN))
+    assert preview["buyer_email"] == "buyer@example.com" and "ASHA RAO" in preview["html"]
+
     bad = await call(
         api, "PATCH", f"/projects/{fin.project}", ADMIN, json={"collection_ifsc": "SBI123"}
     )
