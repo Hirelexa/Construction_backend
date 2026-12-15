@@ -449,7 +449,7 @@ async def list_documents(
     booking_id: Annotated[uuid.UUID | None, Query()] = None,
     history: Annotated[bool, Query()] = False,
     cursor: Cursor = None,
-    limit: Limit = 50,
+    limit: Limit = 20,
 ) -> KeysetPage[DocumentOut]:
     """Metadata only, newest first. Give ``customer_id`` or ``booking_id``."""
     return await service.list_documents(
@@ -570,7 +570,7 @@ async def list_project_documents(
     service: DocumentsDep,
     auth: CurrentAuth,
     cursor: Cursor = None,
-    limit: Limit = 50,
+    limit: Limit = 20,
 ) -> KeysetPage[DocumentOut]:
     """Metadata only, newest first."""
     return await service.list_project_documents(
@@ -673,7 +673,7 @@ async def list_inventory_media(
     kind: Annotated[list[MediaKind] | None, Query()] = None,
     unit_id: Annotated[uuid.UUID | None, Query()] = None,
     cursor: Cursor = None,
-    limit: Limit = 50,
+    limit: Limit = 20,
 ) -> KeysetPage[DocumentOut]:
     """Newest first. ``kind`` narrows to some types; ``unit_id`` to one flat's drawings."""
     return await service.list_project_documents(

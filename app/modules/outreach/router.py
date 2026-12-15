@@ -390,7 +390,7 @@ async def campaign_messages(
     auth: CurrentAuth,
     status_: Annotated[MessageStatus | None, Query(alias="status")] = None,
     channel: Channel | None = None,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
     cursor: Annotated[str | None, Query(max_length=200)] = None,
 ) -> MessagesPage:
     """Counts by channel and status, and the messages newest first (``next_cursor`` pages on)."""
@@ -459,7 +459,7 @@ async def list_assets(
     service: Assets,
     auth: CurrentAuth,
     archived: bool | None = False,
-    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Page[AssetOut]:
     """The project's content library (``archived``: false by default; leave it out for all)."""

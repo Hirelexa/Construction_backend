@@ -208,7 +208,7 @@ async def list_assets(
     service: ServiceDep,
     auth: CurrentAuth,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
     source_id: uuid.UUID | None = None,
 ) -> MarketingAssetPage:
     """The project's assets; pass ``source_id`` for one channel's own."""
