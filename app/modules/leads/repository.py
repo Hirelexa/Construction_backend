@@ -305,12 +305,36 @@ def _conditions(f: LeadFilters) -> list[Any]:
     if f.q:
         term = f.q.strip()
         digits = "".join(ch for ch in term if ch.isdigit())
+        lead_code = func.concat("LD-", func.lpad(sa_cast(Lead.lead_number, String), 6, "0"))
+        full_name = func.trim(
+            func.concat(
+                func.coalesce(Lead.first_name, ""),
+                " ",
+                func.coalesce(Lead.last_name, ""),
+            )
+        )
+        source_alias = aliased(LeadSource)
+        sub_source_alias = aliased(LeadSubSource)
         found = [
-            (Lead.first_name + " " + Lead.last_name).ilike(_like(term), escape="\\"),
+            full_name.ilike(_like(term), escape="\\"),
             Lead.email.ilike(_like(term), escape="\\"),
+            lead_code.ilike(_like(term), escape="\\"),
+            exists().where(
+                source_alias.id == Lead.source_id,
+                source_alias.organization_id == Lead.organization_id,
+                source_alias.name.ilike(_like(term), escape="\\"),
+            ),
+            exists().where(
+                sub_source_alias.id == Lead.sub_source_id,
+                sub_source_alias.organization_id == Lead.organization_id,
+                sub_source_alias.name.ilike(_like(term), escape="\\"),
+            ),
         ]
-        if len(digits) >= 3:
+        if digits:
             found.append(Lead.phone_e164.like(f"%{digits}%"))
+            stripped = digits.lstrip("0")
+            if stripped:
+                found.append(sa_cast(Lead.lead_number, String).like(f"%{stripped}%"))
         clauses.append(or_(*found))
     if f.labels:
         clauses.append(Lead.labels.overlap(list(f.labels)))

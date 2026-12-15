@@ -33,6 +33,8 @@ class UnitPrice:
     base_price: Decimal  # saleable area x base rate
     floor_rise_amount: Decimal
     view_charge_amount: Decimal
+    additional_price_amount: Decimal = Decimal(0)
+    additional_price_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -54,13 +56,22 @@ async def unit_price(
                 func.round(Unit.saleable_area * Unit.base_rate, 2).label("base"),
                 Unit.floor_rise_amount,
                 Unit.view_charge_amount,
+                Unit.additional_price_amount,
+                Unit.additional_price_reason,
             ).where(Unit.id == unit_id, Unit.organization_id == org, Unit.project_id == project)
         )
     ).first()
     if row is None:
         return None
     return UnitPrice(
-        row.id, row.number, row.status, row.base, row.floor_rise_amount, row.view_charge_amount
+        row.id,
+        row.number,
+        row.status,
+        row.base,
+        row.floor_rise_amount,
+        row.view_charge_amount,
+        row.additional_price_amount,
+        row.additional_price_reason,
     )
 
 

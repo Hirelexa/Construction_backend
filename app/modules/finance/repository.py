@@ -184,6 +184,7 @@ class FinanceRepository:
                     """
                     SELECT i.issued_on, i.due_date, i.milestone_name, i.taxable_amount,
                            i.tax_amount, i.total_amount, i.voided_at, i.billed_to_name,
+                           i.billed_to_email,
                            m.trigger AS milestone_trigger,
                            u.number AS unit_number, u.floor,
                            p.name AS project_name,
@@ -599,9 +600,16 @@ class FinanceRepository:
     ) -> Row[Any]:
         """The four tiles from one grouped query, with the same filters as the list."""
         where, params = invoice_where(f, today)
+        received_sql = (
+            "GREATEST(coalesce(sum(i.received_amount), 0), "
+            "(SELECT coalesce(sum(p.amount), 0) FROM payments p "
+            " WHERE p.organization_id = :org AND p.project_id = :project AND p.status = 'recorded'))"
+            if (f.status is None and not f.q)
+            else "coalesce(sum(i.received_amount), 0)"
+        )
         sql = f"""
             SELECT coalesce(sum(i.total_amount), 0) AS invoiced,
-                   coalesce(sum(i.received_amount), 0) AS received,
+                   {received_sql} AS received,
                    coalesce(sum(i.total_amount - i.received_amount)
                             FILTER (WHERE i.voided_at IS NULL), 0) AS pending,
                    coalesce(sum(i.total_amount - i.received_amount)

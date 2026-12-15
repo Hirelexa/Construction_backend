@@ -322,6 +322,8 @@ class InventoryService:
                 base=(full.saleable_area * full.base_rate).quantize(Decimal("0.01"), ROUND_HALF_UP),
                 floor_rise=full.floor_rise_amount,
                 view_charge=full.view_charge_amount,
+                additional_price=full.additional_price_amount,
+                additional_price_reason=full.additional_price_reason,
                 total=full.price,
             ),
             parking_slots=[ParkingSlotOut.model_validate(dict(s._mapping)) for s in slots],
@@ -421,7 +423,12 @@ class InventoryService:
         await self._check_refs(
             org, project_id, values.get("tower_id"), values.get("unit_type_id"), values.get("floor")
         )
-        money = ("base_rate", "floor_rise_amount", "view_charge_amount")
+        money = (
+            "base_rate",
+            "floor_rise_amount",
+            "view_charge_amount",
+            "additional_price_amount",
+        )
         priced = [
             f"{f.replace('_', ' ')} {getattr(unit, f)} to {values[f]}"
             for f in money

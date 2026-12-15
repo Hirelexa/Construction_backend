@@ -90,7 +90,7 @@ PropertyTypes = Annotated[
 ]
 # Where the buyer lives (not the project's city). Trimmed; empty means not known.
 City = Annotated[str | None, _text(80)]
-Name = Annotated[str | None, _text(100)]
+Name = Annotated[str | None, _text(50)]
 Campaign = Annotated[str | None, _text(200)]
 Phone = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 # A city to filter on: matched to the lead's city ignoring case.
@@ -589,8 +589,8 @@ class IntakePayload(BaseModel):
 
     external_id: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     name: Annotated[str, Field(max_length=200)] | None = None
-    first_name: Annotated[str, Field(max_length=100)] | None = None
-    last_name: Annotated[str, Field(max_length=100)] | None = None
+    first_name: Annotated[str, Field(max_length=50)] | None = None
+    last_name: Annotated[str, Field(max_length=50)] | None = None
     phone: Annotated[str, Field(max_length=40)] | None = None
     email: Annotated[str, Field(max_length=254)] | None = None
     sub_source: Annotated[str, Field(max_length=80)] | None = None
