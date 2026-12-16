@@ -1,6 +1,9 @@
 """Business rules and transactions for HRMS shifts, rosters, leave, timesheets & payroll."""
 
+import io
+import re
 import uuid
+import zipfile
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -9,6 +12,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.files import FileStorage
+from app.core.pdf import picture
+from app.modules.auth.dependencies import AuthContext
+from app.modules.auth.interface import organization_logo
 from app.modules.hrms.alerts import event_key, tell_hr, tell_user
 from app.modules.hrms.ops_models import (
     BiometricSyncBatch,
@@ -42,6 +49,7 @@ from app.modules.hrms.ops_schemas import (
     MyTimesheetCreate,
     PayRunCreate,
     PayRunStatusUpdate,
+    PayslipRead,
     RosterCreate,
     RosterUpdate,
     SalaryStructureCreate,
@@ -51,6 +59,7 @@ from app.modules.hrms.ops_schemas import (
     TimesheetRead,
     TimesheetStatusUpdate,
 )
+from app.modules.hrms.payslip_pdf import PayslipDocument, payslip_pdf
 from app.modules.projects.interface import project_exists
 
 
@@ -96,10 +105,22 @@ class HrmsOpsService:
         row = await self.repo.get_shift(organization_id, shift_id)
         if row is None:
             raise NotFoundError("Shift not found.")
-        for field, value in data.model_dump(exclude_unset=True).items():
+        payload = data.model_dump(exclude_unset=True)
+        if (
+            "name" in payload
+            and payload["name"] is not None
+            and payload["name"] != row.name
+            and await self.repo.get_shift_by_name(organization_id, payload["name"])
+        ):
+            raise ConflictError("A shift with this name already exists.")
+        for field, value in payload.items():
             if value is not None:
                 setattr(row, field, value)
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("A shift with this name already exists.") from exc
         return row
 
     async def create_roster(self, organization_id: uuid.UUID, data: RosterCreate) -> HrmsRoster:
@@ -139,7 +160,36 @@ class HrmsOpsService:
             raise NotFoundError("Roster assignment not found.")
         if row.status in ("completed", "cancelled"):
             raise UnprocessableError("Completed or cancelled rosters cannot be modified.")
-        row.status = data.status
+        payload = data.model_dump(exclude_unset=True)
+        if "project_id" in payload and payload["project_id"] is not None:
+            await self._require_project(organization_id, payload["project_id"])
+        if "shift_id" in payload and payload["shift_id"] is not None:
+            shift = await self.repo.get_shift(organization_id, payload["shift_id"])
+            if shift is None:
+                raise NotFoundError("Shift not found.")
+            if shift.status != "active":
+                raise UnprocessableError("Cannot assign an inactive shift.")
+        next_start = payload.get("start_date") or row.start_date
+        next_end = payload.get("end_date") or row.end_date
+        if next_end < next_start:
+            raise UnprocessableError("end_date must be on or after start_date.")
+        next_status = payload.get("status") or row.status
+        if (
+            next_status in ("scheduled", "active")
+            and ("start_date" in payload or "end_date" in payload)
+            and await self.repo.has_overlapping_roster(
+                organization_id,
+                row.employee_code,
+                next_start,
+                next_end,
+                exclude_roster_id=row.id,
+            )
+        ):
+            raise ConflictError("Employee already has an overlapping roster assignment.")
+        nullable_fields = {"role_title", "supervisor_name", "notes"}
+        for field, value in payload.items():
+            if value is not None or field in nullable_fields:
+                setattr(row, field, value)
         await self.session.commit()
         return row
 
@@ -556,6 +606,143 @@ class HrmsOpsService:
         return await self.repo.list_payslips(
             organization_id, pay_run_id, limit=limit, offset=offset
         )
+
+    async def enrich_payslips(
+        self, organization_id: uuid.UUID, rows: Sequence[HrmsPayslip]
+    ) -> list[PayslipRead]:
+        runs_by_id, by_id, by_code = await self.repo.payslip_context(organization_id, rows)
+        out: list[PayslipRead] = []
+        for row in rows:
+            run = runs_by_id.get(row.pay_run_id)
+            emp_pair = (
+                by_id.get(row.employee_id) if row.employee_id is not None else None
+            ) or by_code.get(row.employee_code)
+            emp = emp_pair[0] if emp_pair else None
+            dept_name = emp_pair[1] if emp_pair else None
+            out.append(
+                PayslipRead(
+                    id=row.id,
+                    pay_run_id=row.pay_run_id,
+                    employee_id=emp.id if emp is not None else row.employee_id,
+                    employee_code=row.employee_code,
+                    employee_name=row.employee_name,
+                    pay_month=run.pay_month if run is not None else None,
+                    pay_run_status=run.status if run is not None else None,
+                    paid_at=run.paid_at if run is not None else None,
+                    designation=emp.designation if emp is not None else None,
+                    department_name=dept_name,
+                    employment_type=emp.employment_type if emp is not None else None,
+                    joined_on=emp.joined_on if emp is not None else None,
+                    statutory_uan=emp.statutory_uan if emp is not None else None,
+                    pf_no=emp.pf_no if emp is not None else None,
+                    esic_no=emp.esic_no if emp is not None else None,
+                    pan_last4=emp.pan_last4 if emp is not None else None,
+                    bank_name=emp.bank_name if emp is not None else None,
+                    bank_ifsc=emp.bank_ifsc if emp is not None else None,
+                    bank_account_last4=emp.bank_account_last4 if emp is not None else None,
+                    basic_pay=row.basic_pay,
+                    allowances=row.allowances,
+                    overtime_hours=row.overtime_hours,
+                    overtime_pay=row.overtime_pay,
+                    gross_pay=row.gross_pay,
+                    unpaid_leave_days=row.unpaid_leave_days,
+                    lop_deduction=row.lop_deduction,
+                    other_deductions=row.other_deductions,
+                    total_deductions=(row.lop_deduction + row.other_deductions).quantize(
+                        Decimal("0.01")
+                    ),
+                    net_pay=row.net_pay,
+                )
+            )
+        return out
+
+    async def list_payslips_enriched(
+        self, organization_id: uuid.UUID, pay_run_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[list[PayslipRead], int]:
+        rows, total = await self.list_payslips(
+            organization_id, pay_run_id, limit=limit, offset=offset
+        )
+        return await self.enrich_payslips(organization_id, rows), total
+
+    def _build_payslip_pdf(
+        self, company_name: str, slip: PayslipRead, logo: tuple[bytes, str] | None
+    ) -> tuple[str, bytes]:
+        doc = PayslipDocument(
+            company=company_name,
+            employee_code=slip.employee_code,
+            employee_name=slip.employee_name,
+            pay_month=slip.pay_month,
+            pay_run_status=slip.pay_run_status,
+            paid_at=slip.paid_at,
+            designation=slip.designation,
+            department_name=slip.department_name,
+            employment_type=slip.employment_type,
+            joined_on=slip.joined_on,
+            statutory_uan=slip.statutory_uan,
+            pf_no=slip.pf_no,
+            esic_no=slip.esic_no,
+            pan_last4=slip.pan_last4,
+            bank_name=slip.bank_name,
+            bank_ifsc=slip.bank_ifsc,
+            bank_account_last4=slip.bank_account_last4,
+            basic_pay=slip.basic_pay,
+            allowances=slip.allowances,
+            overtime_hours=slip.overtime_hours,
+            overtime_pay=slip.overtime_pay,
+            gross_pay=slip.gross_pay,
+            unpaid_leave_days=slip.unpaid_leave_days,
+            lop_deduction=slip.lop_deduction,
+            other_deductions=slip.other_deductions,
+            total_deductions=slip.total_deductions
+            if slip.total_deductions is not None
+            else (slip.lop_deduction + slip.other_deductions).quantize(Decimal("0.01")),
+            net_pay=slip.net_pay,
+        )
+        code = re.sub(r"[^A-Za-z0-9._-]+", "-", slip.employee_code).strip("-") or "employee"
+        period = slip.pay_month.strftime("%Y-%m") if slip.pay_month is not None else "payslip"
+        filename = f"Payslip-{code}-{period}.pdf"
+        return filename, payslip_pdf(doc, picture(*logo) if logo else None)
+
+    async def render_payslip_pdf(
+        self, auth: AuthContext, storage: FileStorage, slip: PayslipRead
+    ) -> tuple[str, bytes]:
+        logo = await organization_logo(self.session, storage, auth.organization.id)
+        return self._build_payslip_pdf(auth.organization.name, slip, logo)
+
+    async def pay_run_payslip_pdf(
+        self,
+        auth: AuthContext,
+        storage: FileStorage,
+        pay_run_id: uuid.UUID,
+        payslip_id: uuid.UUID,
+    ) -> tuple[str, bytes]:
+        org_id = auth.organization.id
+        if await self.repo.get_pay_run(org_id, pay_run_id) is None:
+            raise NotFoundError("Pay run not found.")
+        row = await self.repo.get_payslip(org_id, pay_run_id, payslip_id)
+        if row is None:
+            raise NotFoundError("Payslip not found.")
+        enriched = (await self.enrich_payslips(org_id, [row]))[0]
+        return await self.render_payslip_pdf(auth, storage, enriched)
+
+    async def pay_run_payslips_zip(
+        self, auth: AuthContext, storage: FileStorage, pay_run_id: uuid.UUID
+    ) -> tuple[str, bytes]:
+        org_id = auth.organization.id
+        run = await self.repo.get_pay_run(org_id, pay_run_id)
+        if run is None:
+            raise NotFoundError("Pay run not found.")
+        rows = await self.repo.list_all_payslips(org_id, pay_run_id)
+        if not rows:
+            raise NotFoundError("No payslips found for this pay run.")
+        enriched = await self.enrich_payslips(org_id, rows)
+        logo = await organization_logo(self.session, storage, org_id)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for slip in enriched:
+                filename, pdf = self._build_payslip_pdf(auth.organization.name, slip, logo)
+                zf.writestr(filename, pdf)
+        return f"Payslips-{run.pay_month:%Y-%m}.zip", buf.getvalue()
 
     async def update_pay_run_status(
         self, organization_id: uuid.UUID, pay_run_id: uuid.UUID, data: PayRunStatusUpdate

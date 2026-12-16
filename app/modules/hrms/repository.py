@@ -328,6 +328,29 @@ class HrmsRepository:
             return "It still has open positions. Close them first."
         return None
 
+    async def department_delete_blocker(
+        self, org: uuid.UUID, department_id: uuid.UUID
+    ) -> str | None:
+        if await self._scalar(
+            "SELECT 1 FROM employees WHERE organization_id = :org AND department_id = :id LIMIT 1",
+            {"org": org, "id": department_id},
+        ):
+            return (
+                "Cannot delete this department because employees are still mapped to it. "
+                "Reassign or unassign them first."
+            )
+        if await self._scalar(
+            "SELECT 1 FROM departments WHERE organization_id = :org AND parent_id = :id LIMIT 1",
+            {"org": org, "id": department_id},
+        ):
+            return "Cannot delete this department because sub-departments still point to it."
+        if await self._scalar(
+            "SELECT 1 FROM positions WHERE organization_id = :org AND department_id = :id LIMIT 1",
+            {"org": org, "id": department_id},
+        ):
+            return "Cannot delete this department because recruitment positions still reference it."
+        return None
+
     # --- employees -------------------------------------------------------------------------
 
     async def employee(self, org: uuid.UUID, employee_id: uuid.UUID) -> Employee | None:

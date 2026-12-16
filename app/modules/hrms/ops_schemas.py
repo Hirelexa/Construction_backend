@@ -42,8 +42,13 @@ class ShiftCreate(BaseModel):
 class ShiftUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    status: SimpleStatus | None = None
+    name: Label | None = None
+    start_time: TimeHM | None = None
+    end_time: TimeHM | None = None
     break_minutes: int | None = Field(default=None, ge=0, le=240)
+    overtime_threshold_hours: Decimal | None = Field(default=None, gt=0, le=24)
+    is_night_shift: bool | None = None
+    status: SimpleStatus | None = None
 
     @model_validator(mode="after")
     def _has_changes(self) -> Self:
@@ -92,7 +97,27 @@ class RosterCreate(BaseModel):
 class RosterUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    status: RosterStatus
+    project_id: uuid.UUID | None = None
+    shift_id: uuid.UUID | None = None
+    role_title: Name | None = None
+    supervisor_name: Name | None = None
+    allocation_pct: int | None = Field(default=None, ge=1, le=100)
+    start_date: date | None = None
+    end_date: date | None = None
+    notes: OptNote = None
+    status: RosterStatus | None = None
+
+    @model_validator(mode="after")
+    def _has_changes(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one field to update")
+        if (
+            self.start_date is not None
+            and self.end_date is not None
+            and self.end_date < self.start_date
+        ):
+            raise ValueError("end_date must be on or after start_date")
+        return self
 
 
 class RosterRead(BaseModel):
@@ -376,8 +401,23 @@ class PayslipRead(BaseModel):
 
     id: uuid.UUID
     pay_run_id: uuid.UUID
+    employee_id: uuid.UUID | None = None
     employee_code: str
     employee_name: str
+    pay_month: date | None = None
+    pay_run_status: str | None = None
+    paid_at: datetime | None = None
+    designation: str | None = None
+    department_name: str | None = None
+    employment_type: str | None = None
+    joined_on: date | None = None
+    statutory_uan: str | None = None
+    pf_no: str | None = None
+    esic_no: str | None = None
+    pan_last4: str | None = None
+    bank_name: str | None = None
+    bank_ifsc: str | None = None
+    bank_account_last4: str | None = None
     basic_pay: Decimal
     allowances: Decimal
     overtime_hours: OvertimeHours
@@ -386,7 +426,16 @@ class PayslipRead(BaseModel):
     unpaid_leave_days: Decimal
     lop_deduction: Decimal
     other_deductions: Decimal
+    total_deductions: Decimal | None = None
     net_pay: Decimal
+
+    @model_validator(mode="after")
+    def _fill_total_deductions(self) -> Self:
+        if self.total_deductions is None:
+            self.total_deductions = (self.lop_deduction + self.other_deductions).quantize(
+                Decimal("0.01")
+            )
+        return self
 
 
 class AppraisalCreate(BaseModel):

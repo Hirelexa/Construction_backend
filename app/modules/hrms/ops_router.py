@@ -8,10 +8,13 @@ from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
+from app.core.files import FileStorage, content_disposition
 from app.core.pagination import Page, PageQuery
+from app.core.storage import document_storage
 from app.modules.auth.dependencies import (
     CurrentAuth,
     ModuleCaller,
+    SettingsDep,
     require_module_caller,
     require_module_permission,
 )
@@ -531,6 +534,13 @@ async def list_pay_runs(
     return _page(rows, total, page.limit, page.offset, PayRunRead)
 
 
+def get_logo_storage(settings: SettingsDep) -> FileStorage:
+    return document_storage(settings)
+
+
+LogoStorageDep = Annotated[FileStorage, Depends(get_logo_storage)]
+
+
 @ops_router.get(
     "/payroll/runs/{pay_run_id}/payslips",
     response_model=Page[PayslipRead],
@@ -540,10 +550,49 @@ async def list_pay_runs(
 async def list_payslips(
     pay_run_id: uuid.UUID, page: PageQuery, service: OpsServiceDep, auth: CurrentAuth
 ) -> Page[PayslipRead]:
-    rows, total = await service.list_payslips(
+    items, total = await service.list_payslips_enriched(
         auth.organization.id, pay_run_id, limit=page.limit, offset=page.offset
     )
-    return _page(rows, total, page.limit, page.offset, PayslipRead)
+    return Page(items=items, total=total, limit=page.limit, offset=page.offset)
+
+
+@ops_router.get(
+    "/payroll/runs/{pay_run_id}/payslips/zip",
+    dependencies=[PayrollWriter],
+    responses={200: {"content": {"application/zip": {}}}, **NOT_FOUND},
+)
+async def download_pay_run_payslips_zip(
+    pay_run_id: uuid.UUID,
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    storage: LogoStorageDep,
+) -> Response:
+    name, archive = await service.pay_run_payslips_zip(auth, storage, pay_run_id)
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={"Content-Disposition": content_disposition("attachment", name)},
+    )
+
+
+@ops_router.get(
+    "/payroll/runs/{pay_run_id}/payslips/{payslip_id}/pdf",
+    dependencies=[PayrollWriter],
+    responses={200: {"content": {"application/pdf": {}}}, **NOT_FOUND},
+)
+async def download_payroll_payslip_pdf(
+    pay_run_id: uuid.UUID,
+    payslip_id: uuid.UUID,
+    service: OpsServiceDep,
+    auth: CurrentAuth,
+    storage: LogoStorageDep,
+) -> Response:
+    name, pdf = await service.pay_run_payslip_pdf(auth, storage, pay_run_id, payslip_id)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": content_disposition("attachment", name)},
+    )
 
 
 @ops_router.patch(
