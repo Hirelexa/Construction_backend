@@ -511,6 +511,13 @@ class HrmsRepository:
             {"org": org, "id": position_id},
         )
 
+    async def public_position_org_by_token(self, share_token: str) -> uuid.UUID | None:
+        raw = await self._scalar(
+            "SELECT organization_id FROM positions WHERE share_token = :token",
+            {"token": share_token},
+        )
+        return raw if isinstance(raw, uuid.UUID) else (uuid.UUID(str(raw)) if raw else None)
+
     async def public_position_by_token(self, share_token: str) -> Row | None:
         return await self._one(
             """

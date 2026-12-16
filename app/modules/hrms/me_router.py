@@ -425,6 +425,13 @@ async def my_payslip_pdf(
     )
 
 
+@me_router.get("/me/projects", dependencies=[TimesheetOwn])
+async def my_timesheet_projects(session: SessionDep, auth: CurrentAuth) -> list[dict[str, str]]:
+    return await HrmsOpsService(session).list_my_timesheet_projects(
+        auth.organization.id, auth.user.id
+    )
+
+
 @me_router.get("/me/timesheets", response_model=Page[TimesheetRead], dependencies=[TimesheetOwn])
 async def my_timesheets(
     page: PageQuery, session: SessionDep, auth: CurrentAuth

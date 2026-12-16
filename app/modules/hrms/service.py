@@ -13,6 +13,7 @@ from typing import Any
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.mailer import Email
+from app.db.tenancy import bind_position_token, bind_tenant
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ensure_org_or_module_head
 from app.modules.auth.invitations import InvitationService
 from app.modules.auth.service import AuditContext
@@ -792,13 +793,22 @@ class HrmsService(HrmsBase):
         await self._commit()
         return await self._position_out(org, position.id)
 
-    async def public_position(self, share_token: str) -> PublicPositionRead:
+    async def _bind_public_position(self, share_token: str) -> dict[str, Any]:
+        await bind_position_token(self.session, share_token)
+        org_id = await self.repo.public_position_org_by_token(share_token)
+        if org_id is None:
+            raise NotFoundError("Position not found or no longer accepting applications.")
+        await bind_tenant(self.session, org_id)
         row = await self.repo.public_position_by_token(share_token)
         if row is None:
             raise NotFoundError("Position not found or no longer accepting applications.")
         m = dict(row)
         if m.get("status") != "open":
             raise NotFoundError("Position not found or no longer accepting applications.")
+        return m
+
+    async def public_position(self, share_token: str) -> PublicPositionRead:
+        m = await self._bind_public_position(share_token)
         return PublicPositionRead.model_validate(m)
 
     async def public_apply(
@@ -812,12 +822,7 @@ class HrmsService(HrmsBase):
         resume_data: bytes | None = None,
         file_attachments: list[dict[str, Any]] | None = None,
     ) -> PublicApplyResponse:
-        row = await self.repo.public_position_by_token(share_token)
-        if row is None:
-            raise NotFoundError("Position not found or no longer accepting applications.")
-        m = dict(row)
-        if m.get("status") != "open":
-            raise NotFoundError("Position not found or no longer accepting applications.")
+        m = await self._bind_public_position(share_token)
         ans = dict(answers or {})
         attachments = list(file_attachments or [])
         attached_qids = {str(a.get("question_id", "")) for a in attachments}
