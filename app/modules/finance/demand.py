@@ -14,6 +14,8 @@ from app.core.amounts import group, in_words
 from app.core.textpdf import COLUMNS
 
 SUBJECT = "Sub: Demand letter for Disbursement-Reg."
+# The room to sign by hand. The screen puts the organization's signature in its place when asked.
+SIGNATURE_GAP = '<!--SIGNATURE--><div style="line-height:34px;">&nbsp;</div><!--/SIGNATURE-->'
 
 
 @dataclass(frozen=True)
@@ -245,7 +247,8 @@ def letter_html(
         "Please take action as soon as possible.</p>\n"
         '    <div style="font-size:14px;color:#0f172a;">\n'
         "      <div>Thanking you,</div>\n"
-        '      <div style="margin-top:34px;font-weight:700;">Authorized Signatory</div>\n'
+        f"      {SIGNATURE_GAP}\n"
+        '      <div style="font-weight:700;">Authorized Signatory</div>\n'
         f'      <div style="font-size:12px;color:#64748b;">For {org_title}</div>\n'
         "    </div>\n"
         "  </div>\n"

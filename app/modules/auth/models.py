@@ -51,6 +51,14 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint("logo_version >= 0", name="logo_version"),
         CheckConstraint("(logo_key IS NULL) = (logo_content_type IS NULL)", name="logo_pair"),
+        CheckConstraint(
+            "signature_content_type in ('image/png', 'image/jpeg')", name="signature_content_type"
+        ),
+        CheckConstraint(
+            "(signature_key IS NULL) = (signature_content_type IS NULL) "
+            "AND (signature_key IS NULL) = (signatory_name IS NULL)",
+            name="signature_complete",
+        ),
     )
 
     name: Mapped[str] = mapped_column(String(200))
@@ -62,6 +70,12 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     logo_content_type: Mapped[str | None] = mapped_column(String(20))
     logo_version: Mapped[int] = mapped_column(server_default=text("0"))
     logo_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The authorised signatory's signature, printed on demand letters and invoices. The file lives
+    # in the file storage under ``signature_key``.
+    signature_key: Mapped[str | None] = mapped_column(String(80))
+    signature_content_type: Mapped[str | None] = mapped_column(String(20))
+    signatory_name: Mapped[str | None] = mapped_column(String(120))
+    signatory_title: Mapped[str | None] = mapped_column(String(120))
 
 
 class OrganizationModule(Base):

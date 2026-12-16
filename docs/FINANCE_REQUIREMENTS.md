@@ -71,8 +71,13 @@ out when read, so they cannot drift. The only stored running figures are `invoic
   the rate depends on the project and the company's accountant sets it. This is not a GST return.
 - Numbering: a series per project and financial year (`INV/2026-27/0001`), taken from an atomic counter. A voided
   invoice keeps its number, so the record has no gaps and numbers are never reused.
-- **An invoice is never edited.** A wrong one is voided with a reason, only while nothing is received against it
-  (database check), and a new one is raised. The database blocks any other change.
+- **A wrong invoice is voided** with a reason, only while nothing is received against it (database check), and a new
+  one is raised. It keeps its number.
+- **An Administrator (`roles:manage`) can also edit or delete one.** Editing changes the buyer's name and address, the
+  amount, the tax, the due date and, on an ad hoc invoice, the description; the total never goes below what is
+  received. The number, issue date, booking and milestone never change, and a void invoice is not edited (database
+  triggers). Deleting needs a reason and an invoice that never had a payment. The number is not used again, so a
+  deleted invoice leaves a gap: void one that the buyer already has. Both write an audit entry.
 - Status is worked out: `paid` (received equals total), `partly paid`, `overdue` (due date passed, in the project's
   timezone, and not paid), `open`, `void`.
 - **Reminders**: sending a reminder is a job that writes a row to `invoice_reminders` (who, when, channel), so the invoice
@@ -257,8 +262,8 @@ Module `app/modules/finance/`, same layout as the others.
   and its bank account are in the same project, an allocation's payment and invoice are on the same booking), and row
   level security is applied as in the auth document.
 - Money is `numeric(14,2)`. Totals are generated or derived, never typed in.
-- Records are never edited: invoices, payments, expenses, investments and adjustments change only by voiding or by
-  their running totals, enforced by one database trigger. Allocations, matches and settlements are append-or-void.
+- Records are never edited: payments, expenses, investments and adjustments change only by voiding or by
+  their running totals, enforced by one database trigger. Invoices too, but for an Administrator's corrections. Allocations, matches and settlements are append-or-void.
 - Maker and checker where it matters: the person who records a payment can be required to be different from the person
   who closes the month (setting `finance.close_two_person`, on by default).
 - A closed month is locked by the database, not only by the service.

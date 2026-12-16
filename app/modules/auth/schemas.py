@@ -52,6 +52,18 @@ class LogoVersionOut(BaseModel):
     logo_version: int
 
 
+class SignatureOut(BaseModel):
+    """The authorised signatory's signature, ready to put in a document."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    data_url: str
+    width: int
+    height: int
+    name: str
+    title: str | None
+
+
 class UserOut(BaseModel):
     id: uuid.UUID
     name: str

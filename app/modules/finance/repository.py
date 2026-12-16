@@ -530,17 +530,33 @@ class FinanceRepository:
         ).first()
 
     async def invoice(
-        self, org: uuid.UUID, project_id: uuid.UUID, invoice_id: uuid.UUID
+        self, org: uuid.UUID, project_id: uuid.UUID, invoice_id: uuid.UUID, *, lock: bool = False
     ) -> Invoice | None:
-        return (
-            await self.session.scalars(
-                select(Invoice).where(
-                    Invoice.id == invoice_id,
-                    Invoice.organization_id == org,
-                    Invoice.project_id == project_id,
-                )
+        statement = select(Invoice).where(
+            Invoice.id == invoice_id,
+            Invoice.organization_id == org,
+            Invoice.project_id == project_id,
+        )
+        if lock:
+            statement = statement.with_for_update().execution_options(populate_existing=True)
+        return (await self.session.scalars(statement)).first()
+
+    async def was_paid(self, org: uuid.UUID, invoice_id: uuid.UUID) -> bool:
+        """Whether any payment was ever recorded against the invoice, even one taken back."""
+        found = await self.session.scalar(
+            select(PaymentAllocation.id)
+            .where(
+                PaymentAllocation.organization_id == org,
+                PaymentAllocation.invoice_id == invoice_id,
             )
-        ).first()
+            .limit(1)
+        )
+        return found is not None
+
+    async def delete_invoice(self, org: uuid.UUID, invoice_id: uuid.UUID) -> None:
+        await self.session.execute(
+            delete(Invoice).where(Invoice.id == invoice_id, Invoice.organization_id == org)
+        )
 
     async def invoices_by_ids(
         self, org: uuid.UUID, project_id: uuid.UUID, ids: list[uuid.UUID]
@@ -634,7 +650,7 @@ class FinanceRepository:
     ) -> Row[Any] | None:
         sql = f"""
             SELECT i.id, i.invoice_number, i.booking_id, b.booking_number, i.billed_to_name,
-                   u.number AS unit_number,
+                   u.number AS unit_number, i.milestone_id,
                    i.milestone_name, i.issued_on, i.due_date, i.total_amount, i.received_amount,
                    i.total_amount - i.received_amount AS balance,
                    round(i.received_amount * 100 / i.total_amount, 2) AS percent_paid,
