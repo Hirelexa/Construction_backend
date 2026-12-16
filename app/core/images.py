@@ -30,7 +30,8 @@ def _png_size(data: bytes) -> tuple[int, int]:
     return int(width), int(height)
 
 
-def _jpeg_size(data: bytes) -> tuple[int, int]:
+def _jpeg_frame(data: bytes) -> tuple[int, int, int]:
+    """(width, height, colour components) from the frame header."""
     end = len(data)
     pos = 2  # after the SOI marker
     while pos < end:
@@ -56,9 +57,15 @@ def _jpeg_size(data: bytes) -> tuple[int, int]:
             if length < 7 or pos + 7 > end:
                 raise _unreadable()
             height, width = struct.unpack(">HH", data[pos + 3 : pos + 7])
-            return int(width), int(height)
+            colours = data[pos + 7] if length >= 8 and pos + 7 < end else 3
+            return int(width), int(height), colours
         pos += length
     raise _unreadable()
+
+
+def jpeg_components(data: bytes) -> int:
+    """How many colour components a JPEG has: 1 is grey, 3 is colour, 4 is CMYK."""
+    return _jpeg_frame(data)[2]
 
 
 def image_size(data: bytes, content_type: str) -> tuple[int, int]:
@@ -66,5 +73,5 @@ def image_size(data: bytes, content_type: str) -> tuple[int, int]:
     if content_type == "image/png":
         return _png_size(data)
     if content_type == "image/jpeg":
-        return _jpeg_size(data)
+        return _jpeg_frame(data)[:2]
     raise _unreadable()

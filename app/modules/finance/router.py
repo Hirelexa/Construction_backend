@@ -16,6 +16,8 @@ from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response, 
 
 from app.api.deps import EmailSenderDep, SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
+from app.core.files import FileStorage
+from app.core.storage import document_storage
 from app.modules.auth.dependencies import (
     ClientDep,
     CurrentAuth,
@@ -124,7 +126,12 @@ def get_recon(session: SessionDep, settings: SettingsDep) -> ReconciliationServi
     )
 
 
+def get_logo_storage(settings: SettingsDep) -> FileStorage:
+    return document_storage(settings)
+
+
 BillingDep = Annotated[BillingService, Depends(get_billing)]
+LogoStorageDep = Annotated[FileStorage, Depends(get_logo_storage)]
 LedgerDep = Annotated[LedgerService, Depends(get_ledger)]
 ReportDep = Annotated[ReportService, Depends(get_reports)]
 ReconDep = Annotated[ReconciliationService, Depends(get_recon)]
@@ -285,6 +292,24 @@ async def invoice_actions(
     return await service.invoice_action(auth, project_id, data, client)
 
 
+@router.post(
+    "/invoices/{invoice_id}/apply-advance",
+    response_model=InvoiceDetail,
+    dependencies=[Payer],
+    responses=CONFLICT,
+)
+async def apply_advance(
+    project_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    service: BillingDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> InvoiceDetail:
+    """Pay the invoice from the buyer's advance, oldest payment first, up to its balance. A repeat
+    finds nothing left to apply (409)."""
+    return await service.apply_advance(auth, project_id, invoice_id, client)
+
+
 # --- payments -------------------------------------------------------------------------------------
 
 
@@ -362,6 +387,27 @@ async def payment_actions(
     """Allocate, deallocate, bounce or void. Bouncing or voiding first voids the allocations, so the
     invoices it paid reopen, in one transaction."""
     return await service.payment_action(auth, project_id, data, client)
+
+
+@router.get(
+    "/payments/{payment_id}/receipt",
+    dependencies=[Viewer],
+    responses={200: {"content": {"application/pdf": {}}}, **CONFLICT},
+)
+async def payment_receipt(
+    project_id: uuid.UUID,
+    payment_id: uuid.UUID,
+    service: BillingDep,
+    auth: CurrentAuth,
+    storage: LogoStorageDep,
+) -> Response:
+    """The receipt for the buyer, as a PDF. A bounced or void payment has none (409)."""
+    name, pdf = await service.payment_receipt(auth, project_id, payment_id, storage)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
 
 
 # --- a booking's money ----------------------------------------------------------------------------
