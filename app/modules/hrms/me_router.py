@@ -4,15 +4,18 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, or_, select
 
 from app.api.deps import SessionDep
 from app.core.errors import ConflictError, ErrorResponse, NotFoundError
+from app.core.files import FileStorage, content_disposition
 from app.core.pagination import Page, PageQuery
+from app.core.storage import document_storage
 from app.modules.auth.dependencies import (
     CurrentAuth,
+    SettingsDep,
     require_module_caller,
     require_module_permission,
 )
@@ -47,8 +50,18 @@ me_router = APIRouter(
 )
 
 EmployeeAccess = require_module_permission("hrms", "hrms:attendance_view_own")
+PayslipOwn = require_module_caller(
+    "hrms", "hrms:attendance_view_own", "hrms:leave_own", "hrms:payroll", any_of=True
+)
 TimesheetOwn = require_module_caller("hrms", "hrms:timesheet_own", "hrms:view", any_of=True)
 AppraisalOwn = require_module_caller("hrms", "hrms:appraisal_own", "hrms:view", any_of=True)
+
+
+def _get_logo_storage(settings: SettingsDep) -> FileStorage:
+    return document_storage(settings)
+
+
+LogoStorageDep = Annotated[FileStorage, Depends(_get_logo_storage)]
 
 
 class EmployeeProfileRead(BaseModel):
@@ -196,17 +209,53 @@ async def request_leave(
     return LeaveRequestRead.model_validate(row)
 
 
-@me_router.get("/me/payslips", response_model=Page[PayslipRead], dependencies=[EmployeeAccess])
-async def my_payslips(page: PageQuery, session: SessionDep, auth: CurrentAuth) -> Page[PayslipRead]:
+async def _my_employee(
+    session: SessionDep, organization_id: uuid.UUID, user_id: uuid.UUID
+) -> Employee:
     employee = await session.scalar(
         select(Employee).where(
-            Employee.organization_id == auth.organization.id,
-            Employee.user_id == auth.user.id,
+            Employee.organization_id == organization_id,
+            Employee.user_id == user_id,
         )
     )
     if employee is None:
         raise NotFoundError("Your login is not linked to an employee record.")
+    return employee
 
+
+def _own_payslip_predicate(employee: Employee) -> ColumnElement[bool]:
+    return or_(
+        HrmsPayslip.employee_id == employee.id,
+        HrmsPayslip.employee_code == employee.employee_code,
+    )
+
+
+async def _my_payslip_row(
+    session: SessionDep, organization_id: uuid.UUID, employee: Employee, payslip_id: uuid.UUID
+) -> HrmsPayslip:
+    row = await session.scalar(
+        select(HrmsPayslip)
+        .join(
+            HrmsPayRun,
+            (HrmsPayRun.id == HrmsPayslip.pay_run_id)
+            & (HrmsPayRun.organization_id == HrmsPayslip.organization_id),
+        )
+        .where(
+            HrmsPayslip.id == payslip_id,
+            HrmsPayslip.organization_id == organization_id,
+            _own_payslip_predicate(employee),
+            HrmsPayRun.status.in_(("approved", "paid")),
+        )
+    )
+    if row is None:
+        raise NotFoundError("Payslip not found.")
+    return row
+
+
+@me_router.get("/me/payslips", response_model=Page[PayslipRead], dependencies=[PayslipOwn])
+async def my_payslips(page: PageQuery, session: SessionDep, auth: CurrentAuth) -> Page[PayslipRead]:
+    employee = await _my_employee(session, auth.organization.id, auth.user.id)
+    own_filter = _own_payslip_predicate(employee)
     query = (
         select(HrmsPayslip)
         .join(
@@ -216,7 +265,7 @@ async def my_payslips(page: PageQuery, session: SessionDep, auth: CurrentAuth) -
         )
         .where(
             HrmsPayslip.organization_id == auth.organization.id,
-            HrmsPayslip.employee_code == employee.employee_code,
+            own_filter,
             HrmsPayRun.status.in_(("approved", "paid")),
         )
         .order_by(HrmsPayRun.pay_month.desc(), HrmsPayslip.id)
@@ -231,13 +280,14 @@ async def my_payslips(page: PageQuery, session: SessionDep, auth: CurrentAuth) -
         )
         .where(
             HrmsPayslip.organization_id == auth.organization.id,
-            HrmsPayslip.employee_code == employee.employee_code,
+            own_filter,
             HrmsPayRun.status.in_(("approved", "paid")),
         )
     )
     rows = (await session.scalars(query.limit(page.limit).offset(page.offset))).all()
+    items = await HrmsOpsService(session).enrich_payslips(auth.organization.id, rows)
     return Page(
-        items=[PayslipRead.model_validate(row) for row in rows],
+        items=items,
         total=total or 0,
         limit=page.limit,
         offset=page.offset,
@@ -343,37 +393,43 @@ async def request_regularisation(
     return RegularisationRead.model_validate(row)
 
 
-@me_router.get(
-    "/me/payslips/{payslip_id}", response_model=PayslipRead, dependencies=[EmployeeAccess]
-)
+@me_router.get("/me/payslips/{payslip_id}", response_model=PayslipRead, dependencies=[PayslipOwn])
 async def my_payslip_detail(
     payslip_id: uuid.UUID, session: SessionDep, auth: CurrentAuth
 ) -> PayslipRead:
-    employee = await session.scalar(
-        select(Employee).where(
-            Employee.organization_id == auth.organization.id,
-            Employee.user_id == auth.user.id,
-        )
+    employee = await _my_employee(session, auth.organization.id, auth.user.id)
+    row = await _my_payslip_row(session, auth.organization.id, employee, payslip_id)
+    return (await HrmsOpsService(session).enrich_payslips(auth.organization.id, [row]))[0]
+
+
+@me_router.get(
+    "/me/payslips/{payslip_id}/pdf",
+    dependencies=[PayslipOwn],
+    responses={200: {"content": {"application/pdf": {}}}, 404: {"model": ErrorResponse}},
+)
+async def my_payslip_pdf(
+    payslip_id: uuid.UUID,
+    session: SessionDep,
+    auth: CurrentAuth,
+    storage: LogoStorageDep,
+) -> Response:
+    employee = await _my_employee(session, auth.organization.id, auth.user.id)
+    row = await _my_payslip_row(session, auth.organization.id, employee, payslip_id)
+    service = HrmsOpsService(session)
+    slip = (await service.enrich_payslips(auth.organization.id, [row]))[0]
+    name, pdf = await service.render_payslip_pdf(auth, storage, slip)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": content_disposition("attachment", name)},
     )
-    if employee is None:
-        raise NotFoundError("Your login is not linked to an employee record.")
-    row = await session.scalar(
-        select(HrmsPayslip)
-        .join(
-            HrmsPayRun,
-            (HrmsPayRun.id == HrmsPayslip.pay_run_id)
-            & (HrmsPayRun.organization_id == HrmsPayslip.organization_id),
-        )
-        .where(
-            HrmsPayslip.id == payslip_id,
-            HrmsPayslip.organization_id == auth.organization.id,
-            HrmsPayslip.employee_code == employee.employee_code,
-            HrmsPayRun.status.in_(("approved", "paid")),
-        )
+
+
+@me_router.get("/me/projects", dependencies=[TimesheetOwn])
+async def my_timesheet_projects(session: SessionDep, auth: CurrentAuth) -> list[dict[str, str]]:
+    return await HrmsOpsService(session).list_my_timesheet_projects(
+        auth.organization.id, auth.user.id
     )
-    if row is None:
-        raise NotFoundError("Payslip not found.")
-    return PayslipRead.model_validate(row)
 
 
 @me_router.get("/me/timesheets", response_model=Page[TimesheetRead], dependencies=[TimesheetOwn])

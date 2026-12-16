@@ -397,6 +397,33 @@ async def test_shifts_rosters_and_timesheets(client: AsyncClient) -> None:
     assert active_roster.status_code == 200
     assert active_roster.json()["status"] == "active"
 
+    edited_shift = await client.patch(
+        f"{BASE}/shifts/{shift_id}",
+        json={
+            "name": "Day Shift B",
+            "start_time": "08:30",
+            "end_time": "17:30",
+            "break_minutes": 45,
+            "overtime_threshold_hours": "8.50",
+            "is_night_shift": False,
+        },
+    )
+    assert edited_shift.status_code == 200, edited_shift.text
+    assert edited_shift.json()["name"] == "Day Shift B"
+    assert edited_shift.json()["break_minutes"] == 45
+
+    edited_roster = await client.patch(
+        f"{BASE}/rosters/{roster_id}",
+        json={
+            "role_title": "Lead Mason",
+            "allocation_pct": 80,
+            "end_date": "2026-12-12",
+        },
+    )
+    assert edited_roster.status_code == 200, edited_roster.text
+    assert edited_roster.json()["role_title"] == "Lead Mason"
+    assert edited_roster.json()["allocation_pct"] == 80
+
     ts_res = await client.post(
         f"{BASE}/timesheets",
         json={

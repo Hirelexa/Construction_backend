@@ -23,6 +23,7 @@ _INVITE_HASH = "app.invite_hash"
 _INTAKE_HASH = "app.intake_hash"
 _FORM_TOKEN = "app.form_token"  # noqa: S105
 _DEVICE_HASH = "app.device_hash"
+_POSITION_TOKEN = "app.position_token"  # noqa: S105
 _SET = text("SELECT set_config(:name, :value, true)")  # true: local to the transaction
 
 
@@ -36,6 +37,7 @@ def _reapply(session: Session, _transaction: SessionTransaction, connection: Con
         (_INTAKE_HASH, "intake_hash"),
         (_FORM_TOKEN, "form_token"),
         (_DEVICE_HASH, "device_hash"),
+        (_POSITION_TOKEN, "position_token"),
     ):
         value = session.info.get(key)
         if value:
@@ -80,6 +82,12 @@ async def bind_device_hash(session: AsyncSession, key_hash: str) -> None:
     await session.execute(_SET, {"name": _DEVICE_HASH, "value": key_hash})
 
 
+async def bind_position_token(session: AsyncSession, token: str) -> None:
+    """Lets the public job-apply endpoint read exactly the position matching its share_token."""
+    session.sync_session.info["position_token"] = token
+    await session.execute(_SET, {"name": _POSITION_TOKEN, "value": token})
+
+
 async def clear_bindings(session: AsyncSession) -> None:
     for key in (
         "tenant_org",
@@ -89,6 +97,7 @@ async def clear_bindings(session: AsyncSession) -> None:
         "intake_hash",
         "form_token",
         "device_hash",
+        "position_token",
     ):
         session.sync_session.info.pop(key, None)
     for name in (
@@ -99,5 +108,6 @@ async def clear_bindings(session: AsyncSession) -> None:
         _INTAKE_HASH,
         _FORM_TOKEN,
         _DEVICE_HASH,
+        _POSITION_TOKEN,
     ):
         await session.execute(_SET, {"name": name, "value": ""})
