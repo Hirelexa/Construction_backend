@@ -602,12 +602,29 @@ class AuthRepository:
         return users or 0, invites or 0
 
     async def user_counts_by_role(self, organization_id: uuid.UUID) -> dict[uuid.UUID, int]:
-        rows = await self.session.execute(
-            select(User.role_id, func.count())
-            .where(User.organization_id == organization_id)
-            .group_by(User.role_id)
+        accounts_by_role: dict[uuid.UUID, set[uuid.UUID]] = {}
+        org_rows = await self.session.execute(
+            select(User.role_id, User.account_id).where(User.organization_id == organization_id)
         )
-        return {role_id: count for role_id, count in rows.all()}
+        for role_id, account_id in org_rows.all():
+            accounts_by_role.setdefault(role_id, set()).add(account_id)
+
+        module_rows = await self.session.execute(
+            select(Role.id, ModuleMembership.account_id)
+            .join(ModuleRole, ModuleRole.id == ModuleMembership.role_id)
+            .join(
+                Role,
+                (Role.organization_id == organization_id) & (Role.name == ModuleRole.name),
+            )
+            .where(
+                ModuleMembership.organization_id == organization_id,
+                ModuleMembership.status == "active",
+            )
+        )
+        for role_id, account_id in module_rows.all():
+            accounts_by_role.setdefault(role_id, set()).add(account_id)
+
+        return {role_id: len(accounts) for role_id, accounts in accounts_by_role.items()}
 
     async def delete_role(self, role: Role) -> None:
         await self.session.delete(role)
