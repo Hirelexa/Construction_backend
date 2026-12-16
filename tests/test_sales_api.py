@@ -527,6 +527,23 @@ async def test_cost_sheets_are_idempotent_and_refuse_bad_input(
     assert (await sheet(api, site, lead_id, who=VIEWER)).status_code == 403
 
 
+async def test_a_cost_sheet_takes_the_longest_idempotency_key(
+    api: AsyncClient, site: Site, source: str
+) -> None:
+    # 80 characters is the most the API accepts; with its scope and organization the stored key
+    # once ran past the 100 character column and the request failed with a server error.
+    lead_id = await lead(api, site, source)
+    body = {"lead_id": lead_id, "unit_id": site.units["A-0102"]}
+    headers = {"Idempotency-Key": "k" * 80}
+    first = await call(api, "POST", site.path("/cost-sheets"), ADMIN, json=body, headers=headers)
+    again = await call(api, "POST", site.path("/cost-sheets"), ADMIN, json=body, headers=headers)
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.json()["id"] == first.json()["id"]
+    other = {**body, "discount_amount": "2000.00"}
+    clash = await call(api, "POST", site.path("/cost-sheets"), ADMIN, json=other, headers=headers)
+    assert clash.status_code == 409
+
+
 async def test_charge_lines_must_add_up_at_commit(
     api: AsyncClient, site: Site, source: str, session: AsyncSession, app_role: AppRole
 ) -> None:

@@ -99,6 +99,24 @@ async def test_a_site_manager_sees_their_scope_and_the_pick_lists(client: AsyncC
     assert outside.status_code == 404
 
 
+async def test_a_site_manager_reads_the_shift_list_but_cannot_add_a_shift(
+    client: AsyncClient,
+) -> None:
+    # The muster screen fills its shift filter from /hrms/shifts; it returned 403 for site staff.
+    world = await build_world(client, allocate=False)
+    site_id = await make_site(client, world)
+    await as_manager(client, world, site_id)
+
+    shifts = await client.get(f"{BASE}/shifts?limit=100&status=active")
+    assert shifts.status_code == 200, shifts.text
+    assert [s["name"] for s in shifts.json()["items"]] == ["Day"]
+
+    add = await client.post(
+        f"{BASE}/shifts", json={"name": "Night", "start_time": "20:00", "end_time": "05:00"}
+    )
+    assert add.status_code == 403
+
+
 async def test_a_site_manager_leave_request_notifies_their_manager(client: AsyncClient) -> None:
     admin_headers = dict(client.headers)
     policy = await client.post(

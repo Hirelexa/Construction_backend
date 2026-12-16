@@ -205,6 +205,25 @@ async def test_a_contractor_sees_their_own_workspace(
     assert detail["lines"][0]["attendance_id"]  # what a dispute points at
 
 
+async def test_a_contractor_lists_their_attendance_and_disputes(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    # Hours are numeric: the attendance list used to fail with a 500 serialising them as text.
+    world = await build_world(client, allocate=False)
+    await allocate_to(client, world, await make_site(client, world))
+    await lock_day(client, world, WORK_DAY - timedelta(days=1))
+    await link_contractor(client, session, world.contractor["id"])
+    await as_contractor(client)
+
+    attendance = await client.get(f"{C}/attendance?limit=100")
+    assert attendance.status_code == 200, attendance.text
+    rows = attendance.json()["items"]
+    assert [r["worker_id"] for r in rows] == [world.worker["id"]]
+    assert float(rows[0]["regular_hours"]) > 0
+    disputes = await client.get(f"{C}/disputes?limit=100")
+    assert disputes.status_code == 200, disputes.text
+
+
 async def test_a_contractor_never_sees_another_firms_data(
     client: AsyncClient, session: AsyncSession
 ) -> None:

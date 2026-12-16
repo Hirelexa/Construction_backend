@@ -256,7 +256,7 @@ class BookingService(SalesBase):
     ) -> tuple[int, BookingDetail]:
         org = await self._project(ctx, project_id)
         self._check_sections(ctx, data)
-        key = f"sales:booking:{org}:{idempotency_key}"
+        key = self.repo.scoped_key("sales:booking", org, idempotency_key)
         fresh, stored = await self.repo.claim_key(key, self.repo.request_hash(_fingerprint(data)))
         if not fresh:
             if stored and stored.get("reused"):
