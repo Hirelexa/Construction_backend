@@ -210,6 +210,25 @@ class AdminService:
                 permissions=[RolePermission(permission=p) for p in sorted(permissions)],
             )
         )
+        crm_module = await self.repo.get_organization_module(org, "crm")
+        if crm_module is not None and crm_module.status == "active":
+            existing_crm = {mr.name for mr in await self.repo.list_module_roles(org, "crm")}
+            if name not in existing_crm:
+                crm_permissions = frozenset(
+                    p for p in permissions if p in MODULE_PERMISSIONS and not p.startswith("hrms:")
+                )
+                created_module_role = await self.repo.add_module_role(
+                    ModuleRole(
+                        organization_id=org,
+                        module_id="crm",
+                        name=name,
+                        description=description,
+                    )
+                )
+                if crm_permissions:
+                    await self.repo.replace_module_role_permissions(
+                        created_module_role.id, crm_permissions
+                    )
         await self.identity.record_audit(
             self._audit(actor, client),
             organization_id=org,
@@ -303,6 +322,16 @@ class AdminService:
             raise ConflictError(
                 f"This role is in use by {users} user(s) and {invites} pending invitation(s)."
             )
+        for module_role in await self.repo.list_module_roles(org, "crm"):
+            if module_role.name != role.name:
+                continue
+            m_users, m_invites = await self.repo.module_role_usage(org, module_role.id)
+            if m_users or m_invites:
+                raise ConflictError(
+                    f"This role is in use in CRM by {m_users} user(s) "
+                    f"and {m_invites} pending invitation(s)."
+                )
+            await self.repo.delete_module_role(module_role)
         await self.identity.record_audit(
             self._audit(actor, client),
             organization_id=org,
