@@ -33,7 +33,7 @@ from app.modules.auth.models import (
 )
 from app.modules.auth.module_access import ensure_may_grant_module_role
 from app.modules.auth.modules import MODULE_HEAD_PERMISSIONS
-from app.modules.auth.permissions import ADMINISTRATOR, unknown_permissions
+from app.modules.auth.permissions import ADMINISTRATOR, MODULE_PERMISSIONS, unknown_permissions
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import IdentityService
 from app.modules.hrms.interface import ensure_hrms_employee
@@ -244,6 +244,7 @@ class AdminService:
         if role.id == actor.user.role_id and not actor_role.is_system:
             raise ForbiddenError("You cannot change the permissions of your own role.")
         changes: list[str] = []
+        previous_name = role.name
         if name is not None and name != role.name:
             if await self.repo.get_role_by_name(org, name):
                 raise ConflictError("A role with this name already exists.")
@@ -257,6 +258,7 @@ class AdminService:
             added, removed = sorted(permissions - before), sorted(before - permissions)
             role.permissions = [RolePermission(permission=p) for p in sorted(permissions)]
             changes += [f"+{p}" for p in added] + [f"-{p}" for p in removed]
+        await self._sync_crm_module_role(org, previous_name, role, permissions)
         await self.identity.record_audit(
             self._audit(actor, client),
             organization_id=org,
@@ -269,6 +271,25 @@ class AdminService:
         await self.session.commit()
         await self.session.refresh(role, attribute_names=["permissions"])
         return role
+
+    async def _sync_crm_module_role(
+        self,
+        organization_id: uuid.UUID,
+        previous_name: str,
+        role: Role,
+        permissions: set[str] | None,
+    ) -> None:
+        """Sync matching CRM module roles when an org role is edited in Site configuration."""
+        for module_role in await self.repo.list_module_roles(organization_id, "crm"):
+            if module_role.name != previous_name or module_role.name == ADMINISTRATOR:
+                continue
+            module_role.name = role.name
+            module_role.description = role.description
+            if permissions is not None:
+                crm_permissions = frozenset(
+                    p for p in permissions if p in MODULE_PERMISSIONS and not p.startswith("hrms:")
+                )
+                await self.repo.replace_module_role_permissions(module_role.id, crm_permissions)
 
     async def delete_role(self, actor: AuthContext, role_id: uuid.UUID, client: ClientInfo) -> None:
         org = actor.organization.id
