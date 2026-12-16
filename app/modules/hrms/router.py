@@ -200,6 +200,21 @@ async def update_department(
     return await service.update_department(auth, client, department_id, data)
 
 
+@router.delete(
+    "/departments/{department_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Manager],
+)
+async def delete_department(
+    department_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.delete_department(auth, client, department_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 # --- employees ------------------------------------------------------------------------------
 
 

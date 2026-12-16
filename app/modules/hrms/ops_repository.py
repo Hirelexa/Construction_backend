@@ -9,7 +9,13 @@ from typing import Any
 from sqlalchemy import ColumnElement, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hrms.models import AttendanceRecord, BiometricDevice, Employee, EmployeeProject
+from app.modules.hrms.models import (
+    AttendanceRecord,
+    BiometricDevice,
+    Department,
+    Employee,
+    EmployeeProject,
+)
 from app.modules.hrms.ops_models import (
     BiometricSyncBatch,
     HrmsAppraisal,
@@ -102,16 +108,19 @@ class HrmsOpsRepository:
         employee_code: str,
         start_date: date,
         end_date: date,
+        *,
+        exclude_roster_id: uuid.UUID | None = None,
     ) -> bool:
-        hit = await self.session.scalar(
-            select(HrmsRoster.id).where(
-                HrmsRoster.organization_id == organization_id,
-                HrmsRoster.employee_code == employee_code,
-                HrmsRoster.status.in_(("scheduled", "active")),
-                HrmsRoster.start_date <= end_date,
-                HrmsRoster.end_date >= start_date,
-            )
-        )
+        filters: list[ColumnElement[bool]] = [
+            HrmsRoster.organization_id == organization_id,
+            HrmsRoster.employee_code == employee_code,
+            HrmsRoster.status.in_(("scheduled", "active")),
+            HrmsRoster.start_date <= end_date,
+            HrmsRoster.end_date >= start_date,
+        ]
+        if exclude_roster_id is not None:
+            filters.append(HrmsRoster.id != exclude_roster_id)
+        hit = await self.session.scalar(select(HrmsRoster.id).where(*filters))
         return hit is not None
 
     async def get_roster(
@@ -434,6 +443,81 @@ class HrmsOpsRepository:
             limit=limit,
             offset=offset,
         )
+
+    async def list_all_payslips(
+        self, organization_id: uuid.UUID, pay_run_id: uuid.UUID
+    ) -> Sequence[HrmsPayslip]:
+        return (
+            await self.session.scalars(
+                select(HrmsPayslip)
+                .where(
+                    HrmsPayslip.organization_id == organization_id,
+                    HrmsPayslip.pay_run_id == pay_run_id,
+                )
+                .order_by(HrmsPayslip.employee_code, HrmsPayslip.id)
+            )
+        ).all()
+
+    async def get_payslip(
+        self, organization_id: uuid.UUID, pay_run_id: uuid.UUID, payslip_id: uuid.UUID
+    ) -> HrmsPayslip | None:
+        return await self.session.scalar(
+            select(HrmsPayslip).where(
+                HrmsPayslip.id == payslip_id,
+                HrmsPayslip.pay_run_id == pay_run_id,
+                HrmsPayslip.organization_id == organization_id,
+            )
+        )
+
+    async def payslip_context(
+        self, organization_id: uuid.UUID, rows: Sequence[HrmsPayslip]
+    ) -> tuple[
+        dict[uuid.UUID, HrmsPayRun],
+        dict[uuid.UUID, tuple[Employee, str | None]],
+        dict[str, tuple[Employee, str | None]],
+    ]:
+        if not rows:
+            return {}, {}, {}
+        run_ids = {row.pay_run_id for row in rows}
+        runs = (
+            await self.session.scalars(
+                select(HrmsPayRun).where(
+                    HrmsPayRun.organization_id == organization_id,
+                    HrmsPayRun.id.in_(run_ids),
+                )
+            )
+        ).all()
+        runs_by_id = {run.id: run for run in runs}
+
+        emp_ids = {row.employee_id for row in rows if row.employee_id is not None}
+        emp_codes = {row.employee_code for row in rows if row.employee_code}
+        filters: list[ColumnElement[bool]] = []
+        if emp_ids:
+            filters.append(Employee.id.in_(emp_ids))
+        if emp_codes:
+            filters.append(Employee.employee_code.in_(emp_codes))
+        by_id: dict[uuid.UUID, tuple[Employee, str | None]] = {}
+        by_code: dict[str, tuple[Employee, str | None]] = {}
+        if filters:
+            emp_rows = (
+                await self.session.execute(
+                    select(Employee, Department.name)
+                    .outerjoin(
+                        Department,
+                        (Department.id == Employee.department_id)
+                        & (Department.organization_id == Employee.organization_id),
+                    )
+                    .where(
+                        Employee.organization_id == organization_id,
+                        or_(*filters),
+                    )
+                )
+            ).all()
+            for emp, dept_name in emp_rows:
+                pair = (emp, dept_name)
+                by_id[emp.id] = pair
+                by_code[emp.employee_code] = pair
+        return runs_by_id, by_id, by_code
 
     async def get_appraisal(
         self, organization_id: uuid.UUID, appraisal_id: uuid.UUID

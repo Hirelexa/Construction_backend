@@ -175,6 +175,22 @@ class HrmsService(HrmsBase):
         await self._commit()
         return await self._department_out(org, department_id)
 
+    async def delete_department(
+        self, ctx: AuthContext, client: ClientInfo, department_id: uuid.UUID
+    ) -> None:
+        org = ctx.organization.id
+        department = await self.repo.department(org, department_id)
+        if department is None:
+            raise NotFoundError("Department not found.")
+        reason = await self.repo.department_delete_blocker(org, department.id)
+        if reason:
+            raise ConflictError(reason)
+        name = department.name
+        await self.session.delete(department)
+        await self._flush()
+        await self._audit(ctx, client, "Department deleted", name, department_id, "department")
+        await self._commit()
+
     # --- employees -------------------------------------------------------------------------
 
     async def linkable_users(

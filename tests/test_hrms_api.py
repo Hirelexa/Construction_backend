@@ -259,6 +259,37 @@ async def test_a_department_with_people_cannot_be_closed(api: AsyncClient) -> No
     )
 
 
+async def test_department_delete_requires_no_mapped_employees(api: AsyncClient) -> None:
+    dept = await department(api, "Support Team")
+    emp = await employee(api, department_id=dept["id"])
+
+    assert (await call(api, "DELETE", f"/hrms/departments/{dept['id']}", VIEWER)).status_code == 403
+    assert (await call(api, "DELETE", f"/hrms/departments/{dept['id']}", BETA)).status_code == 404
+
+    blocked = await call(api, "DELETE", f"/hrms/departments/{dept['id']}", ADMIN)
+    assert blocked.status_code == 409 and "mapped" in blocked.text
+
+    # Exited employee still mapped to department must still block delete cleanly
+    await ok(
+        await call(
+            api, "POST", f"/hrms/employees/{emp['id']}/status", ADMIN, json={"status": "exited"}
+        )
+    )
+    still_blocked = await call(api, "DELETE", f"/hrms/departments/{dept['id']}", ADMIN)
+    assert still_blocked.status_code == 409 and "mapped" in still_blocked.text
+
+    # Once employee is unassigned from the department, deletion succeeds cleanly
+    await ok(
+        await call(
+            api, "PATCH", f"/hrms/employees/{emp['id']}", ADMIN, json={"department_id": None}
+        )
+    )
+    deleted = await call(api, "DELETE", f"/hrms/departments/{dept['id']}", ADMIN)
+    assert deleted.status_code == 204
+    assert await ok(await call(api, "GET", "/hrms/departments?include_inactive=true", ADMIN)) == []
+    assert (await call(api, "DELETE", f"/hrms/departments/{dept['id']}", ADMIN)).status_code == 404
+
+
 # --- employees ------------------------------------------------------------------------------
 
 
