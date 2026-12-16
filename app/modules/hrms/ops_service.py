@@ -363,8 +363,8 @@ class HrmsOpsService:
                 raise ForbiddenError("This leave request is outside your team or site scope.")
         if row.status != "pending":
             raise UnprocessableError("Only pending leave requests can be reviewed.")
+        policy = await self.repo.get_leave_policy(organization_id, row.policy_id)
         if data.status == "approved":
-            policy = await self.repo.get_leave_policy(organization_id, row.policy_id)
             if policy is None:
                 raise NotFoundError("Leave policy not found.")
             if policy.annual_quota_days > 0:
@@ -377,6 +377,33 @@ class HrmsOpsService:
         row.review_note = data.review_note
         row.reviewed_by = reviewer_id
         row.reviewed_at = datetime.now(UTC)
+
+        target_user_id = row.user_id
+        if target_user_id is None and row.employee_id is not None:
+            target_user_id = await self.repo.manager_user_for_employee(
+                organization_id, row.employee_id
+            )
+        if target_user_id is not None and target_user_id != reviewer_id:
+            policy_name = policy.name if policy is not None else "Leave"
+            verb = "approved" if data.status == "approved" else "rejected"
+            body = (
+                f"{policy_name}: {row.start_date:%d %b %Y} to {row.end_date:%d %b %Y} "
+                f"({row.days_count} days)"
+            )
+            if data.review_note:
+                body = f"{body} · {data.review_note}"
+            await tell_user(
+                self.session,
+                organization_id,
+                target_user_id,
+                kind=f"leave_{data.status}",
+                title=f"Leave request {verb}",
+                body=body,
+                link="/hrms/me/leave",
+                key=event_key(f"leave-{data.status}", row.id),
+                actor=reviewer_id,
+            )
+
         await self.session.commit()
         return row
 
