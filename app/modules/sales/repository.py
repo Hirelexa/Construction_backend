@@ -106,6 +106,8 @@ IDEMPOTENCY = table(
     column("response_body", String),
     column("created_at", SADate),
 )
+# idempotency_keys.key is String(100) (app.modules.auth.models.IdempotencyKey).
+IDEMPOTENCY_KEY_LENGTH = 100
 
 DEFAULT_STAGES: tuple[tuple[str, str, int], ...] = (
     ("Opportunity Created", "open", 10),
@@ -1114,6 +1116,19 @@ class SalesRepository:
         )
 
     # --- idempotency (the auth module's table, namespaced by organization) --------------------
+
+    @staticmethod
+    def scoped_key(scope: str, organization_id: uuid.UUID, client_key: str) -> str:
+        """The stored key for a client's Idempotency-Key, within ``idempotency_keys.key`` (100).
+
+        A client may send up to 80 characters, so the scope and organization can push the key past
+        the column. Such a key is stored by its digest; shorter keys keep their readable form, so
+        a retry made before this rule still finds its first request."""
+        key = f"{scope}:{organization_id}:{client_key}"
+        if len(key) <= IDEMPOTENCY_KEY_LENGTH:
+            return key
+        digest = hashlib.sha256(client_key.encode()).hexdigest()[:40]
+        return f"{scope}:{organization_id}:sha256:{digest}"
 
     @staticmethod
     def request_hash(payload: Any) -> str:

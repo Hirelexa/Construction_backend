@@ -67,6 +67,16 @@ ops_router = APIRouter(
 
 Viewer = require_module_permission("hrms", "hrms:view")
 ShiftsWriter = require_module_permission("hrms", "hrms:shifts")
+# Shifts are reference data: site staff pick one when marking attendance or generating a muster.
+ShiftReader = require_module_caller(
+    "hrms",
+    "hrms:view",
+    "hrms:shifts",
+    "hrms:attendance_record",
+    "hrms:attendance_audit",
+    "hrms:muster_generate",
+    any_of=True,
+)
 LeaveWriter = require_module_permission("hrms", "hrms:leave")
 # Taking leave for yourself: the Employee role holds it without being able to see other people.
 OwnLeave = require_module_caller("hrms", "hrms:leave_own", "hrms:view", any_of=True)
@@ -105,7 +115,7 @@ async def create_shift(data: ShiftCreate, service: OpsServiceDep, auth: CurrentA
     return ShiftRead.model_validate(await service.create_shift(auth.organization.id, data))
 
 
-@ops_router.get("/shifts", response_model=Page[ShiftRead], dependencies=[Viewer])
+@ops_router.get("/shifts", response_model=Page[ShiftRead], dependencies=[ShiftReader])
 async def list_shifts(
     page: PageQuery,
     service: OpsServiceDep,
