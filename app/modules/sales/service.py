@@ -840,7 +840,7 @@ class SalesService(SalesBase):
     ) -> tuple[int, CostSheetDetail]:
         """Idempotent by key: a retry returns the first sheet and never makes a second."""
         org = await self._project(ctx, project_id)
-        key = f"sales:sheet:{org}:{idempotency_key}"
+        key = self.repo.scoped_key("sales:sheet", org, idempotency_key)
         fresh, stored = await self.repo.claim_key(
             key, self.repo.request_hash(data.model_dump(mode="json"))
         )

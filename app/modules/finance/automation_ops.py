@@ -27,7 +27,8 @@ from app.modules.inventory.models import Unit
 from app.modules.sales.models import Booking
 
 Viewer = require_module_permission("crm", "finance:view")
-Manager = require_module_permission("crm", "finance:record")
+# Recording collections work: finance:record was renamed finance:payments (migration 0015).
+Manager = require_module_permission("crm", "finance:payments")
 
 router = APIRouter(tags=["finance"])
 
