@@ -141,9 +141,7 @@ def payslip_pdf(d: PayslipDocument, logo: Picture | None) -> bytes:
         stat_rows.append(("PF No", d.pf_no))
     if d.esic_no:
         stat_rows.append(("ESIC No", d.esic_no))
-    stat_rows.append(
-        ("Attendance", f"OT {d.overtime_hours:.2f} hrs | LOP {d.unpaid_leave_days} d")
-    )
+    stat_rows.append(("Attendance", f"OT {d.overtime_hours:.2f} hrs | LOP {d.unpaid_leave_days} d"))
     for label, val in stat_rows:
         doc.text(_MIDDLE, ry, label, size=9, grey=_SOFT)
         ry = doc.paragraph(_MIDDLE + 62, ry, val, width=_RIGHT - (_MIDDLE + 62), size=9)

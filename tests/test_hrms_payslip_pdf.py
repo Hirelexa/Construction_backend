@@ -5,6 +5,7 @@ import re
 import zipfile
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
@@ -83,7 +84,7 @@ async def _invite_and_accept(
     designation: str,
     department_id: str | None = None,
     caplog: pytest.LogCaptureFixture,
-) -> tuple[dict, str]:
+) -> tuple[dict[str, Any], str]:
     roles_res = await client.get("/api/v1/admin/module-roles", params={"module_id": "hrms"})
     assert roles_res.status_code == 200
     role = next(r for r in roles_res.json() if r["name"] == role_name)
@@ -215,8 +216,12 @@ async def test_enriched_payslips_and_pdf_zip_downloads(
 
     # Approve and mark paid -> self-service reveals enriched payslips + PDF download
     client.headers.update(admin_headers)
-    assert (await client.patch(f"{BASE}/payroll/runs/{run_id}", json={"status": "approved"})).status_code == 200
-    assert (await client.patch(f"{BASE}/payroll/runs/{run_id}", json={"status": "paid"})).status_code == 200
+    assert (
+        await client.patch(f"{BASE}/payroll/runs/{run_id}", json={"status": "approved"})
+    ).status_code == 200
+    assert (
+        await client.patch(f"{BASE}/payroll/runs/{run_id}", json={"status": "paid"})
+    ).status_code == 200
 
     # Employee can view & download own payslip, cannot download Site Manager's
     client.headers.update({"Authorization": f"Bearer {emp_token}"})

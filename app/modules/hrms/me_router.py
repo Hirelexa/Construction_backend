@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 
 from app.api.deps import SessionDep
 from app.core.errors import ConflictError, ErrorResponse, NotFoundError
@@ -223,7 +223,7 @@ async def _my_employee(
     return employee
 
 
-def _own_payslip_predicate(employee: Employee):
+def _own_payslip_predicate(employee: Employee) -> ColumnElement[bool]:
     return or_(
         HrmsPayslip.employee_id == employee.id,
         HrmsPayslip.employee_code == employee.employee_code,
@@ -393,9 +393,7 @@ async def request_regularisation(
     return RegularisationRead.model_validate(row)
 
 
-@me_router.get(
-    "/me/payslips/{payslip_id}", response_model=PayslipRead, dependencies=[PayslipOwn]
-)
+@me_router.get("/me/payslips/{payslip_id}", response_model=PayslipRead, dependencies=[PayslipOwn])
 async def my_payslip_detail(
     payslip_id: uuid.UUID, session: SessionDep, auth: CurrentAuth
 ) -> PayslipRead:
