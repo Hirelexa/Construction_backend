@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +53,7 @@ from app.modules.hrms.ops_schemas import (
     TimesheetStatusUpdate,
 )
 from app.modules.projects.interface import project_exists
+from app.modules.projects.models import Project
 
 
 def _next_month(month_start: date) -> date:
@@ -827,6 +829,23 @@ class HrmsOpsService:
         return rows
 
     # --- Employee /me/* Timesheets & Appraisals -----------------------------------------------
+
+    async def list_my_timesheet_projects(
+        self, organization_id: uuid.UUID, user_id: uuid.UUID
+    ) -> list[dict[str, str]]:
+        employee = await self.repo.employee_for_user(organization_id, user_id)
+        if employee is None or employee.status == "exited":
+            return []
+        assigned = await self.repo.employee_project_ids(organization_id, employee.id)
+        stmt = (
+            select(Project.id, Project.name, Project.status)
+            .where(Project.organization_id == organization_id, Project.status != "archived")
+            .order_by(Project.name, Project.id)
+        )
+        if assigned:
+            stmt = stmt.where(Project.id.in_(assigned))
+        rows = (await self.session.execute(stmt)).all()
+        return [{"id": str(r.id), "name": r.name, "status": r.status} for r in rows]
 
     async def create_my_timesheet(
         self, organization_id: uuid.UUID, user_id: uuid.UUID, data: MyTimesheetCreate
