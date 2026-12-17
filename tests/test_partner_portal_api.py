@@ -439,6 +439,11 @@ async def test_inviting_a_partner_links_their_new_login_when_they_accept(
     assert (await _invite(api, ravi["id"], "ravi@partner.test")).status_code == 201
     mails = [i for i, mail in enumerate(outbox.sent) if mail.to == "ravi@partner.test"]
     assert len(mails) == 2
+    # The email is written for a partner: what they get, the link, and where to sign in later.
+    letter = outbox.sent[mails[1]]
+    assert "partner portal" in letter.subject
+    assert "/accept-invite#token=" in letter.text and "/sign-in" in letter.text
+    assert "Channel Partner in CRM" not in letter.text
     stale = await call(
         api, "POST", "/auth/accept-invite", None,
         json={"token": outbox.token(mails[0]), "password": PW, "name": "Ravi Kumar"},

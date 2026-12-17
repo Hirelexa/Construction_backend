@@ -30,7 +30,7 @@ from app.modules.auth.auth_service import (
 )
 from app.modules.auth.errors import InvalidInvitationError, ModuleNotEnabledError
 from app.modules.auth.interface import is_active_user
-from app.modules.auth.mail import invitation_email
+from app.modules.auth.mail import invitation_email, partner_invitation_email
 from app.modules.auth.models import Invitation, ModuleMembership, Role
 from app.modules.auth.module_access import ensure_may_grant_module_role
 from app.modules.auth.modules import MODULES
@@ -252,13 +252,23 @@ class InvitationService:
             detail=f"{email} as {role.name}",
         )
         organization = await self.repo.get_organization(organization_id)
-        message = invitation_email(
-            to=email,
-            organization=organization.name if organization else "your organization",
-            role=role_label or role.name,
-            inviter=actor.user.name if actor else None,
-            link=self.link(raw),
-        )
+        organization_name = organization.name if organization else "your organization"
+        if partner_id is not None:
+            message = partner_invitation_email(
+                to=email,
+                organization=organization_name,
+                inviter=actor.user.name if actor else None,
+                link=self.link(raw),
+                sign_in_url=f"{self.base_url}/sign-in",
+            )
+        else:
+            message = invitation_email(
+                to=email,
+                organization=organization_name,
+                role=role_label or role.name,
+                inviter=actor.user.name if actor else None,
+                link=self.link(raw),
+            )
         if commit:
             await self.session.commit()
         return invitation, message

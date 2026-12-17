@@ -12,6 +12,26 @@ from app.core.mailer import Email, EmailSender
 logger = logging.getLogger(__name__)
 
 
+def partner_invitation_email(
+    *, to: str, organization: str, inviter: str | None, link: str, sign_in_url: str
+) -> Email:
+    """A channel partner's invitation: it says what they are being given and where to sign in
+    afterwards, so they do not need to keep this email."""
+    by = f"{inviter} has invited you" if inviter else "You have been invited"
+    return Email(
+        to=to,
+        subject=f"You are invited to the {organization} partner portal",
+        text=(
+            f"{by} to the {organization} channel partner portal on Construction OS, where you "
+            "can register leads, see your projects and track your commission.\n\n"
+            f"Set your password and open your portal:\n{link}\n\n"
+            "This link works once and expires in 7 days. After that, sign in any time at "
+            f"{sign_in_url} with this email address and your password.\n\n"
+            "If you were not expecting this, ignore this email."
+        ),
+    )
+
+
 def invitation_email(
     *, to: str, organization: str, role: str, inviter: str | None, link: str
 ) -> Email:
