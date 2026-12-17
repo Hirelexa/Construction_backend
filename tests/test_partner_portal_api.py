@@ -497,3 +497,22 @@ async def test_who_may_invite_a_partner_and_what_is_refused(api: AsyncClient) ->
         )
     )
     assert (await _invite(api, ravi["id"], "d@partner.test")).status_code == 404
+
+
+async def test_an_organization_without_the_channel_partner_role_gets_it_on_the_first_invite(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    ravi = await create(api, n=1, email="ravi@partner.test")
+    async with inventory.tamper(session, app_role):
+        await session.execute(
+            text(
+                "update module_roles set name = 'Old partner role' "
+                "where module_id = 'crm' and name = 'Channel Partner'"
+            )
+        )
+    sent = await _invite(api, ravi["id"], "ravi@partner.test")
+    assert sent.status_code == 201, sent.text
+    roles = await ok(await call(api, "GET", "/admin/module-roles?module_id=crm", ADMIN))
+    made = [r for r in roles if r["name"] == "Channel Partner"]
+    assert len(made) == 1
+    assert made[0]["permissions"] == ["partners:portal"]

@@ -31,10 +31,16 @@ from app.modules.auth.auth_service import (
 from app.modules.auth.errors import InvalidInvitationError, ModuleNotEnabledError
 from app.modules.auth.interface import is_active_user
 from app.modules.auth.mail import invitation_email, partner_invitation_email
-from app.modules.auth.models import Invitation, ModuleMembership, Role
+from app.modules.auth.models import (
+    Invitation,
+    ModuleMembership,
+    ModuleRole,
+    ModuleRolePermission,
+    Role,
+)
 from app.modules.auth.module_access import ensure_may_grant_module_role
 from app.modules.auth.modules import MODULES
-from app.modules.auth.permissions import MEMBER
+from app.modules.auth.permissions import DEFAULT_ROLES, MEMBER
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuditContext
 from app.modules.hrms.interface import (
@@ -94,6 +100,23 @@ class InvitationService:
                 "You cannot invite someone into a role with permissions you do not hold."
             )
 
+    async def _add_partner_role(self, organization_id: uuid.UUID) -> ModuleRole:
+        """Give the organization its Channel Partner role in CRM, as a new organization gets it."""
+        default = next(d for d in DEFAULT_ROLES if d.name == PARTNER_ROLE)
+        role = await self.repo.add_module_role(
+            ModuleRole(
+                organization_id=organization_id,
+                module_id="crm",
+                name=default.name,
+                description=default.description,
+            )
+        )
+        for permission in sorted(default.permissions):
+            await self.repo.add_module_role_permission(
+                ModuleRolePermission(role_id=role.id, permission=permission)
+            )
+        return role
+
     async def create(
         self,
         *,
@@ -134,9 +157,8 @@ class InvitationService:
             if module_role_id is None:
                 found = await self.repo.get_module_role(organization_id, "crm", PARTNER_ROLE)
                 if found is None:
-                    raise UnprocessableError(
-                        "This organization has no Channel Partner role in CRM module access."
-                    )
+                    # An organization created before the role existed, or one that deleted it.
+                    found = await self._add_partner_role(organization_id)
                 module_role_id = found.id
         if target_type == "module":
             if target_module_id is None or module_role_id is None:
