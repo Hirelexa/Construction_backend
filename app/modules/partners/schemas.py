@@ -250,6 +250,13 @@ class EmpanelmentOut(BaseModel):
     is_active: bool
 
 
+class PortalInvitationOut(BaseModel):
+    """A portal invitation sent to the partner that has not been accepted yet."""
+
+    email: str
+    expires_at: datetime
+
+
 class PartnerDetail(BaseModel):
     id: uuid.UUID
     partner_code: str
@@ -263,6 +270,7 @@ class PartnerDetail(BaseModel):
     source_manager: PersonRef | None
     # The login that uses the partner portal as this partner, when staff have linked one.
     portal_user: PersonRef | None = None
+    portal_invitation: PortalInvitationOut | None = None
     commission_percent: Decimal | None
     existing_cp_code: str | None
     date_of_birth: date | None

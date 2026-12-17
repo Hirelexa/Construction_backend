@@ -44,8 +44,10 @@ from app.modules.hrms.interface import (
     link_invited_user,
 )
 from app.modules.notifications.interface import notify
+from app.modules.partners.interface import link_portal_login, partner_for_invitation
 from app.modules.projects.models import ProjectMembership
 
+PARTNER_ROLE = "Channel Partner"
 INVITE_LIFETIME = timedelta(days=7)
 ACCEPT_RULES = [Rule(limit=10, window_seconds=60), Rule(limit=60, window_seconds=3600)]
 CREATE_RULES = [Rule(limit=30, window_seconds=3600)]
@@ -108,6 +110,7 @@ class InvitationService:
         module_role_id: uuid.UUID | None = None,
         project_role_id: uuid.UUID | None = None,
         contractor_id: uuid.UUID | None = None,
+        partner_id: uuid.UUID | None = None,
     ) -> tuple[Invitation, Email]:
         """Invite ``email`` into a role, revoking an earlier open invitation (this is "resend" too).
 
@@ -123,6 +126,18 @@ class InvitationService:
         role_label: str | None = (
             None  # what the email says; the organization role for a plain invite
         )
+        if partner_id is not None:
+            if target_type != "module" or target_module_id != "crm":
+                raise UnprocessableError("A partner invitation is an invitation to CRM.")
+            if await partner_for_invitation(self.session, organization_id, partner_id) is None:
+                raise NotFoundError("Partner not found.")
+            if module_role_id is None:
+                found = await self.repo.get_module_role(organization_id, "crm", PARTNER_ROLE)
+                if found is None:
+                    raise UnprocessableError(
+                        "This organization has no Channel Partner role in CRM module access."
+                    )
+                module_role_id = found.id
         if target_type == "module":
             if target_module_id is None or module_role_id is None:
                 raise UnprocessableError(
@@ -135,8 +150,14 @@ class InvitationService:
             )
             if module_role is None:
                 raise NotFoundError("Module role not found.")
+            if partner_id is not None and "partners:portal" not in (
+                await self.repo.module_role_permissions(module_role.id)
+            ):
+                raise UnprocessableError("That is not a partner role: it lacks partners:portal.")
             if actor is not None:
-                await ensure_may_grant_module_role(self.repo, actor, target_module_id, module_role)
+                await ensure_may_grant_module_role(
+                    self.repo, actor, target_module_id, module_role, portal=partner_id is not None
+                )
             role_label = f"{module_role.name} in {_module_name(target_module_id)}"
             is_contractor_role = target_module_id == "hrms" and module_role.key == "contractor"
             if is_contractor_role and contractor_id is None:
@@ -170,9 +191,12 @@ class InvitationService:
                 raise NotFoundError("Project role not found.")
         if role_id is None:
             # Someone invited into a module other than CRM gets the no-access org role, so the
-            # invitation cannot open CRM data (strict module separation). CRM and project
-            # invitations keep the read-only Viewer.
-            module_only = target_type == "module" and target_module_id != "crm"
+            # invitation cannot open CRM data (strict module separation). So does a channel
+            # partner: their portal needs no organization permission at all. Other CRM and
+            # project invitations keep the read-only Viewer.
+            module_only = (
+                target_type == "module" and target_module_id != "crm"
+            ) or partner_id is not None
             role = await self.repo.get_role_by_name(
                 organization_id, MEMBER if module_only else "Viewer"
             )
@@ -190,6 +214,10 @@ class InvitationService:
         await bind_login_email(self.session, email)
         if target_type == "organization" and await self.repo.find_user_for_login(email) is not None:
             raise ConflictError("A user with this email already exists.")
+        if partner_id is not None and await self.repo.find_user_for_login(email) is not None:
+            raise ConflictError(
+                "A user with this email already exists. Link that login on the partner's page."
+            )
 
         now = _now()
         await self.repo.revoke_open_invitations(organization_id, email, now)
@@ -210,6 +238,7 @@ class InvitationService:
             module_role_id=module_role_id,
             project_role_id=project_role_id,
             contractor_id=contractor_id,
+            partner_id=partner_id,
         )
         invitation.role = role
         await self.repo.add_invitation(invitation)
@@ -253,6 +282,7 @@ class InvitationService:
             module_role_id=existing.module_role_id,
             project_role_id=existing.project_role_id,
             contractor_id=existing.contractor_id,
+            partner_id=existing.partner_id,
         )
 
     async def revoke(
@@ -327,6 +357,7 @@ class InvitationService:
             target_project_id,
             project_role_id,
             contractor_id,
+            partner_id,
         ) = (
             invitation.organization_id,
             invitation.role_id,
@@ -337,6 +368,7 @@ class InvitationService:
             invitation.target_project_id,
             invitation.project_role_id,
             invitation.contractor_id,
+            invitation.partner_id,
         )
         await bind_tenant(self.session, organization_id)
         organization = await self.repo.get_organization(organization_id)
@@ -394,6 +426,18 @@ class InvitationService:
             else:
                 membership.role_id = module_role_id
                 membership.status = "active"
+        if partner_id is not None:
+            code = await link_portal_login(self.session, organization_id, partner_id, user.id)
+            if code is not None:
+                await self.identity.record_audit(
+                    context,
+                    organization_id=organization_id,
+                    category="Partners",
+                    action="Linked partner portal login",
+                    target_type="partner",
+                    target_id=partner_id,
+                    detail=f"{code}: {email} accepted the portal invitation",
+                )
         if contractor_id is not None:
             await link_contractor_user(
                 self.session, organization_id, user.account_id, contractor_id

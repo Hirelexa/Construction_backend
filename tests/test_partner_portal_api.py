@@ -20,6 +20,7 @@ from app.modules.auth.service import IdentityService
 from tests import test_inventory_api as inventory
 from tests.conftest import AppRole
 from tests.support import GOOD_PASSWORD, SYSTEM
+from tests.test_flows_api import Outbox
 from tests.test_partners_api import (  # noqa: F401  (the sign-in fixture and helpers are shared)
     ADMIN,
     BETA,
@@ -384,3 +385,110 @@ async def test_a_partner_downloads_their_own_statement_and_staff_notice_goes_to_
         ]
     }
     assert "Partner downloaded a commission statement" in actions
+
+
+# --- inviting a partner to the portal -----------------------------------------------------------
+
+
+def _outbox(api: AsyncClient) -> Outbox:
+    """Keep the invitation emails instead of sending them, so the test can open the link."""
+    outbox = Outbox()
+    api._transport.app.state.email_sender = outbox  # type: ignore[attr-defined]
+    return outbox
+
+
+async def _invite(
+    api: AsyncClient, partner: str, email: str, who: str = ADMIN, **extra: Any
+) -> Any:
+    body = {
+        "email": email,
+        "name": "Ravi Kumar",
+        "target_type": "module",
+        "target_module_id": "crm",
+        "partner_id": partner,
+        **extra,
+    }
+    return await call(api, "POST", "/admin/invitations", who, json=body)
+
+
+async def test_inviting_a_partner_links_their_new_login_when_they_accept(
+    api: AsyncClient,
+) -> None:
+    from tests.test_partners_api import PW, audit, complete, project
+
+    cedar = await project(api, "cedar")
+    ravi = await create(api, n=1, email="ravi@partner.test")
+    await ok(await call(api, "PATCH", f"/partners/{ravi['id']}", json={"version": 1, **complete()}))
+    await ok(
+        await call(
+            api,
+            "PUT",
+            f"/partners/{ravi['id']}/projects",
+            json={"projects": [{"project_id": cedar}]},
+        )
+    )
+    await ok(await call(api, "POST", f"/partners/{ravi['id']}/actions", json={"action": "approve"}))
+
+    outbox = _outbox(api)
+    sent = await _invite(api, ravi["id"], "ravi@partner.test")
+    assert sent.status_code == 201, sent.text
+    shown = await ok(await call(api, "GET", f"/partners/{ravi['id']}"))
+    assert shown["portal_user"] is None
+    assert shown["portal_invitation"]["email"] == "ravi@partner.test"
+    # Inviting again replaces the link in the first email: only the newest one works.
+    assert (await _invite(api, ravi["id"], "ravi@partner.test")).status_code == 201
+    mails = [i for i, mail in enumerate(outbox.sent) if mail.to == "ravi@partner.test"]
+    assert len(mails) == 2
+    stale = await call(
+        api, "POST", "/auth/accept-invite", None,
+        json={"token": outbox.token(mails[0]), "password": PW, "name": "Ravi Kumar"},
+    )  # fmt: skip
+    assert stale.status_code in (400, 401, 404, 410, 422)
+    accepted = await call(
+        api, "POST", "/auth/accept-invite", None,
+        json={"token": outbox.token(mails[1]), "password": PW, "name": "Ravi Kumar"},
+    )  # fmt: skip
+    assert accepted.status_code == 200, accepted.text
+
+    # The new login is linked to the partner with no second step.
+    linked = await ok(await call(api, "GET", f"/partners/{ravi['id']}"))
+    assert linked["portal_user"]["name"] == "Ravi Kumar" and linked["portal_invitation"] is None
+    me = await ok(await call(api, "GET", "/auth/me", "ravi@partner.test"))
+    assert me["modules"] == ["crm"]  # CRM only: no HRMS, and no employee record
+    assert me["module_roles"] == {"crm": "Channel Partner"}
+    assert me["module_permissions"]["crm"] == ["partners:portal"]
+    assert me["permissions"] == []  # no organization permission either
+    portal = await ok(await call(api, "GET", "/partner-portal/me", "ravi@partner.test"))
+    assert portal["id"] == ravi["id"]
+    entries = {e["action"] for e in await audit(api)}
+    assert "Linked partner portal login" in entries
+
+
+async def test_who_may_invite_a_partner_and_what_is_refused(api: AsyncClient) -> None:
+    ravi = await create(api, n=1, email="ravi@partner.test")
+    # Anyone who manages partners may, even without the Users permission; nobody else.
+    assert (await _invite(api, ravi["id"], "a@partner.test", PM)).status_code == 201
+    for who in (VIEWER, CP1):
+        assert (await _invite(api, ravi["id"], "b@partner.test", who)).status_code == 403, who
+    # A login that already exists is linked from the partner's page, not invited again.
+    taken = await _invite(api, ravi["id"], CP2)
+    assert taken.status_code == 409
+    # Another organization's partner, an unknown one and a wrong kind of invitation.
+    assert (await _invite(api, ravi["id"], "c@partner.test", BETA)).status_code == 404
+    assert (await _invite(api, str(uuid.uuid4()), "c@partner.test")).status_code == 404
+    assert (
+        await _invite(api, ravi["id"], "c@partner.test", target_module_id="hrms")
+    ).status_code == 422
+    assert (
+        await _invite(api, ravi["id"], "c@partner.test", target_type="organization")
+    ).status_code == 422
+    # Terminated partners cannot be given a login.
+    await ok(
+        await call(
+            api,
+            "POST",
+            f"/partners/{ravi['id']}/actions",
+            json={"action": "terminate", "reason": "x"},
+        )
+    )
+    assert (await _invite(api, ravi["id"], "d@partner.test")).status_code == 404

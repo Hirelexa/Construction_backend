@@ -524,6 +524,22 @@ class PartnersRepository:
             select(Partner).where(Partner.organization_id == org, Partner.portal_user_id == user_id)
         )
 
+    async def open_portal_invitation(
+        self, org: uuid.UUID, partner_id: uuid.UUID
+    ) -> Row[Any] | None:
+        """The portal invitation sent for this partner that is still open, if there is one."""
+        return (
+            await self.session.execute(
+                text(
+                    "SELECT email, expires_at FROM invitations "
+                    "WHERE organization_id = :o AND partner_id = :p "
+                    "AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now() "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"o": org, "p": partner_id},
+            )
+        ).first()
+
     async def user_for_portal(self, org: uuid.UUID, user_id: uuid.UUID) -> Row[Any] | None:
         """The person a partner is to be linked to: id, account, name, email and status."""
         return (

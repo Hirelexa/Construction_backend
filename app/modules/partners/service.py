@@ -47,6 +47,7 @@ from app.modules.partners.schemas import (
     PartnerRow,
     PartnerUpdate,
     PersonRef,
+    PortalInvitationOut,
     RevealOut,
     RuleCreate,
     RuleOut,
@@ -356,6 +357,12 @@ class PartnersService:
             names = await self.repo.user_names(org, [p.portal_user_id])
             if p.portal_user_id in names:
                 portal_user = PersonRef(id=p.portal_user_id, name=names[p.portal_user_id])
+        invite = await self.repo.open_portal_invitation(org, p.id) if portal_user is None else None
+        invitation = (
+            PortalInvitationOut(email=invite.email, expires_at=invite.expires_at)
+            if invite
+            else None
+        )
         bank = None
         if p.bank_account_last4 is not None and p.bank_ifsc and p.bank_account_holder:
             bank = BankOut(
@@ -380,6 +387,7 @@ class PartnersService:
             labels=list(p.labels),
             source_manager=manager,
             portal_user=portal_user,
+            portal_invitation=invitation,
             commission_percent=p.commission_percent,
             existing_cp_code=p.existing_cp_code,
             date_of_birth=p.date_of_birth,
