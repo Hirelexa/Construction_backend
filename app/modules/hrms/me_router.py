@@ -155,9 +155,7 @@ async def my_profile(session: SessionDep, auth: CurrentAuth) -> EmployeeProfileR
 
 
 @me_router.get("/me/attendance", response_model=MyAttendance, dependencies=[EmployeeAccess])
-async def my_attendance(
-    session: SessionDep, auth: CurrentAuth, page: PageQuery
-) -> MyAttendance:
+async def my_attendance(session: SessionDep, auth: CurrentAuth, page: PageQuery) -> MyAttendance:
     return await AttendanceService(session).mine(auth, limit=page.limit, offset=page.offset)
 
 
