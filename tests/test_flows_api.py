@@ -532,9 +532,15 @@ async def test_a_person_sees_and_ends_their_own_sessions(api: AsyncClient, outbo
     other = await sign_in(api, ADMIN_EMAIL, STRONG)
     api.cookies.clear()
     headers = {"Authorization": f"Bearer {here.json()['access_token']}"}
-    listed = (await api.get("/api/v1/auth/sessions", headers=headers)).json()
+    page1 = (await api.get("/api/v1/auth/sessions", headers=headers)).json()
+    listed = page1["items"]
+    assert page1["total"] == 2
     assert len(listed) == 2
     assert sum(1 for s in listed if s["current"]) == 1
+    page2 = (await api.get("/api/v1/auth/sessions?limit=1&offset=1", headers=headers)).json()
+    assert page2["total"] == 2
+    assert len(page2["items"]) == 1
+    assert page2["items"][0]["id"] != listed[0]["id"]
     other_id = next(s["id"] for s in listed if not s["current"])
     assert (
         await api.delete(f"/api/v1/auth/sessions/{other_id}", headers=headers)

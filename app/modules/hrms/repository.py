@@ -695,14 +695,19 @@ class HrmsRepository:
             {"org": org, "id": record_id},
         )
 
-    async def records_for(
-        self, org: uuid.UUID, employee_id: uuid.UUID, since: date, limit: int
-    ) -> list[Row]:
-        return await self._all(
+    async def records_for_employee(
+        self, org: uuid.UUID, employee_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[list[Row], int]:
+        rows = await self._all(
             f"{ATTENDANCE_SELECT} WHERE a.organization_id = :org AND a.employee_id = :e "
-            "AND a.work_date >= :since ORDER BY a.check_in_at DESC LIMIT :limit",
-            {"org": org, "e": employee_id, "since": since, "limit": limit},
+            "ORDER BY a.check_in_at DESC LIMIT :limit OFFSET :offset",
+            {"org": org, "e": employee_id, "limit": limit, "offset": offset},
         )
+        total = await self._scalar(
+            "SELECT count(*) FROM attendance_records a WHERE a.organization_id = :org AND a.employee_id = :e",
+            {"org": org, "e": employee_id},
+        )
+        return rows, int(total or 0)
 
     async def records_between(
         self,

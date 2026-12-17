@@ -603,6 +603,9 @@ class MyAttendance(BaseModel):
     employee_name: str | None
     open_record: AttendanceRecordOut | None
     recent: list[AttendanceRecordOut]
+    total: int = 0
+    limit: int = 20
+    offset: int = 0
 
 
 # --- biometrics -------------------------------------------------------------------------------
