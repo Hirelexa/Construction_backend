@@ -14,7 +14,12 @@ from app.modules.auth.repository import AuthRepository
 
 
 async def ensure_may_grant_module_role(
-    repo: AuthRepository, actor: AuthContext, module_id: str, role: ModuleRole
+    repo: AuthRepository,
+    actor: AuthContext,
+    module_id: str,
+    role: ModuleRole,
+    *,
+    portal: bool = False,
 ) -> None:
     actor_role = actor.user.role
     if actor_role is None:
@@ -24,7 +29,12 @@ async def ensure_may_grant_module_role(
     if actor.account is None:
         raise ForbiddenError
     held = await repo.module_permissions(actor.account.id, actor.organization.id, module_id)
-    if await repo.module_role_permissions(role.id) <= held:
+    needed = await repo.module_role_permissions(role.id)
+    if needed <= held:
+        return
+    # Whoever manages partners may invite a partner's own login: the portal permission reads only
+    # that partner's business, so it need not be held to be given. Anything more must be held.
+    if portal and needed - {"partners:portal"} <= held:
         return
     head = MODULE_HEAD_PERMISSIONS.get(module_id)
     if head is not None and head in held and role.key in HRMS_ROLE_KEYS:

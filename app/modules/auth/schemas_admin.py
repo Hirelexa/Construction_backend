@@ -45,6 +45,9 @@ class InvitationCreate(Strict):
     module_role_id: uuid.UUID | None = None
     project_role_id: uuid.UUID | None = None
     contractor_id: uuid.UUID | None = None
+    # A channel partner's portal login: the invitation is for the CRM Channel Partner role and the
+    # new login is linked to this partner when it is accepted.
+    partner_id: uuid.UUID | None = None
 
 
 class InvitationOut(BaseModel):

@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.core.security.encryption import FieldCipher, Sealed
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
+from app.modules.auth.interface import module_permissions
+from app.modules.notifications.interface import format_rupees, notify
 from app.modules.partners.models import CommissionRule, CommissionRuleTranche, Partner
 from app.modules.partners.repository import PartnerFilters, PartnersRepository
 from app.modules.partners.schemas import (
@@ -45,6 +47,7 @@ from app.modules.partners.schemas import (
     PartnerRow,
     PartnerUpdate,
     PersonRef,
+    PortalInvitationOut,
     RevealOut,
     RuleCreate,
     RuleOut,
@@ -99,6 +102,7 @@ _KNOWN_CONFLICTS = {
     "uq_commission_rules_project_id_name": "A commission rule with this name already exists.",
     "ex_commission_rules_default_overlap": "Another default rule already covers these dates.",
     "fk_partner_projects_commission_rule_id": "The commission rule is not one of this project's.",
+    "uq_partners_portal_user": "That login is already linked to another partner.",
 }
 
 
@@ -348,6 +352,17 @@ class PartnersService:
             names = await self.repo.user_names(org, [p.source_manager_id])
             if p.source_manager_id in names:
                 manager = PersonRef(id=p.source_manager_id, name=names[p.source_manager_id])
+        portal_user = None
+        if p.portal_user_id is not None:
+            names = await self.repo.user_names(org, [p.portal_user_id])
+            if p.portal_user_id in names:
+                portal_user = PersonRef(id=p.portal_user_id, name=names[p.portal_user_id])
+        invite = await self.repo.open_portal_invitation(org, p.id) if portal_user is None else None
+        invitation = (
+            PortalInvitationOut(email=invite.email, expires_at=invite.expires_at)
+            if invite
+            else None
+        )
         bank = None
         if p.bank_account_last4 is not None and p.bank_ifsc and p.bank_account_holder:
             bank = BankOut(
@@ -371,6 +386,8 @@ class PartnersService:
             alternate_phones=list(p.alternate_phones),
             labels=list(p.labels),
             source_manager=manager,
+            portal_user=portal_user,
+            portal_invitation=invitation,
             commission_percent=p.commission_percent,
             existing_cp_code=p.existing_cp_code,
             date_of_birth=p.date_of_birth,
@@ -392,6 +409,74 @@ class PartnersService:
             created_at=p.created_at,
             updated_at=p.updated_at,
             projects=projects,
+        )
+
+    # --- the partner portal login ------------------------------------------------------------
+
+    async def set_portal_user(
+        self,
+        ctx: AuthContext,
+        partner_id: uuid.UUID,
+        user_id: uuid.UUID | None,
+        client: ClientInfo,
+    ) -> PartnerDetail:
+        """Link the partner to the login that uses the portal as them, or clear the link.
+
+        The person must be an active user of this organization who already holds the Channel
+        Partner role in CRM (``partners:portal``): the link says who they are, the role says what
+        they may open. One login belongs to one partner.
+        """
+        org = ctx.organization.id
+        partner = await self._partner(ctx, partner_id)
+        if user_id is not None:
+            person = await self.repo.user_for_portal(org, user_id)
+            if person is None:
+                raise NotFoundError("User not found.")
+            if person.status != "active" or person.account_id is None:
+                raise UnprocessableError("That person is not an active user.")
+            held = await module_permissions(self.session, org, person.account_id, "crm")
+            if "partners:portal" not in held:
+                raise UnprocessableError(
+                    "Give that person the Channel Partner role in CRM module access first."
+                )
+        try:
+            await self.repo.set_portal_user(org, partner.id, user_id)
+            await self._audit(
+                ctx,
+                client,
+                "Linked partner portal login" if user_id else "Cleared partner portal login",
+                partner.partner_code,
+                partner.id,
+            )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        self.session.expire(partner)
+        return await self.detail(ctx, partner_id)
+
+    async def notify_portal(
+        self,
+        ctx: AuthContext,
+        commission_id: uuid.UUID,
+        partner_id: uuid.UUID,
+        status: str,
+        net_payable: Decimal,
+    ) -> None:
+        """Tell the partner's portal login a commission was approved or paid. Does not commit."""
+        partner = await self.repo.get_partner(ctx.organization.id, partner_id)
+        if partner is None or partner.portal_user_id is None:
+            return
+        await notify(
+            self.session,
+            organization_id=ctx.organization.id,
+            user_id=partner.portal_user_id,
+            kind=f"partner_commission_{status}",
+            title=f"Commission {status}",
+            body=f"{format_rupees(net_payable)} net payable.",
+            link="/crm/partner/commissions",
+            dedupe_key=f"commission:{commission_id}:{status}",
+            actor_id=ctx.user.id,
         )
 
     # --- create and edit ---------------------------------------------------------------------

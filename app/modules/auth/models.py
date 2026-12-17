@@ -352,6 +352,8 @@ class Invitation(UUIDPrimaryKeyMixin, Base):
     )
     # Set for an HRMS "Contractor" invitation: the contractor this person will act for.
     contractor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # Set for a channel partner's portal invitation: the partner whose login this person becomes.
+    partner_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     email: Mapped[str] = mapped_column(CITEXT)
     name: Mapped[str | None] = mapped_column(String(150))  # prefilled for the first admin
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
