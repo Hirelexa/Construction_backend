@@ -262,6 +262,7 @@ async def test_a_plan_is_a_share_of_the_price_before_gst_and_each_demand_adds_th
     # The same letter on screen, addressed to the primary buyer's email when there is one.
     preview = await ok(await call(api, "GET", f"{letter}/html", ADMIN))
     assert "41822520544" in preview["html"] and "1,05,000/-" in preview["html"]
+    assert demand.SIGNATURE_GAP in preview["html"]  # the screen puts the signature here
     assert preview["buyer_email"] is None
     async with inv.tamper(session, app_role):
         buyer = {"c": uuid.uuid4(), "org": fin.org, "b": b}

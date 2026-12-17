@@ -21,8 +21,10 @@ from app.modules.auth.models import (
     User,
 )
 from app.modules.auth.organization_logo import OrganizationLogoService
+from app.modules.auth.organization_signature import OrganizationSignatureService
 from app.modules.auth.permissions import is_valid_permission
 from app.modules.auth.repository import AuthRepository
+from app.modules.auth.schemas import SignatureOut as SignatureOut
 
 logger = logging.getLogger(__name__)
 
@@ -142,3 +144,11 @@ async def organization_logo(
     except Exception:
         logger.warning("The logo could not be read for a document", exc_info=True)
         return None
+
+
+async def organization_signature(
+    session: AsyncSession, storage: FileStorage, organization_id: uuid.UUID
+) -> SignatureOut | None:
+    """The authorised signatory's signature, for printing on a document. None when there is none."""
+    found = await OrganizationSignatureService(session, storage).get(organization_id)
+    return SignatureOut.model_validate(found) if found else None

@@ -217,8 +217,9 @@ class BookingMilestone(UUIDPrimaryKeyMixin, Base):
 
 
 class Invoice(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A demand invoice. Never edited: a wrong one is voided (only while nothing is received against
-    it) and a new one is raised. Paid, pending and overdue are worked out when read."""
+    """A demand invoice. A wrong one is voided (only while nothing is received against it) and a new
+    one is raised, or an Administrator corrects it. Its number, issue date, booking and milestone
+    never change. Paid, pending and overdue are worked out when read."""
 
     __tablename__ = "invoices"
     __table_args__ = (

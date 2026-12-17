@@ -3,8 +3,9 @@
 The rules that matter most:
 - Totals that are shown are never stored. The only stored running figures are an invoice's
   ``received_amount`` and a payment's ``allocated_amount``, and the database keeps both exact.
-- An invoice or a payment is a record. It is never edited: a wrong invoice is voided (only while
-  nothing is received against it) and a payment is bounced or voided (after its allocations are).
+- An invoice or a payment is a record. A wrong invoice is voided (only while nothing is received
+  against it) and a payment is bounced or voided (after its allocations are). Only an Administrator
+  may correct an invoice, or delete one that never had a payment; both are in the audit log.
 - Completing a milestone raises its invoice in the same transaction, and a milestone has at most one
   live invoice, so completing twice returns the same one.
 - One allocation function is used by recording, allocating, deallocating and bouncing.
@@ -14,7 +15,7 @@ The rules that matter most:
 
 import uuid
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
@@ -23,7 +24,11 @@ from app.core.mailer import Email, EmailSender
 from app.core.pdf import picture
 from app.core.textpdf import make_pdf
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_system_audit
-from app.modules.auth.interface import organization_logo
+from app.modules.auth.interface import (
+    SignatureOut,
+    organization_logo,
+    organization_signature,
+)
 from app.modules.finance import demand
 from app.modules.finance.base import FinanceBase, check_key, request_hash
 from app.modules.finance.common import (
@@ -61,6 +66,7 @@ from app.modules.finance.schemas import (
     InvoicePage,
     InvoiceRow,
     InvoiceStats,
+    InvoiceUpdate,
     MilestoneAction,
     MilestoneOut,
     PaidInvoice,
@@ -81,6 +87,13 @@ from app.modules.finance.schemas import (
 from app.modules.notifications.interface import format_rupees, notify_users_with_permission
 
 BATCH = 200
+_FIELDS = {  # how the audit log names what an Administrator corrected on an invoice
+    "billed_to_name": "buyer",
+    "milestone_name": "description",
+    "taxable_amount": "amount",
+    "tax_percent": "tax %",
+    "due_date": "due date",
+}
 
 
 class BillingService(FinanceBase):
@@ -731,6 +744,97 @@ class BillingService(FinanceBase):
         await self.commit()
         return await self.invoice_detail(auth, project_id, invoice.id), created
 
+    async def edit_invoice(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        invoice_id: uuid.UUID,
+        data: InvoiceUpdate,
+        client: ClientInfo,
+    ) -> InvoiceDetail:
+        """Correct an invoice (Administrators). Its number, issue date, booking and milestone stay,
+        and its total never goes below what is already received. The audit entry says what changed
+        from what."""
+        await self.project(auth, project_id)
+        org = auth.organization.id
+        invoice = await self.repo.invoice(org, project_id, invoice_id, lock=True)
+        if invoice is None:
+            raise NotFoundError("Invoice not found.")
+        if invoice.voided_at is not None:
+            raise ConflictError("A void invoice cannot be edited.")
+        sent = data.model_dump(exclude_unset=True)
+        names = {"description": "milestone_name", "amount": "taxable_amount"}
+        new = {names.get(field, field): value for field, value in sent.items()}
+        if "billed_to_address" in new:
+            new["billed_to_address"] = new["billed_to_address"] or None
+        new = {field: value for field, value in new.items() if getattr(invoice, field) != value}
+        if "milestone_name" in new and invoice.milestone_id is not None:
+            raise UnprocessableError("This invoice carries its milestone's name.")
+        if new.get("due_date", invoice.due_date) < invoice.issued_on:
+            raise UnprocessableError("The due date cannot be before the invoice date.")
+        taxable = new.get("taxable_amount", invoice.taxable_amount)
+        tax = new.get("tax_percent", invoice.tax_percent)
+        total = taxable + (taxable * tax / 100).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        if total < invoice.received_amount:
+            raise ConflictError(
+                f"{format_rupees(invoice.received_amount)} is already received against this "
+                "invoice, so its total cannot be less than that."
+            )
+        if not new:
+            return await self.invoice_detail(auth, project_id, invoice_id)
+        changes = ", ".join(
+            "address changed"  # personal, so not copied into the log
+            if field == "billed_to_address"
+            else f"{_FIELDS[field]} {getattr(invoice, field)} -> {value}"
+            for field, value in new.items()
+        )
+        if "taxable_amount" in new and invoice.milestone_id is not None:
+            # The share is printed beside the amount, so it stays only while the two agree.
+            [milestone] = await self.repo.milestones_by_ids(org, project_id, [invoice.milestone_id])
+            new["share_percent"] = milestone.percent if taxable == milestone.amount else None
+
+        async def write() -> None:
+            for field, value in new.items():
+                setattr(invoice, field, value)
+            await self.session.flush()
+
+        await self.guarded(write)
+        await self.audit(
+            auth, client, "Edited invoice", f"{invoice.invoice_number}: {changes}",
+            target_type="invoice", target_id=invoice_id,
+        )  # fmt: skip
+        await self.commit()
+        return await self.invoice_detail(auth, project_id, invoice_id)
+
+    async def delete_invoice(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        invoice_id: uuid.UUID,
+        reason: str,
+        client: ClientInfo,
+    ) -> None:
+        """Delete an invoice that never had a payment (Administrators). Its number is not used
+        again. The audit entry keeps what it was."""
+        await self.project(auth, project_id)
+        org = auth.organization.id
+        invoice = await self.repo.invoice(org, project_id, invoice_id, lock=True)
+        if invoice is None:
+            raise NotFoundError("Invoice not found.")
+        if await self.repo.was_paid(org, invoice_id):
+            raise ConflictError(
+                "A payment was recorded against this invoice, so it cannot be deleted."
+            )
+        was = (
+            f"{invoice.invoice_number} to {invoice.billed_to_name}, "
+            f"{format_rupees(invoice.total_amount)}, issued {invoice.issued_on}. Reason: {reason}"
+        )
+        await self.guarded(lambda: self.repo.delete_invoice(org, invoice_id))
+        await self.audit(
+            auth, client, "Deleted invoice", was, target_type="invoice", target_id=invoice_id
+        )
+        await self.commit()
+
     async def invoice_action(
         self,
         auth: AuthContext,
@@ -912,6 +1016,12 @@ class BillingService(FinanceBase):
             account=account,
         )
         return row, model
+
+    async def document_signature(
+        self, auth: AuthContext, project_id: uuid.UUID, storage: FileStorage
+    ) -> SignatureOut | None:
+        await self.project(auth, project_id)
+        return await organization_signature(self.session, storage, auth.organization.id)
 
     async def demand_letter_html(
         self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID

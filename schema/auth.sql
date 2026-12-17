@@ -25,6 +25,13 @@ CREATE TABLE organizations (
   logo_version       integer      NOT NULL DEFAULT 0 CHECK (logo_version >= 0),
   logo_updated_at    timestamptz,
   CHECK ((logo_key IS NULL) = (logo_content_type IS NULL)),
+  -- The authorised signatory's signature (migration 0090), printed on demand letters and invoices.
+  signature_key           varchar(80),
+  signature_content_type  varchar(20) CHECK (signature_content_type IN ('image/png', 'image/jpeg')),
+  signatory_name          varchar(120),
+  signatory_title         varchar(120),
+  CHECK ((signature_key IS NULL) = (signature_content_type IS NULL)
+         AND (signature_key IS NULL) = (signatory_name IS NULL)),
   created_at  timestamptz  NOT NULL DEFAULT now(),
   updated_at  timestamptz  NOT NULL DEFAULT now()
 );

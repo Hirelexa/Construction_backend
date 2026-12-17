@@ -399,20 +399,132 @@ async def test_an_invoice_is_voided_only_while_nothing_is_received(
     await session.rollback()
 
 
-async def test_an_invoice_is_a_record_and_cannot_be_edited(
-    api: AsyncClient, session: AsyncSession, app_role: AppRole
+@pytest.mark.parametrize(
+    ("void", "change"), [(False, "invoice_number = 'X'"), (False, "issued_on = issued_on - 1"),
+                         (True, "taxable_amount = 1")],
+)  # fmt: skip
+async def test_the_database_keeps_an_invoices_identity_and_a_void_one_whole(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole, void: bool, change: str
 ) -> None:
     fin = await build(api, session, app_role)
     b = await booking(session, app_role, fin)
     invoice = await raise_invoice(api, fin, b)
+    if void:
+        body = {"action": "void", "invoice_ids": [invoice["id"]], "reason": "Mistake"}
+        assert (await post(api, fin, "/invoices/actions", body))["changed"] == 1
     with pytest.raises((DBAPIError, IntegrityError), match="cannot be edited"):
         await sql(
             session,
             app_role,
-            "update invoices set taxable_amount = 1 where id = :i",
+            f"update invoices set {change} where id = :i",  # noqa: S608
             i=uuid.UUID(invoice["id"]),
         )
     await session.rollback()
+
+
+async def test_an_administrator_corrects_an_invoice(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    b = await booking(session, app_role, fin)
+    invoice = await raise_invoice(api, fin, b, "100000.00", tax="5")
+    path = fin.path(f"/invoices/{invoice['id']}")
+    for who in (ACCOUNTS, SALES):
+        assert (await call(api, "PATCH", path, who, json={"amount": "1"})).status_code == 403
+    assert (await call(api, "PATCH", path, BETA, json={"amount": "1"})).status_code == 404
+
+    await pay(
+        api, fin, b, "60000.00", allocations=[{"invoice_id": invoice["id"], "amount": "60000.00"}]
+    )
+    due = str(TODAY + timedelta(days=60))
+    body = {
+        "billed_to_name": " Asha R. Rao ", "billed_to_address": " 12 Lake Road ", "description": "Parking",
+        "amount": "80000.50", "tax_percent": "18", "due_date": due,
+    }  # fmt: skip
+    edited = await ok(await call(api, "PATCH", path, ADMIN, json=body))
+    assert edited["invoice_number"] == invoice["invoice_number"]
+    assert (
+        edited["billed_to_name"] == "Asha R. Rao" and edited["billed_to_address"] == "12 Lake Road"
+    )
+    assert edited["milestone_name"] == "Parking" and edited["due_date"] == due
+    assert Decimal(edited["total_amount"]) == Decimal("94400.59")  # 80000.50 + 14400.09
+    assert Decimal(edited["balance"]) == Decimal("34400.59")
+    assert edited["status"] == "partly_paid"
+
+    for wrong, status in (
+        ({"amount": "50000"}, 409),  # 59,000 with the tax: less than the 60,000 received
+        ({"due_date": str(TODAY - timedelta(days=1))}, 422),
+        ({"amount": "0"}, 422),
+        ({"amount": None}, 422),
+        ({"billed_to_name": " "}, 422),
+        ({"invoice_number": "X"}, 422),
+        ({}, 422),
+    ):
+        refused = await call(api, "PATCH", path, ADMIN, json=wrong)
+        assert refused.status_code == status, (wrong, refused.text)
+    log = await ok(await call(api, "GET", "/admin/audit-log?category=Finance&limit=100"))
+    [entry] = [e for e in log["items"] if e["action"] == "Edited invoice"]
+    assert "amount 100000.00 -> 80000.50" in entry["detail"]
+    assert "address changed" in entry["detail"] and "Lake" not in entry["detail"]
+    cleared = await ok(await call(api, "PATCH", path, ADMIN, json={"billed_to_address": None}))
+    assert cleared["billed_to_address"] is None
+
+
+async def test_a_milestone_invoice_keeps_its_name_and_its_share_follows_the_amount(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    b = await booking(session, app_role, fin)
+    await make_plan(api, fin)
+    milestone = (await apply_plan(api, fin, b))[1]
+    made = await call(
+        api, "POST", fin.path("/invoices"), ADMIN,
+        json={"booking_id": b, "milestone_id": milestone["id"]},
+        headers={"Idempotency-Key": uuid.uuid4().hex},
+    )  # fmt: skip
+    invoice = await ok(made, 201)
+    path = fin.path(f"/invoices/{invoice['id']}")
+    assert invoice["milestone_id"] == milestone["id"] and invoice["share_percent"] is not None
+    refused = await call(api, "PATCH", path, ADMIN, json={"description": "Other"})
+    assert refused.status_code == 422
+    edited = await ok(await call(api, "PATCH", path, ADMIN, json={"amount": "1234.00"}))
+    assert edited["share_percent"] is None
+    back = await ok(await call(api, "PATCH", path, ADMIN, json={"amount": milestone["amount"]}))
+    assert back["share_percent"] == invoice["share_percent"]
+
+
+async def test_an_administrator_deletes_an_invoice_that_never_had_a_payment(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await build(api, session, app_role)
+    b = await booking(session, app_role, fin)
+    wrong, paid = [await raise_invoice(api, fin, b, "5000.00") for _ in range(2)]
+    path = fin.path(f"/invoices/{wrong['id']}")
+    for who in (ACCOUNTS, SALES):
+        assert (await call(api, "DELETE", f"{path}?reason=Mistake", who)).status_code == 403
+    assert (await call(api, "DELETE", path, ADMIN)).status_code == 422  # no reason
+    assert (await call(api, "DELETE", f"{path}?reason=Mistake", BETA)).status_code == 404
+    assert (await call(api, "DELETE", f"{path}?reason=Mistake", ADMIN)).status_code == 204
+    assert (await call(api, "GET", path, ADMIN)).status_code == 404
+    assert (await call(api, "DELETE", f"{path}?reason=Mistake", ADMIN)).status_code == 404
+
+    # The number is not used again.
+    after = await raise_invoice(api, fin, b, "5000.00")
+    assert after["invoice_number"] > paid["invoice_number"] > wrong["invoice_number"]
+
+    # With a payment, even one that was taken back, the invoice stays.
+    path = fin.path(f"/invoices/{paid['id']}")
+    money = await pay(
+        api, fin, b, "5000.00", allocations=[{"invoice_id": paid["id"], "amount": "5000.00"}]
+    )
+    assert (await call(api, "DELETE", f"{path}?reason=Mistake", ADMIN)).status_code == 409
+    body = {"action": "bounce", "payment_id": money["id"], "reason": "Cheque returned"}
+    await ok(await call(api, "POST", fin.path("/payments/actions"), ADMIN, json=body))
+    assert (await call(api, "DELETE", f"{path}?reason=Mistake", ADMIN)).status_code == 409
+
+    log = await ok(await call(api, "GET", "/admin/audit-log?category=Finance&limit=100"))
+    [entry] = [e for e in log["items"] if e["action"] == "Deleted invoice"]
+    assert wrong["invoice_number"] in entry["detail"] and "Reason: Mistake" in entry["detail"]
 
 
 async def test_a_void_needs_a_reason_and_a_void_invoice_cannot_be_voided_twice(

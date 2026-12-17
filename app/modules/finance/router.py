@@ -23,7 +23,9 @@ from app.modules.auth.dependencies import (
     CurrentAuth,
     SettingsDep,
     require_module_permission,
+    require_permission,
 )
+from app.modules.auth.interface import SignatureOut
 from app.modules.finance.automation_ops import router as automation_ops_router
 from app.modules.finance.billing import BillingService
 from app.modules.finance.ledger import LedgerService
@@ -55,6 +57,7 @@ from app.modules.finance.schemas import (
     InvoiceDetail,
     InvoicePage,
     InvoiceStats,
+    InvoiceUpdate,
     MilestoneAction,
     PaymentAction,
     PaymentCreate,
@@ -66,6 +69,7 @@ from app.modules.finance.schemas import (
     PlanOut,
     PlanUpdate,
     ProfitLossOut,
+    Reason,
     ReconAction,
     ReconciliationOut,
     ReconResult,
@@ -91,6 +95,7 @@ router = APIRouter(
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 Viewer = require_module_permission("crm", "finance:view")
 Invoicer = require_module_permission("crm", "finance:invoice")
+Administrator = require_permission("roles:manage")  # the organization's, whatever their CRM role
 Payer = require_module_permission("crm", "finance:payments")
 Spender = require_module_permission("crm", "finance:expenses")
 Manager = require_module_permission("crm", "finance:manage")
@@ -206,6 +211,42 @@ async def invoice_stats(
     return await service.invoice_stats(auth, project_id, filters)
 
 
+@router.patch(
+    "/invoices/{invoice_id}",
+    response_model=InvoiceDetail,
+    dependencies=[Viewer, Administrator],
+    responses=CONFLICT,
+)
+async def edit_invoice(
+    project_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    data: InvoiceUpdate,
+    service: BillingDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> InvoiceDetail:
+    """Correct an invoice's buyer details, amount, tax or due date. Administrators only."""
+    return await service.edit_invoice(auth, project_id, invoice_id, data, client)
+
+
+@router.delete(
+    "/invoices/{invoice_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Viewer, Administrator],
+    responses=CONFLICT,
+)
+async def delete_invoice(
+    project_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    reason: Reason,
+    service: BillingDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> None:
+    """Delete an invoice that never had a payment. Administrators only."""
+    await service.delete_invoice(auth, project_id, invoice_id, reason, client)
+
+
 @router.get("/invoices/{invoice_id}", response_model=InvoiceDetail, dependencies=[Viewer])
 async def get_invoice(
     project_id: uuid.UUID, invoice_id: uuid.UUID, service: BillingDep, auth: CurrentAuth
@@ -228,6 +269,14 @@ async def demand_letter(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
+
+
+@router.get("/signature", response_model=SignatureOut | None, dependencies=[Viewer])
+async def document_signature(
+    project_id: uuid.UUID, service: BillingDep, auth: CurrentAuth, storage: LogoStorageDep
+) -> SignatureOut | None:
+    """The authorised signatory's signature for demand letters and invoices, or null."""
+    return await service.document_signature(auth, project_id, storage)
 
 
 @router.get("/invoices/{invoice_id}/demand-letter/html", dependencies=[Viewer])

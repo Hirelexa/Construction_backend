@@ -1,12 +1,15 @@
-"""The company logo of the caller's organization. HTTP only: the rules are in ``organization_logo``.
+"""The company logo and the authorised signature of the caller's organization. HTTP only: the rules
+are in ``organization_logo`` and ``organization_signature``.
 
 GET is open to every signed-in user of the organization; changing or removing the logo needs
-``roles:manage`` (Administrators). Support sets a logo through ``/internal/v1`` instead.
+``roles:manage`` (Administrators). Support sets a logo through ``/internal/v1`` instead. Everything
+about the signature needs ``roles:manage``; finance reads it through its own route.
 """
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Header, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, Response, UploadFile, status
+from pydantic import StringConstraints
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
@@ -15,7 +18,13 @@ from app.core.storage import document_storage
 from app.modules.auth.auth_service import AuthContext
 from app.modules.auth.dependencies import ClientDep, CurrentAuth, SettingsDep, require_permission
 from app.modules.auth.organization_logo import OrganizationLogoService
-from app.modules.auth.schemas import LogoVersionOut, OrganizationOut, OrganizationUpdate
+from app.modules.auth.organization_signature import OrganizationSignatureService
+from app.modules.auth.schemas import (
+    LogoVersionOut,
+    OrganizationOut,
+    OrganizationUpdate,
+    SignatureOut,
+)
 
 router = APIRouter(
     prefix="/organization",
@@ -43,6 +52,19 @@ def get_logo_service(
 
 
 LogoServiceDep = Annotated[OrganizationLogoService, Depends(get_logo_service)]
+
+
+def get_signature_service(
+    session: SessionDep, storage: Annotated[FileStorage, Depends(get_logo_storage)]
+) -> OrganizationSignatureService:
+    return OrganizationSignatureService(session, storage)
+
+
+SignatureServiceDep = Annotated[OrganizationSignatureService, Depends(get_signature_service)]
+SignatoryName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+SignatoryTitle = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]
 
 
 def etag_for(version: int) -> str:
@@ -137,6 +159,49 @@ async def delete_logo(
     context: Annotated[AuthContext, ManageLogo], service: LogoServiceDep, client: ClientDep
 ) -> None:
     """Remove the logo. Safe to call when there is none."""
+    await service.remove(
+        context.organization.id, context.audit(ip=client.ip, request_id=client.request_id)
+    )
+
+
+@router.get(
+    "/signature", response_model=SignatureOut | None, responses={403: {"model": ErrorResponse}}
+)
+async def get_signature(
+    context: Annotated[AuthContext, ManageLogo], service: SignatureServiceDep
+) -> SignatureOut | None:
+    """The authorised signatory's signature, or null when there is none."""
+    found = await service.get(context.organization.id)
+    return SignatureOut.model_validate(found) if found else None
+
+
+@router.put("/signature", status_code=status.HTTP_204_NO_CONTENT, responses=UPLOAD_ERRORS)
+async def put_signature(
+    context: Annotated[AuthContext, ManageLogo],
+    service: SignatureServiceDep,
+    client: ClientDep,
+    name: Annotated[SignatoryName, Form()],
+    title: Annotated[SignatoryTitle, Form()] = "",
+    file: Annotated[UploadFile | None, File()] = None,
+) -> None:
+    """Set or replace the signature: a PNG or JPEG of at most 1 MB, 16 to 4000 pixels on each side.
+    Without a file, only the name and designation of the existing signature change."""
+    await service.save(
+        context.organization.id,
+        file,
+        name,
+        title or None,
+        context.audit(ip=client.ip, request_id=client.request_id),
+    )
+
+
+@router.delete(
+    "/signature", status_code=status.HTTP_204_NO_CONTENT, responses={403: {"model": ErrorResponse}}
+)
+async def delete_signature(
+    context: Annotated[AuthContext, ManageLogo], service: SignatureServiceDep, client: ClientDep
+) -> None:
+    """Remove the signature. Safe to call when there is none."""
     await service.remove(
         context.organization.id, context.audit(ip=client.ip, request_id=client.request_id)
     )
