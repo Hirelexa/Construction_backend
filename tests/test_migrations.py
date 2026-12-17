@@ -113,6 +113,148 @@ def test_crm_permission_backfill_reaches_organizations_that_already_existed() ->
         asyncio.run(run([("DELETE FROM organizations WHERE id = :org", {"org": organization_id})]))
 
 
+def test_site_configuration_roles_work_in_the_crm_after_the_migration() -> None:
+    """A role made or edited in Site configuration while the CRM copies were not being kept lives
+    on the organization role only, so the person never sees the screen and a role with no copy
+    cannot be given in Module access. The migration repairs both, adds only, and leaves
+    Administrator, hand-set module permissions and roles without CRM permissions alone."""
+    config = _config()
+    organization_id = uuid.uuid4()
+    project_id = uuid.uuid4()
+    accounts_id, desk_id, hr_only_id, member_id, admin_id = (uuid.uuid4() for _ in range(5))
+    accounts_module_id = uuid.uuid4()
+    tables = (
+        "organizations",
+        "organization_modules",
+        "projects",
+        "roles",
+        "role_permissions",
+        "module_roles",
+        "module_role_permissions",
+        "project_roles",
+        "project_role_permissions",
+    )
+
+    async def run(statements: list[tuple[str, dict[str, Any]]]) -> list[Any]:
+        engine = create_async_engine(get_settings().database_url)
+        try:
+            async with engine.begin() as connection:
+                for table in tables:
+                    await connection.execute(
+                        text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
+                    )
+                rows: list[Any] = []
+                for sql, values in statements:
+                    result = await connection.execute(text(sql), values)
+                    rows = list(result.all()) if result.returns_rows else []
+                for table in reversed(tables):
+                    await connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+                return rows
+        finally:
+            await engine.dispose()
+
+    def held(table: str, role_table: str, name: str) -> set[str]:
+        query = (
+            f"SELECT p.permission FROM {table} p JOIN {role_table} r ON r.id = p.role_id "  # noqa: S608
+            "WHERE r.organization_id = :org AND r.name = :name"
+        )
+        rows = asyncio.run(run([(query, {"org": organization_id, "name": name})]))
+        return {row[0] for row in rows}
+
+    command.downgrade(config, "0093")
+    org = {"org": organization_id}
+    seed: list[tuple[str, dict[str, Any]]] = [
+        (
+            "INSERT INTO organizations (id, name, slug) VALUES (:org, 'Sync Check', :slug)",
+            {**org, "slug": f"sync-{organization_id.hex}"},
+        ),
+        ("INSERT INTO organization_modules (organization_id, module_id) VALUES (:org, 'crm')", org),
+        (
+            "INSERT INTO projects (id, organization_id, code, name) VALUES (:id, :org, 'SYNC', 'P')",
+            {**org, "id": project_id},
+        ),
+    ]
+    for role_id, name, system in (
+        (accounts_id, "Accounts", False),
+        (desk_id, "Inventory desk", False),
+        (hr_only_id, "HR only", False),
+        (member_id, "Member", False),
+        (admin_id, "Administrator", True),
+    ):
+        seed.append(
+            (
+                "INSERT INTO roles (id, organization_id, name, description, is_system) "
+                "VALUES (:id, :org, :name, 'd', :system)",
+                {**org, "id": role_id, "name": name, "system": system},
+            )
+        )
+    for role_id, permissions in (
+        (accounts_id, ("finance:view", "inventory:view", "inventory:open", "hrms:view")),
+        (desk_id, ("dashboard:view", "inventory:view", "roles:manage")),
+        (hr_only_id, ("hrms:view", "users:invite")),
+    ):
+        for permission in permissions:
+            seed.append(
+                (
+                    "INSERT INTO role_permissions (role_id, permission) VALUES (:id, :p)",
+                    {"id": role_id, "p": permission},
+                )
+            )
+    # Accounts already has a CRM copy, edited by hand on Module access; the others have none.
+    seed.append(
+        (
+            "INSERT INTO module_roles (id, organization_id, module_id, name, description) "
+            "VALUES (:id, :org, 'crm', 'Accounts', '')",
+            {**org, "id": accounts_module_id},
+        )
+    )
+    for permission in ("finance:view", "dashboard:view"):
+        seed.append(
+            (
+                "INSERT INTO module_role_permissions (role_id, permission) VALUES (:id, :p)",
+                {"id": accounts_module_id, "p": permission},
+            )
+        )
+    asyncio.run(run(seed))
+    try:
+        command.upgrade(config, "head")
+
+        # A role with a copy: the missing grant arrives, the hand-set one stays, no HRMS key moves.
+        assert held("module_role_permissions", "module_roles", "Accounts") == {
+            "finance:view",
+            "dashboard:view",
+            "inventory:view",
+            "inventory:open",
+        }
+        # A role with no copy gets one, holding only its CRM permissions, in the CRM and in the project.
+        desk = {"dashboard:view", "inventory:view"}
+        assert held("module_role_permissions", "module_roles", "Inventory desk") == desk
+        assert held("project_role_permissions", "project_roles", "Inventory desk") == desk
+        assert held("project_role_permissions", "project_roles", "Accounts") == {
+            "finance:view",
+            "inventory:view",
+            "inventory:open",
+        }
+        # Nothing is made for roles without CRM permissions, nor for Administrator.
+        for name in ("HR only", "Member", "Administrator"):
+            names = held("module_role_permissions", "module_roles", name)
+            assert names == set(), name
+        created = asyncio.run(
+            run(
+                [
+                    (
+                        "SELECT name FROM module_roles "
+                        "WHERE organization_id = :org AND module_id = 'crm'",
+                        org,
+                    )
+                ]
+            )
+        )
+        assert sorted(row[0] for row in created) == ["Accounts", "Inventory desk"]
+    finally:
+        asyncio.run(run([("DELETE FROM organizations WHERE id = :org", org)]))
+
+
 def test_hrms_role_migration_seeds_entitlements_without_reassigning_memberships() -> None:
     config = _config()
     organization_id = uuid.uuid4()

@@ -704,3 +704,68 @@ async def test_no_privilege_escalation_through_invitations(api: AsyncClient) -> 
     assert (
         await call(api, "POST", "/invitations", "pm@acme.test", json=invite(dash, "a3"))
     ).status_code == 201
+
+
+async def test_a_custom_role_made_in_site_configuration_works_in_the_crm(api: AsyncClient) -> None:
+    """The Roles page is where an admin makes a role and ticks permissions. The CRM sidebar reads
+    the CRM module role of the same name, so it must be created, kept in step and removed with it."""
+    admin = "admin@acme.test"
+    project = await create_project(api)
+
+    async def crm_role(name: str) -> dict[str, object] | None:
+        roles = (await call(api, "GET", "/module-roles?module_id=crm", admin)).json()
+        return next((r for r in roles if r["name"] == name), None)
+
+    created = await call(api, "POST", "/roles", admin,
+                         json={"name": "Inventory desk", "description": "Units",
+                               "permissions": ["dashboard:view", "inventory:view", "inventory:hold",
+                                               "hrms:view"]})  # fmt: skip
+    assert created.status_code == 201, created.text
+    site_role = created.json()
+
+    # Made: the CRM role exists with the CRM permissions only, and so does the project role.
+    crm = await crm_role("Inventory desk")
+    assert crm is not None
+    assert crm["permissions"] == ["dashboard:view", "inventory:hold", "inventory:view"]
+    project_roles = (await call(api, "GET", f"/projects/{project['id']}/roles", admin)).json()
+    assert "Inventory desk" in {r["name"] for r in project_roles}
+
+    # Given to a person in Module access: they hold exactly those CRM permissions.
+    viewer = await member_id(api, "viewer@acme.test")
+    assigned = await call(api, "PUT", f"/modules/crm/members/{viewer}", admin,
+                          json={"role_id": crm["id"]})  # fmt: skip
+    assert assigned.status_code == 204, assigned.text
+    me = (await call(api, "GET", "/modules/crm/members?limit=100", admin)).json()["items"]
+    assert next(m for m in me if m["email"] == "viewer@acme.test")["role_name"] == "Inventory desk"
+    api.cookies.clear()
+    session = await api.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {await token_for(api, 'viewer@acme.test', fresh=True)}"},
+    )
+    assert session.json()["module_permissions"]["crm"] == [
+        "dashboard:view",
+        "inventory:hold",
+        "inventory:view",
+    ]
+
+    # Edited on the Roles page: the CRM role follows, including what was switched off.
+    edited = await call(api, "PATCH", f"/roles/{site_role['id']}", admin,
+                        json={"permissions": ["dashboard:view", "inventory:view", "finance:view"]})  # fmt: skip
+    assert edited.status_code == 200, edited.text
+    crm = await crm_role("Inventory desk")
+    assert crm is not None
+    assert crm["permissions"] == ["dashboard:view", "finance:view", "inventory:view"]
+
+    # Renamed: still one CRM role, under the new name.
+    await call(api, "PATCH", f"/roles/{site_role['id']}", admin, json={"name": "Stock desk"})
+    assert await crm_role("Inventory desk") is None
+    assert await crm_role("Stock desk") is not None
+
+    # In use in the CRM: the Roles page refuses to delete it. Once released, it goes with its copies.
+    assert (await call(api, "DELETE", f"/roles/{site_role['id']}", admin)).status_code == 409
+    stock = await crm_role("Stock desk")
+    assert stock is not None
+    released = await call(api, "DELETE", f"/modules/crm/members/{viewer}", admin)
+    assert released.status_code == 204, released.text
+    assert (await call(api, "DELETE", f"/roles/{site_role['id']}", admin)).status_code == 204
+    assert await crm_role("Stock desk") is None
