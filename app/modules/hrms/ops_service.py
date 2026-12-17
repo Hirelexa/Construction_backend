@@ -561,35 +561,31 @@ class HrmsOpsService:
             organization_id, status=status, limit=limit, offset=offset
         )
 
-    async def create_pay_run(self, organization_id: uuid.UUID, data: PayRunCreate) -> HrmsPayRun:
-        if await self.repo.get_pay_run_by_month(organization_id, data.pay_month):
-            raise ConflictError("Payroll run for this month already exists.")
-        salaries = await self.repo.list_active_salaries(organization_id)
-        if not salaries:
-            raise UnprocessableError(
-                "Add at least one active salary structure before running payroll."
-            )
-
-        pay_run = HrmsPayRun(organization_id=organization_id, pay_month=data.pay_month)
-        await self.repo.add(pay_run)
-
-        next_month = _next_month(data.pay_month)
+    async def _populate_pay_run_payslips(
+        self,
+        organization_id: uuid.UUID,
+        pay_run: HrmsPayRun,
+        salaries: Sequence[HrmsSalaryStructure],
+    ) -> None:
+        next_month = _next_month(pay_run.pay_month)
         total_gross = Decimal("0.00")
         total_deductions = Decimal("0.00")
         total_net = Decimal("0.00")
 
         for sal in salaries:
             ot_hours = await self.repo.month_overtime_hours(
-                organization_id, sal.employee_code, data.pay_month, next_month
+                organization_id, sal.employee_code, pay_run.pay_month, next_month
             )
             unpaid_days = await self.repo.month_unpaid_leave_days(
-                organization_id, sal.employee_code, data.pay_month, next_month
+                organization_id, sal.employee_code, pay_run.pay_month, next_month
             )
             overtime_pay = (ot_hours * sal.overtime_hourly_rate).quantize(Decimal("0.01"))
             gross_pay = (sal.basic_pay + sal.allowances + overtime_pay).quantize(Decimal("0.01"))
             daily_base = (sal.basic_pay + sal.allowances) / Decimal("30")
             lop_deduction = (unpaid_days * daily_base).quantize(Decimal("0.01"))
-            combined_deductions = sal.deductions + lop_deduction
+            combined_deductions = (
+                sal.epf_contribution + sal.professional_tax + sal.deductions + lop_deduction
+            )
             net_pay = max(
                 Decimal("0.00"), (gross_pay - combined_deductions).quantize(Decimal("0.01"))
             )
@@ -607,6 +603,8 @@ class HrmsOpsService:
                 gross_pay=gross_pay,
                 unpaid_leave_days=unpaid_days,
                 lop_deduction=lop_deduction,
+                epf_contribution=sal.epf_contribution,
+                professional_tax=sal.professional_tax,
                 other_deductions=sal.deductions,
                 net_pay=net_pay,
             )
@@ -619,6 +617,21 @@ class HrmsOpsService:
         pay_run.total_gross = total_gross.quantize(Decimal("0.01"))
         pay_run.total_deductions = total_deductions.quantize(Decimal("0.01"))
         pay_run.total_net = total_net.quantize(Decimal("0.01"))
+
+    async def create_pay_run(self, organization_id: uuid.UUID, data: PayRunCreate) -> HrmsPayRun:
+        if await self.repo.get_pay_run_by_month(organization_id, data.pay_month):
+            raise ConflictError("Payroll run for this month already exists.")
+        salaries = await self.repo.list_active_salaries(
+            organization_id, data.pay_month, _next_month(data.pay_month)
+        )
+        if not salaries:
+            raise UnprocessableError(
+                "No employees active during this month have a salary structure set up."
+            )
+
+        pay_run = HrmsPayRun(organization_id=organization_id, pay_month=data.pay_month)
+        await self.repo.add(pay_run)
+        await self._populate_pay_run_payslips(organization_id, pay_run, salaries)
         await self.session.commit()
         return pay_run
 
@@ -676,10 +689,15 @@ class HrmsOpsService:
                     gross_pay=row.gross_pay,
                     unpaid_leave_days=row.unpaid_leave_days,
                     lop_deduction=row.lop_deduction,
+                    epf_contribution=row.epf_contribution,
+                    professional_tax=row.professional_tax,
                     other_deductions=row.other_deductions,
-                    total_deductions=(row.lop_deduction + row.other_deductions).quantize(
-                        Decimal("0.01")
-                    ),
+                    total_deductions=(
+                        row.lop_deduction
+                        + row.epf_contribution
+                        + row.professional_tax
+                        + row.other_deductions
+                    ).quantize(Decimal("0.01")),
                     net_pay=row.net_pay,
                 )
             )
@@ -721,10 +739,17 @@ class HrmsOpsService:
             gross_pay=slip.gross_pay,
             unpaid_leave_days=slip.unpaid_leave_days,
             lop_deduction=slip.lop_deduction,
+            epf_contribution=slip.epf_contribution,
+            professional_tax=slip.professional_tax,
             other_deductions=slip.other_deductions,
             total_deductions=slip.total_deductions
             if slip.total_deductions is not None
-            else (slip.lop_deduction + slip.other_deductions).quantize(Decimal("0.01")),
+            else (
+                slip.lop_deduction
+                + slip.epf_contribution
+                + slip.professional_tax
+                + slip.other_deductions
+            ).quantize(Decimal("0.01")),
             net_pay=slip.net_pay,
         )
         code = re.sub(r"[^A-Za-z0-9._-]+", "-", slip.employee_code).strip("-") or "employee"
@@ -791,6 +816,37 @@ class HrmsOpsService:
             row.paid_at = now
         await self.session.commit()
         return row
+
+    async def recalculate_pay_run(
+        self, organization_id: uuid.UUID, pay_run_id: uuid.UUID
+    ) -> HrmsPayRun:
+        pay_run = await self.repo.get_pay_run(organization_id, pay_run_id)
+        if pay_run is None:
+            raise NotFoundError("Pay run not found.")
+        if pay_run.status != "draft":
+            raise UnprocessableError("Only draft payroll runs can be recalculated.")
+        salaries = await self.repo.list_active_salaries(
+            organization_id, pay_run.pay_month, _next_month(pay_run.pay_month)
+        )
+        if not salaries:
+            raise UnprocessableError(
+                "No employees active during this month have a salary structure set up."
+            )
+        await self.repo.delete_pay_run_payslips(organization_id, pay_run.id)
+        await self.session.flush()
+        await self._populate_pay_run_payslips(organization_id, pay_run, salaries)
+        await self.session.commit()
+        await self.session.refresh(pay_run)
+        return pay_run
+
+    async def delete_pay_run(self, organization_id: uuid.UUID, pay_run_id: uuid.UUID) -> None:
+        pay_run = await self.repo.get_pay_run(organization_id, pay_run_id)
+        if pay_run is None:
+            raise NotFoundError("Pay run not found.")
+        if pay_run.status != "draft":
+            raise UnprocessableError("Only draft payroll runs can be deleted.")
+        await self.repo.delete_pay_run(pay_run)
+        await self.session.commit()
 
     async def create_appraisal(
         self, organization_id: uuid.UUID, data: AppraisalCreate

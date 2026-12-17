@@ -45,6 +45,8 @@ class PayslipDocument:
     other_deductions: Decimal
     total_deductions: Decimal
     net_pay: Decimal
+    epf_contribution: Decimal = Decimal("0.00")
+    professional_tax: Decimal = Decimal("0.00")
 
 
 def _month_label(pay_month: date | None) -> str:
@@ -179,6 +181,8 @@ def payslip_pdf(d: PayslipDocument, logo: Picture | None) -> bytes:
         y + 24,
         "Deductions",
         [
+            ("EPF contribution", "Employee provident fund", d.epf_contribution),
+            ("Professional tax", "Statutory monthly PT", d.professional_tax),
             (
                 "Loss of Pay (LOP)",
                 f"{d.unpaid_leave_days} unpaid leave day(s)"
@@ -186,7 +190,7 @@ def payslip_pdf(d: PayslipDocument, logo: Picture | None) -> bytes:
                 else "No unpaid leave",
                 d.lop_deduction,
             ),
-            ("Other deductions", "Fixed / statutory deductions", d.other_deductions),
+            ("Other deductions", "Fixed deductions", d.other_deductions),
         ],
         "Total deductions",
         d.total_deductions,

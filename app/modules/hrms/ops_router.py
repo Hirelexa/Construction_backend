@@ -610,6 +610,33 @@ async def update_pay_run_status(
 
 
 @ops_router.post(
+    "/payroll/runs/{pay_run_id}/recalculate",
+    response_model=PayRunRead,
+    dependencies=[PayrollWriter],
+    responses=NOT_FOUND,
+)
+async def recalculate_pay_run(
+    pay_run_id: uuid.UUID, service: OpsServiceDep, auth: CurrentAuth
+) -> PayRunRead:
+    return PayRunRead.model_validate(
+        await service.recalculate_pay_run(auth.organization.id, pay_run_id)
+    )
+
+
+@ops_router.delete(
+    "/payroll/runs/{pay_run_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[PayrollWriter],
+    responses=NOT_FOUND,
+)
+async def delete_pay_run(
+    pay_run_id: uuid.UUID, service: OpsServiceDep, auth: CurrentAuth
+) -> Response:
+    await service.delete_pay_run(auth.organization.id, pay_run_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@ops_router.post(
     "/performance/appraisals",
     response_model=AppraisalRead,
     status_code=status.HTTP_201_CREATED,

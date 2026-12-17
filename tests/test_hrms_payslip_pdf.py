@@ -56,17 +56,21 @@ def test_payslip_pdf_layout_with_and_without_logo() -> None:
         gross_pay=Decimal("35800.00"),
         unpaid_leave_days=Decimal("1.5"),
         lop_deduction=Decimal("1750.00"),
+        epf_contribution=Decimal("1800.00"),
+        professional_tax=Decimal("200.00"),
         other_deductions=Decimal("1000.00"),
-        total_deductions=Decimal("2750.00"),
-        net_pay=Decimal("33050.00"),
+        total_deductions=Decimal("4750.00"),
+        net_pay=Decimal("31050.00"),
     )
     pdf_plain = payslip_pdf(doc, None)
     _check_pdf(pdf_plain)
     assert b"SALARY SLIP" in pdf_plain
     assert b"Asha Rao" in pdf_plain
     assert b"EMP-101" in pdf_plain
-    assert b"Rs. 33,050.00" in pdf_plain
-    assert b"Thirty Three Thousand" in pdf_plain
+    assert b"EPF contribution" in pdf_plain
+    assert b"Professional tax" in pdf_plain
+    assert b"Rs. 31,050.00" in pdf_plain
+    assert b"Thirty One Thousand" in pdf_plain
 
     logo = picture(PNG, "image/png")
     assert logo is not None
@@ -162,6 +166,8 @@ async def test_enriched_payslips_and_pdf_zip_downloads(
                 "employee_name": emp["full_name"],
                 "basic_pay": basic,
                 "allowances": "5000.00",
+                "epf_contribution": "1800.00",
+                "professional_tax": "200.00",
                 "deductions": "1000.00",
                 "overtime_hourly_rate": "200.00",
                 "effective_from": "2026-11-01",
@@ -189,7 +195,9 @@ async def test_enriched_payslips_and_pdf_zip_downloads(
     assert mahesh_slip["pan_last4"] == "234F"
     assert mahesh_slip["statutory_uan"] == "100112233445"
     assert mahesh_slip["pf_no"] == "PF/HYD/007"
-    assert mahesh_slip["total_deductions"] == "1000.00"
+    assert mahesh_slip["epf_contribution"] == "1800.00"
+    assert mahesh_slip["professional_tax"] == "200.00"
+    assert mahesh_slip["total_deductions"] == "3000.00"
 
     # Admin/HR can download individual PDF & full ZIP
     pdf_res = await client.get(f"{BASE}/payroll/runs/{run_id}/payslips/{mahesh_slip['id']}/pdf")
@@ -232,7 +240,9 @@ async def test_enriched_payslips_and_pdf_zip_downloads(
     assert my_slip["pay_run_status"] == "paid"
     assert my_slip["paid_at"] is not None
     assert my_slip["designation"] == "Project Engineer"
-    assert my_slip["total_deductions"] == "1000.00"
+    assert my_slip["epf_contribution"] == "1800.00"
+    assert my_slip["professional_tax"] == "200.00"
+    assert my_slip["total_deductions"] == "3000.00"
 
     my_pdf = await client.get(f"{BASE}/me/payslips/{my_slip['id']}/pdf")
     assert my_pdf.status_code == 200

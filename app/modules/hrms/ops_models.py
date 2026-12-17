@@ -243,6 +243,8 @@ class HrmsSalaryStructure(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("basic_pay >= 0", name="basic_pay"),
         CheckConstraint("allowances >= 0", name="allowances"),
         CheckConstraint("deductions >= 0", name="deductions"),
+        CheckConstraint("epf_contribution >= 0", name="epf_contribution"),
+        CheckConstraint("professional_tax >= 0", name="professional_tax"),
         CheckConstraint("overtime_hourly_rate >= 0", name="overtime_hourly_rate"),
         CheckConstraint(f"status IN ({_sql_in(SIMPLE_STATUSES)})", name="status"),
         UniqueConstraint(
@@ -265,6 +267,12 @@ class HrmsSalaryStructure(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Numeric(14, 2), default=Decimal("0.00"), server_default=text("0")
     )
     deductions: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0.00"), server_default=text("0")
+    )
+    epf_contribution: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0.00"), server_default=text("0")
+    )
+    professional_tax: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), default=Decimal("0.00"), server_default=text("0")
     )
     overtime_hourly_rate: Mapped[Decimal] = mapped_column(
@@ -319,6 +327,8 @@ class HrmsPayslip(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "AND lop_deduction >= 0 AND other_deductions >= 0 AND net_pay >= 0",
             name="amounts",
         ),
+        CheckConstraint("epf_contribution >= 0", name="epf_contribution"),
+        CheckConstraint("professional_tax >= 0", name="professional_tax"),
         CheckConstraint("unpaid_leave_days >= 0 AND overtime_hours >= 0", name="units"),
         UniqueConstraint(
             "pay_run_id", "employee_code", name="uq_hrms_payslips_pay_run_id_employee_code"
@@ -345,6 +355,12 @@ class HrmsPayslip(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     gross_pay: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     unpaid_leave_days: Mapped[Decimal] = mapped_column(Numeric(5, 1))
     lop_deduction: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    epf_contribution: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0.00"), server_default=text("0")
+    )
+    professional_tax: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), default=Decimal("0.00"), server_default=text("0")
+    )
     other_deductions: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     net_pay: Mapped[Decimal] = mapped_column(Numeric(14, 2))
 

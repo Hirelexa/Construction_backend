@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, or_, select, text
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hrms.models import (
@@ -354,18 +354,39 @@ class HrmsOpsRepository:
         )
 
     async def list_active_salaries(
-        self, organization_id: uuid.UUID
+        self, organization_id: uuid.UUID, pay_month: date, next_month: date
     ) -> Sequence[HrmsSalaryStructure]:
         rows = await self.session.scalars(
             select(HrmsSalaryStructure)
+            .outerjoin(
+                Employee,
+                and_(
+                    Employee.organization_id == organization_id,
+                    or_(
+                        Employee.id == HrmsSalaryStructure.employee_id,
+                        Employee.employee_code == HrmsSalaryStructure.employee_code,
+                    ),
+                ),
+            )
             .where(
                 HrmsSalaryStructure.organization_id == organization_id,
                 HrmsSalaryStructure.status == "active",
+                or_(
+                    and_(
+                        Employee.id.is_(None),
+                        HrmsSalaryStructure.effective_from < next_month,
+                    ),
+                    and_(
+                        Employee.id.is_not(None),
+                        Employee.joined_on < next_month,
+                        or_(Employee.exited_on.is_(None), Employee.exited_on >= pay_month),
+                    ),
+                ),
             )
             .order_by(HrmsSalaryStructure.employee_code)
             .limit(500)
         )
-        return rows.all()
+        return rows.unique().all()
 
     async def month_overtime_hours(
         self, organization_id: uuid.UUID, employee_code: str, month_start: date, next_month: date
@@ -420,6 +441,19 @@ class HrmsOpsRepository:
                 HrmsPayRun.id == pay_run_id, HrmsPayRun.organization_id == organization_id
             )
         )
+
+    async def delete_pay_run_payslips(
+        self, organization_id: uuid.UUID, pay_run_id: uuid.UUID
+    ) -> None:
+        await self.session.execute(
+            delete(HrmsPayslip).where(
+                HrmsPayslip.organization_id == organization_id,
+                HrmsPayslip.pay_run_id == pay_run_id,
+            )
+        )
+
+    async def delete_pay_run(self, row: HrmsPayRun) -> None:
+        await self.session.delete(row)
 
     async def list_pay_runs(
         self, organization_id: uuid.UUID, *, limit: int, offset: int
