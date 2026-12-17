@@ -23,6 +23,7 @@ Name100 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 Name150 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
 Name200 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Note300 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+BuyerName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)]
 Reference = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Money = Annotated[Decimal, Field(gt=0, le=Decimal("100000000000"), max_digits=14, decimal_places=2)]
@@ -198,6 +199,28 @@ class InvoiceAction(Strict):
         return self
 
 
+class InvoiceUpdate(Strict):
+    """An Administrator's correction: only what is sent changes. A total is never sent."""
+
+    billed_to_name: BuyerName | None = None
+    billed_to_address: Annotated[
+        str | None, StringConstraints(strip_whitespace=True, max_length=500)
+    ] = None
+    description: Name80 | None = None  # ad hoc only: else it is the milestone's name
+    amount: Money | None = None  # before tax
+    tax_percent: TaxPercent | None = None
+    due_date: date | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("Send at least one change")
+        for field in self.model_fields_set - {"billed_to_address"}:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be empty")
+        return self
+
+
 class InvoiceRow(BaseModel):
     id: uuid.UUID
     invoice_number: str
@@ -250,6 +273,7 @@ class ReminderOut(BaseModel):
 
 
 class InvoiceDetail(InvoiceRow):
+    milestone_id: uuid.UUID | None  # None for an invoice raised by hand
     billed_to_address: str | None
     agreement_value: Decimal
     share_percent: Decimal | None

@@ -45,12 +45,52 @@ class LogoInfo:
     version: int
 
 
-class OrganizationLogoService:
+class OrganizationFileService:
+    """What the logo and the signature share: one stored file named by the organization's row."""
+
     def __init__(self, session: AsyncSession, storage: FileStorage) -> None:
         self.session = session
         self.storage = storage
         self.repo = AuthRepository(session)
 
+    async def _read(self, key: str) -> bytes:
+        return b"".join([chunk async for chunk in self.storage.stream(key)])
+
+    async def _lock(self, organization_id: uuid.UUID) -> Organization:
+        organization = await self.repo.get_organization(organization_id, lock=True)
+        if organization is None:
+            raise NotFoundError("Organization not found.")
+        return organization
+
+    async def _audit(
+        self, organization_id: uuid.UUID, context: AuditContext, action: str, detail: str
+    ) -> None:
+        await self.repo.add_audit(
+            organization_id=organization_id,
+            actor_id=context.actor_id,
+            actor_label=context.actor_label,
+            category="Organization",
+            action=action,
+            target_type="organization",
+            target_id=organization_id,
+            detail=detail,
+            ip=context.ip,
+            request_id=context.request_id,
+        )
+
+    async def _discard(self, key: str | None) -> None:
+        """Delete a stored file. A failure is logged and ignored: it never fails the request."""
+        if key is None:
+            return
+        try:
+            await self.storage.delete(key)
+        except Exception:
+            logger.warning(
+                "An organization file could not be deleted from the storage", exc_info=True
+            )
+
+
+class OrganizationLogoService(OrganizationFileService):
     # --- reading -------------------------------------------------------------------------------
 
     async def info(self, organization_id: uuid.UUID) -> LogoInfo:
@@ -69,14 +109,11 @@ class OrganizationLogoService:
 
     async def load(self, info: LogoInfo) -> bytes:
         """The logo's bytes (at most 2 MB). A row whose file has gone is a 404, not a 500."""
-        chunks: list[bytes] = []
         try:
-            async for chunk in self.storage.stream(info.key):
-                chunks.append(chunk)
+            return await self._read(info.key)
         except FileNotFoundError:
             logger.warning("A logo file is missing from the storage")
             raise NotFoundError("This organization has no logo.") from None
-        return b"".join(chunks)
 
     # --- changing ------------------------------------------------------------------------------
 
@@ -153,36 +190,3 @@ class OrganizationLogoService:
         await self._audit(organization.id, audit, "Company logo removed", "")
         await self.session.commit()
         await self._discard(old_key)
-
-    # --- internals -----------------------------------------------------------------------------
-
-    async def _lock(self, organization_id: uuid.UUID) -> Organization:
-        organization = await self.repo.get_organization(organization_id, lock=True)
-        if organization is None:
-            raise NotFoundError("Organization not found.")
-        return organization
-
-    async def _audit(
-        self, organization_id: uuid.UUID, context: AuditContext, action: str, detail: str
-    ) -> None:
-        await self.repo.add_audit(
-            organization_id=organization_id,
-            actor_id=context.actor_id,
-            actor_label=context.actor_label,
-            category="Organization",
-            action=action,
-            target_type="organization",
-            target_id=organization_id,
-            detail=detail,
-            ip=context.ip,
-            request_id=context.request_id,
-        )
-
-    async def _discard(self, key: str | None) -> None:
-        """Delete a stored file. A failure is logged and ignored: it never fails the request."""
-        if key is None:
-            return
-        try:
-            await self.storage.delete(key)
-        except Exception:
-            logger.warning("A logo file could not be deleted from the storage", exc_info=True)

@@ -1068,3 +1068,134 @@ async def test_create_and_update_employee_with_invite_links_user_for_qr_punch(
     )
     assert patched.status_code == 200, patched.text
     assert len(re.findall(r"#token=([A-Za-z0-9_-]+)", caplog.text)) >= 2
+
+
+@pytest.mark.asyncio
+async def test_payroll_eligibility_recalculate_and_delete(client: AsyncClient) -> None:
+    admin_auth = await sign_in(client, "admin@acme.test")
+    client.headers.update(admin_auth)
+
+    # Employee joined Jan 2025 with salary effective Jan 2025 -> eligible for Jan 2025 & Feb 2025.
+    early = await client.post(
+        f"{BASE}/employees",
+        json={"full_name": "Early Joiner", "joined_on": "2025-01-01"},
+    )
+    assert early.status_code == 201, early.text
+    early_emp = early.json()
+
+    # Employee joined Dec 2026 -> MUST NOT be included in Jan 2025 or Feb 2025 pay runs.
+    late = await client.post(
+        f"{BASE}/employees",
+        json={"full_name": "Late Joiner", "joined_on": "2026-12-10"},
+    )
+    assert late.status_code == 201, late.text
+    late_emp = late.json()
+
+    # Employee exited Jan 2025 -> eligible for Jan 2025, excluded from Feb 2025 onwards.
+    exited = await client.post(
+        f"{BASE}/employees",
+        json={"full_name": "Jan Leaver", "joined_on": "2024-06-01"},
+    )
+    assert exited.status_code == 201, exited.text
+    exited_emp = exited.json()
+    exit_res = await client.post(
+        f"{BASE}/employees/{exited_emp['id']}/status",
+        json={"status": "exited", "exited_on": "2025-01-20"},
+    )
+    assert exit_res.status_code == 200, exit_res.text
+
+    for emp, eff, basic in (
+        (early_emp, "2026-11-01", "20000.00"),
+        (late_emp, "2025-01-01", "40000.00"),
+        (exited_emp, "2025-01-01", "15000.00"),
+    ):
+        sal = await client.post(
+            f"{BASE}/payroll/structures",
+            json={
+                "employee_code": emp["employee_code"],
+                "employee_name": emp["full_name"],
+                "basic_pay": basic,
+                "allowances": "0.00",
+                "deductions": "0.00",
+                "overtime_hourly_rate": "0.00",
+                "effective_from": eff,
+            },
+        )
+        assert sal.status_code == 201, sal.text
+
+    # Before anyone joined (2024-01-01), no eligible salary structures -> 422
+    too_early = await client.post(f"{BASE}/payroll/runs", json={"pay_month": "2024-01-01"})
+    assert too_early.status_code == 422
+
+    # Jan 2025 includes Early Joiner + Jan Leaver (excludes Late Joiner who joined Dec 2026),
+    # even when Early Joiner's single salary structure carries a later effective_from date.
+    jan_run_res = await client.post(f"{BASE}/payroll/runs", json={"pay_month": "2025-01-01"})
+    assert jan_run_res.status_code == 201, jan_run_res.text
+    jan_run = jan_run_res.json()
+    assert jan_run["employee_count"] == 2
+    assert jan_run["total_net"] == "35000.00"
+
+    jan_slips = (await client.get(f"{BASE}/payroll/runs/{jan_run['id']}/payslips")).json()["items"]
+    assert {s["employee_code"] for s in jan_slips} == {
+        early_emp["employee_code"],
+        exited_emp["employee_code"],
+    }
+
+    # Feb 2025 excludes Jan Leaver (exited 2025-01-20) & Late Joiner, and draft can be deleted cleanly
+    feb_res = await client.post(f"{BASE}/payroll/runs", json={"pay_month": "2025-02-01"})
+    assert feb_res.status_code == 201, feb_res.text
+    assert feb_res.json()["employee_count"] == 1
+    feb_id = feb_res.json()["id"]
+    assert (await client.delete(f"{BASE}/payroll/runs/{feb_id}")).status_code == 204
+    assert (await client.get(f"{BASE}/payroll/runs/{feb_id}/payslips")).status_code == 404
+
+    # Updating Early Joiner's salary structure (EPF + PT) and moving Jan Leaver's joining date past
+    # Jan 2025 updates recalculated totals and removes Jan Leaver from the draft pay run.
+    upd_sal = await client.post(
+        f"{BASE}/payroll/structures",
+        json={
+            "employee_code": early_emp["employee_code"],
+            "employee_name": early_emp["full_name"],
+            "basic_pay": "25000.00",
+            "allowances": "0.00",
+            "epf_contribution": "1800.00",
+            "professional_tax": "200.00",
+            "deductions": "0.00",
+            "overtime_hourly_rate": "0.00",
+            "effective_from": "2026-11-01",
+        },
+    )
+    assert upd_sal.status_code == 201
+    reactivate = await client.post(
+        f"{BASE}/employees/{exited_emp['id']}/status",
+        json={"status": "active"},
+    )
+    assert reactivate.status_code == 200, reactivate.text
+    move_exit = await client.post(
+        f"{BASE}/employees/{exited_emp['id']}/status",
+        json={"status": "exited", "exited_on": "2024-12-20"},
+    )
+    assert move_exit.status_code == 200, move_exit.text
+
+    recalc_res = await client.post(f"{BASE}/payroll/runs/{jan_run['id']}/recalculate")
+    assert recalc_res.status_code == 200, recalc_res.text
+    recalc = recalc_res.json()
+    assert recalc["employee_count"] == 1
+    assert recalc["total_deductions"] == "2000.00"
+    assert recalc["total_net"] == "23000.00"
+    recalc_slips = (await client.get(f"{BASE}/payroll/runs/{jan_run['id']}/payslips")).json()[
+        "items"
+    ]
+    assert [s["employee_code"] for s in recalc_slips] == [early_emp["employee_code"]]
+    assert recalc_slips[0]["epf_contribution"] == "1800.00"
+    assert recalc_slips[0]["professional_tax"] == "200.00"
+    assert recalc_slips[0]["total_deductions"] == "2000.00"
+
+    # Approved runs cannot be recalculated or deleted (422)
+    assert (
+        await client.patch(f"{BASE}/payroll/runs/{jan_run['id']}", json={"status": "approved"})
+    ).status_code == 200
+    assert (
+        await client.post(f"{BASE}/payroll/runs/{jan_run['id']}/recalculate")
+    ).status_code == 422
+    assert (await client.delete(f"{BASE}/payroll/runs/{jan_run['id']}")).status_code == 422

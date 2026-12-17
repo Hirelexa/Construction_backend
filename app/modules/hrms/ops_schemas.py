@@ -344,6 +344,8 @@ class SalaryStructureCreate(BaseModel):
     basic_pay: Money
     allowances: Money = Decimal("0.00")
     deductions: Money = Decimal("0.00")
+    epf_contribution: Money = Decimal("0.00")
+    professional_tax: Money = Decimal("0.00")
     overtime_hourly_rate: Money = Decimal("0.00")
     effective_from: date
 
@@ -357,6 +359,8 @@ class SalaryStructureRead(BaseModel):
     basic_pay: Decimal
     allowances: Decimal
     deductions: Decimal
+    epf_contribution: Decimal
+    professional_tax: Decimal
     overtime_hourly_rate: Decimal
     effective_from: date
     status: str
@@ -425,6 +429,8 @@ class PayslipRead(BaseModel):
     gross_pay: Decimal
     unpaid_leave_days: Decimal
     lop_deduction: Decimal
+    epf_contribution: Decimal = Decimal("0.00")
+    professional_tax: Decimal = Decimal("0.00")
     other_deductions: Decimal
     total_deductions: Decimal | None = None
     net_pay: Decimal
@@ -432,9 +438,12 @@ class PayslipRead(BaseModel):
     @model_validator(mode="after")
     def _fill_total_deductions(self) -> Self:
         if self.total_deductions is None:
-            self.total_deductions = (self.lop_deduction + self.other_deductions).quantize(
-                Decimal("0.01")
-            )
+            self.total_deductions = (
+                self.lop_deduction
+                + self.epf_contribution
+                + self.professional_tax
+                + self.other_deductions
+            ).quantize(Decimal("0.01"))
         return self
 
 
