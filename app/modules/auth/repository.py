@@ -995,7 +995,14 @@ class AuthRepository:
         )
         return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
-    async def list_sessions(self, user_id: uuid.UUID, now: datetime) -> list[Any]:
+    async def list_sessions(
+        self,
+        user_id: uuid.UUID,
+        now: datetime,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[list[Any], int]:
         """One row per live login session: when it started, last used, and where from."""
         live = (
             RefreshToken.user_id == user_id,
@@ -1019,7 +1026,8 @@ class AuthRepository:
             .group_by(RefreshToken.family_id)
             .subquery()
         )
-        rows = await self.session.execute(
+        total = int((await self.session.scalar(select(func.count()).select_from(span))) or 0)
+        stmt = (
             select(
                 span.c.family_id,
                 span.c.started_at,
@@ -1030,7 +1038,10 @@ class AuthRepository:
             .join(latest, latest.c.family_id == span.c.family_id)
             .order_by(span.c.last_used_at.desc())
         )
-        return list(rows.all())
+        if limit is not None:
+            stmt = stmt.limit(limit).offset(offset)
+        rows = await self.session.execute(stmt)
+        return list(rows.all()), total
 
     # --- idempotency ---------------------------------------------------------------------------
 

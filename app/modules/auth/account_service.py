@@ -186,19 +186,26 @@ class AccountService:
 
     # --- sessions ------------------------------------------------------------------------------
 
-    async def list_sessions(self, context: AuthContext) -> list[SessionRow]:
-        rows = await self.repo.list_sessions(context.user.id, _now())
-        return [
-            SessionRow(
-                id=row.family_id,
-                started_at=row.started_at,
-                last_used_at=row.last_used_at,
-                user_agent=row.user_agent,
-                ip=row.ip,
-                current=row.family_id == context.session_id,
-            )
-            for row in rows
-        ]
+    async def list_sessions(
+        self, context: AuthContext, *, limit: int | None = None, offset: int = 0
+    ) -> tuple[list[SessionRow], int]:
+        rows, total = await self.repo.list_sessions(
+            context.user.id, _now(), limit=limit, offset=offset
+        )
+        return (
+            [
+                SessionRow(
+                    id=row.family_id,
+                    started_at=row.started_at,
+                    last_used_at=row.last_used_at,
+                    user_agent=row.user_agent,
+                    ip=row.ip,
+                    current=row.family_id == context.session_id,
+                )
+                for row in rows
+            ],
+            total,
+        )
 
     async def revoke_session(
         self, context: AuthContext, session_id: uuid.UUID, client: ClientInfo
