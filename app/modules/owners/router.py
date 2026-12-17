@@ -887,4 +887,3 @@ async def attach_signed_copy(
 # Communication with owners: its own module, served under the same tag.
 router.include_router(communications_router)
 router.include_router(postsales_ops_router)
-router.include_router(postsales_ops_router)

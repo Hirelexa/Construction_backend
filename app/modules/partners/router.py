@@ -22,6 +22,7 @@ from app.modules.auth.dependencies import (
     require_any_permission,
     require_module_permission,
 )
+from app.modules.partners.portal_schemas import PortalLink
 from app.modules.partners.repository import PartnerFilters
 from app.modules.partners.schemas import (
     BulkAction,
@@ -300,7 +301,7 @@ async def approve_partner_commission(
         text(
             "UPDATE partner_commissions SET status = 'approved' "
             "WHERE id = :cid AND organization_id = :oid AND status = 'accrued' "
-            "RETURNING status"
+            "RETURNING status, partner_id, net_payable"
         ),
         {"cid": commission_id, "oid": ctx.organization.id},
     )
@@ -309,6 +310,7 @@ async def approve_partner_commission(
         from app.core.errors import ConflictError
 
         raise ConflictError("Commission not found or not in accrued status.")
+    await service.notify_portal(ctx, commission_id, row.partner_id, row.status, row.net_payable)
     await service.session.commit()
     return {"status": row[0]}
 
@@ -328,7 +330,7 @@ async def pay_partner_commission(
         text(
             "UPDATE partner_commissions SET status = 'paid', paid_at = NOW() "
             "WHERE id = :cid AND organization_id = :oid AND status IN ('accrued', 'approved') "
-            "RETURNING status"
+            "RETURNING status, partner_id, net_payable"
         ),
         {"cid": commission_id, "oid": ctx.organization.id},
     )
@@ -337,11 +339,30 @@ async def pay_partner_commission(
         from app.core.errors import ConflictError
 
         raise ConflictError("Commission not found or already paid.")
+    await service.notify_portal(ctx, commission_id, row.partner_id, row.status, row.net_payable)
     await service.session.commit()
     return {"status": row[0]}
 
 
 # --- one partner -----------------------------------------------------------------------------
+
+
+@router.put(
+    "/partners/{partner_id}/portal-user",
+    response_model=PartnerDetail,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def set_portal_user(
+    partner_id: uuid.UUID,
+    data: PortalLink,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> PartnerDetail:
+    """Link the partner to the login that signs in to the partner portal as them (``null`` clears
+    it). The person needs the Channel Partner role in CRM first."""
+    return await service.set_portal_user(auth, partner_id, data.user_id, client)
 
 
 @router.get("/partners/{partner_id}", response_model=PartnerDetail, dependencies=[Reader])

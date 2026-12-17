@@ -3,10 +3,11 @@
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 from app.api.deps import EmailSenderDep
 from app.core.errors import ErrorResponse
+from app.core.pagination import MAX_LIMIT, Page
 from app.modules.auth.account_service import AccountService
 from app.modules.auth.dependencies import (
     AuthServiceDep,
@@ -110,20 +111,30 @@ async def change_password(
     await service.change_password(context, data.current_password, data.new_password, client)
 
 
-@router.get("/sessions", response_model=list[SessionInfo])
-async def list_sessions(context: CurrentAuth, service: AccountsDep) -> list[SessionInfo]:
-    rows = await service.list_sessions(context)
-    return [
-        SessionInfo(
-            id=r.id,
-            started_at=r.started_at,
-            last_used_at=r.last_used_at,
-            user_agent=r.user_agent,
-            ip=r.ip,
-            current=r.current,
-        )
-        for r in rows
-    ]
+@router.get("/sessions", response_model=Page[SessionInfo])
+async def list_sessions(
+    context: CurrentAuth,
+    service: AccountsDep,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 5,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Page[SessionInfo]:
+    rows, total = await service.list_sessions(context, limit=limit, offset=offset)
+    return Page(
+        items=[
+            SessionInfo(
+                id=r.id,
+                started_at=r.started_at,
+                last_used_at=r.last_used_at,
+                user_agent=r.user_agent,
+                ip=r.ip,
+                current=r.current,
+            )
+            for r in rows
+        ],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

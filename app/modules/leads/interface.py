@@ -22,11 +22,25 @@ from app.modules.leads.assigned import notify_assigned
 from app.modules.leads.audiences import segment_filters
 from app.modules.leads.campaigns import Calendar, live_audience
 from app.modules.leads.campaigns import advance_campaigns as _advance
-from app.modules.leads.models import Lead, LeadActivity, LeadList, LeadListMember, LeadSegment
-from app.modules.leads.normalise import parse_budget, parse_property_types, parse_timeline
+from app.modules.leads.capture import CaptureCommand, capture_lead
+from app.modules.leads.models import (
+    Lead,
+    LeadActivity,
+    LeadList,
+    LeadListMember,
+    LeadSegment,
+    LeadSource,
+)
+from app.modules.leads.normalise import (
+    normalise_phone,
+    parse_budget,
+    parse_property_types,
+    parse_timeline,
+)
 from app.modules.leads.repository import (
     USERS,
     LeadFilters,
+    LeadRepository,
     Viewer,
     apply_lead_filters,
     format_number,
@@ -1165,3 +1179,88 @@ def _bhk_types(text: str | None) -> list[str]:
         return list(found)
     digits = [ch for ch in text if ch.isdigit()]
     return [BHK_WORDS[d] for d in dict.fromkeys(digits) if d in BHK_WORDS]
+
+
+# --- leads brought by a channel partner ----------------------------------------------------------
+
+PARTNER_SOURCE = "Channel partners"
+
+
+@dataclass(frozen=True)
+class PartnerLeadResult:
+    outcome: str  # "created", or "duplicate" when the phone is already a lead in that project
+    lead_number: str | None
+
+
+async def register_partner_lead(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    partner_id: uuid.UUID,
+    partner_label: str,
+    actor_id: uuid.UUID,
+    first_name: str,
+    last_name: str,
+    phone: str,
+    email: str | None,
+    note: str | None,
+    default_region: str,
+) -> PartnerLeadResult:
+    """A channel partner registers a customer. The same path as every other lead (``capture_lead``).
+
+    The caller has already proved the partner may work on the project. The lead is credited to
+    the partner, comes in under the "Channel partners" source (made on first use) and follows the
+    project's assignment rule. A phone that is already a lead in the project is reported as a
+    duplicate and changes nothing: the existing lead, its owner and its history stay untouched.
+    Does not commit.
+    """
+    e164, _ = normalise_phone(phone, default_region)
+    if not e164:
+        raise UnprocessableError("That phone number is not valid.")
+    taken = await session.scalar(
+        select(Lead.id).where(
+            Lead.project_id == project_id,
+            Lead.phone_e164 == e164,
+            Lead.merged_into_id.is_(None),
+            Lead.anonymized_at.is_(None),
+        )
+    )
+    if taken is not None:
+        return PartnerLeadResult("duplicate", None)
+
+    await session.execute(
+        pg_insert(LeadSource)
+        .values(organization_id=organization_id, name=PARTNER_SOURCE, kind="offline")
+        .on_conflict_do_nothing(index_elements=["organization_id", "name"])
+    )
+    source_id = await session.scalar(
+        select(LeadSource.id).where(
+            LeadSource.organization_id == organization_id, LeadSource.name == PARTNER_SOURCE
+        )
+    )
+    if source_id is None:  # pragma: no cover - the insert above made it
+        raise UnprocessableError("The channel partner lead source is not available.")
+    repo = LeadRepository(session)
+    result = await capture_lead(
+        repo,
+        CaptureCommand(
+            organization_id=organization_id,
+            project_id=project_id,
+            via="manual",
+            source_id=source_id,
+            first_name=first_name,
+            last_name=last_name,
+            email=email,
+            phone=phone,
+            created_by=actor_id,
+            actor_id=actor_id,
+            actor_label=partner_label,
+            default_region=default_region,
+            extras={"description": note} if note else {},
+        ),
+    )
+    if result.outcome != "created":  # lost a race to another arrival of the same phone
+        return PartnerLeadResult("duplicate", None)
+    await repo.set_partner(organization_id, result.lead_id, partner_id)
+    return PartnerLeadResult("created", result.lead_number)

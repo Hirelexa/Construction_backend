@@ -31,20 +31,49 @@ class NotificationService:
         unread_only: bool,
         limit: int,
         cursor: str | None,
+        include_crm: bool = True,
+        include_hrms: bool = True,
     ) -> NotificationPage:
         rows, next_cursor = await self.repo.page(
-            org, user, project_id, unread_only=unread_only, limit=limit, cursor=cursor
+            org,
+            user,
+            project_id,
+            unread_only=unread_only,
+            limit=limit,
+            cursor=cursor,
+            include_crm=include_crm,
+            include_hrms=include_hrms,
         )
         return NotificationPage(
             items=[NotificationOut.model_validate(r) for r in rows],
             next_cursor=next_cursor,
-            unread_count=await self.repo.unread_count(org, user, project_id),
+            unread_count=await self.repo.unread_count(
+                org,
+                user,
+                project_id,
+                include_crm=include_crm,
+                include_hrms=include_hrms,
+            ),
         )
 
     async def unread_count(
-        self, org: uuid.UUID, user: uuid.UUID, project_id: uuid.UUID | None
+        self,
+        org: uuid.UUID,
+        user: uuid.UUID,
+        project_id: uuid.UUID | None,
+        *,
+        include_crm: bool = True,
+        include_hrms: bool = True,
     ) -> UnreadCount:
-        return UnreadCount(unread_count=await self.repo.unread_count(org, user, project_id))
+        return UnreadCount(
+            unread_count=await self.repo.unread_count(
+                org,
+                user,
+                project_id,
+                include_crm=include_crm,
+                include_hrms=include_hrms,
+            )
+        )
 
     async def mark_read(
         self, org: uuid.UUID, user: uuid.UUID, notification_id: uuid.UUID
@@ -57,9 +86,21 @@ class NotificationService:
         return out
 
     async def read_all(
-        self, org: uuid.UUID, user: uuid.UUID, project_id: uuid.UUID | None
+        self,
+        org: uuid.UUID,
+        user: uuid.UUID,
+        project_id: uuid.UUID | None,
+        *,
+        include_crm: bool = True,
+        include_hrms: bool = True,
     ) -> ReadAllResult:
-        updated = await self.repo.read_all(org, user, project_id)
+        updated = await self.repo.read_all(
+            org,
+            user,
+            project_id,
+            include_crm=include_crm,
+            include_hrms=include_hrms,
+        )
         await self.session.commit()
         return ReadAllResult(updated=updated)
 
@@ -69,8 +110,20 @@ class NotificationService:
         await self.session.commit()
 
     async def clear_all(
-        self, org: uuid.UUID, user: uuid.UUID, project_id: uuid.UUID | None
+        self,
+        org: uuid.UUID,
+        user: uuid.UUID,
+        project_id: uuid.UUID | None,
+        *,
+        include_crm: bool = True,
+        include_hrms: bool = True,
     ) -> ClearAllResult:
-        cleared = await self.repo.clear_all(org, user, project_id)
+        cleared = await self.repo.clear_all(
+            org,
+            user,
+            project_id,
+            include_crm=include_crm,
+            include_hrms=include_hrms,
+        )
         await self.session.commit()
         return ClearAllResult(cleared=cleared)

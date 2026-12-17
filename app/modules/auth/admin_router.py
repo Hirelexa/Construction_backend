@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import EmailSenderDep, PasswordServiceDep, SessionDep
-from app.core.errors import ErrorResponse, NotFoundError
+from app.core.errors import ErrorResponse, ForbiddenError, NotFoundError
 from app.core.pagination import Page, PageQuery
 from app.modules.auth.admin_service import AdminService, audit_row
 from app.modules.auth.auth_service import AuthContext
@@ -17,6 +17,7 @@ from app.modules.auth.dependencies import (
     CurrentAuth,
     ensure_org_or_module_head,
     require_any_permission,
+    require_module_enabled,
     require_org_or_module_head,
     require_permission,
 )
@@ -180,6 +181,19 @@ async def _ensure_may_manage_invitation(
     await ensure_org_or_module_head(session, context, _INVITE, module_id)
 
 
+async def _ensure_may_manage_partners(session: AsyncSession, context: AuthContext) -> None:
+    """Inviting a partner's own login is part of managing that partner, so it needs
+    ``partners:manage`` in CRM (an Administrator always has it) rather than the Users permission."""
+    if context.account is None:
+        raise ForbiddenError
+    await require_module_enabled(session, context.organization.id, "crm")
+    held = await AuthRepository(session).module_permissions(
+        context.account.id, context.organization.id, "crm"
+    )
+    if "partners:manage" not in held:
+        raise ForbiddenError
+
+
 @router.post("/invitations", response_model=InvitationOut, status_code=status.HTTP_201_CREATED)
 async def create_invitation(
     data: InvitationCreate,
@@ -192,12 +206,15 @@ async def create_invitation(
 ) -> InvitationOut:
     """Invite someone. Inviting the same email again revokes the earlier link. The head of a module
     may invite people into that module."""
-    await ensure_org_or_module_head(
-        session,
-        context,
-        _INVITE,
-        data.target_module_id if data.target_type == "module" else None,
-    )
+    if data.partner_id is not None:
+        await _ensure_may_manage_partners(session, context)
+    else:
+        await ensure_org_or_module_head(
+            session,
+            context,
+            _INVITE,
+            data.target_module_id if data.target_type == "module" else None,
+        )
     invitation, email = await invitations.create(
         actor=context,
         organization_id=context.organization.id,
@@ -211,6 +228,7 @@ async def create_invitation(
         module_role_id=data.module_role_id,
         project_role_id=data.project_role_id,
         contractor_id=data.contractor_id,
+        partner_id=data.partner_id,
     )
     background.add_task(send_quietly, sender, email)
     return invitation_out(invitation)

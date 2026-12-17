@@ -61,6 +61,7 @@ PARTNER_KEYS = {
     "partners:commission_approve",
     "partners:commission_pay",
     "partners:reveal_bank",
+    "partners:portal",
 }
 HRMS_KEYS = {
     "hrms:view",
@@ -261,7 +262,8 @@ def test_default_roles_match_the_frontend_seed() -> None:
     assert not {p for p in sales if p.startswith(("finance:", "partners:"))}
     finance = {p for p in MODULE_PERMISSIONS if p.startswith("finance:")}
     assert {p for p in role("Accounts") if p.startswith("finance:")} == finance
-    assert role("Viewer") == {p for p in MODULE_PERMISSIONS if p.endswith(":view")}
+    # A Viewer only looks at the numbers: the dashboard and reports, and nothing that changes data.
+    assert role("Viewer") == {"dashboard:view", "reports:view"}
     assert {p for p in role("Finance") if p.startswith("finance:")} == finance
     assert "marketing:campaign" in role("Marketing")
     assert "presales:qualify" in role("Pre-Sales")
@@ -276,3 +278,4 @@ def test_nobody_but_the_administrator_gets_admin_permissions_by_default() -> Non
     for default in DEFAULT_ROLES:
         if not default.is_system:
             assert not default.permissions & ADMIN_PERMISSIONS, default.name
+    assert role("Channel Partner") == {"partners:portal"}

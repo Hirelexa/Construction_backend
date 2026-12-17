@@ -45,7 +45,6 @@ MAX_ACCURACY_M = 150  # a fix worse than this proves nothing about being on site
 MIN_GAP_SECONDS = 60  # a double scan is not a check-in followed by a check-out
 STALE_AFTER = timedelta(hours=20)  # an open record older than this was never checked out
 FUTURE_SLACK = timedelta(minutes=5)
-RECENT_DAYS = 14
 
 STALE_NOTE = "No check-out was recorded; closed when the next check-in came."
 
@@ -463,14 +462,22 @@ class AttendanceService(HrmsBase):
         )
         return [AttendanceRecordOut.model_validate(dict(r)) for r in rows], total
 
-    async def mine(self, ctx: AuthContext) -> MyAttendance:
+    async def mine(self, ctx: AuthContext, *, limit: int = 20, offset: int = 0) -> MyAttendance:
         org = ctx.organization.id
         employee = await self.repo.employee_for_user(org, ctx.user.id)
         if employee is None:
-            return MyAttendance(employee_id=None, employee_name=None, open_record=None, recent=[])
+            return MyAttendance(
+                employee_id=None,
+                employee_name=None,
+                open_record=None,
+                recent=[],
+                total=0,
+                limit=limit,
+                offset=offset,
+            )
         open_record = await self.repo.open_record(org, employee.id)
-        recent = await self.repo.records_for(
-            org, employee.id, today() - timedelta(days=RECENT_DAYS), 40
+        recent, total = await self.repo.records_for_employee(
+            org, employee.id, limit=limit, offset=offset
         )
         opened: dict[str, Any] | None = None
         if open_record is not None:
@@ -481,4 +488,7 @@ class AttendanceService(HrmsBase):
             employee_name=employee.full_name,
             open_record=AttendanceRecordOut.model_validate(opened) if opened else None,
             recent=[AttendanceRecordOut.model_validate(dict(r)) for r in recent],
+            total=total,
+            limit=limit,
+            offset=offset,
         )

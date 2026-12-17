@@ -7,7 +7,7 @@ Nothing here commits.
 import uuid
 from typing import Any, cast
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.partners.models import Partner
@@ -46,3 +46,34 @@ async def search_partners(
 
 
 __all__ = ["search_partners"]
+
+
+async def partner_for_invitation(
+    session: AsyncSession, organization_id: uuid.UUID, partner_id: uuid.UUID
+) -> tuple[str, str] | None:
+    """The partner's code and status when it can be given a portal login, else None (it does not
+    exist in this organization, or it is terminated)."""
+    row = (
+        await session.execute(
+            select(Partner.partner_code, Partner.status).where(
+                Partner.organization_id == organization_id, Partner.id == partner_id
+            )
+        )
+    ).first()
+    if row is None or row.status == "terminated":
+        return None
+    return row.partner_code, row.status
+
+
+async def link_portal_login(
+    session: AsyncSession, organization_id: uuid.UUID, partner_id: uuid.UUID, user_id: uuid.UUID
+) -> str | None:
+    """Make ``user_id`` the login that uses the portal as this partner (replacing an earlier one).
+    Returns the partner's code, or None when the partner is gone. Does not commit."""
+    code = await session.scalar(
+        update(Partner)
+        .where(Partner.organization_id == organization_id, Partner.id == partner_id)
+        .values(portal_user_id=user_id)
+        .returning(Partner.partner_code)
+    )
+    return None if code is None else str(code)

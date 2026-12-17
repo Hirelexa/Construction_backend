@@ -138,6 +138,14 @@ class Partner(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         Index("ix_partners_status", "organization_id", "status"),
         Index("ix_partners_labels", "labels", postgresql_using="gin"),
+        # One login per partner, and a login belongs to one partner (the partner portal).
+        Index(
+            "uq_partners_portal_user",
+            "organization_id",
+            "portal_user_id",
+            unique=True,
+            postgresql_where=text("portal_user_id IS NOT NULL"),
+        ),
         Index(
             "ix_partners_source_manager",
             "organization_id",
@@ -174,6 +182,8 @@ class Partner(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ARRAY(Text), server_default=text("'{}'"), default=list
     )
     source_manager_id: Mapped[uuid.UUID | None] = _user()
+    # The person who signs in to the partner portal as this partner. Set by staff (partners:manage).
+    portal_user_id: Mapped[uuid.UUID | None] = _user()
     # The percentage this partner earns when no commission rule of the project says otherwise.
     commission_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     existing_cp_code: Mapped[str | None] = mapped_column(String(40))
