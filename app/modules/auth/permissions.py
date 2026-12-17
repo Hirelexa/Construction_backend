@@ -61,6 +61,9 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "commission_approve",
         "commission_pay",
         "reveal_bank",
+        # The partner's own portal (``/partner-portal``): their leads, bookings and commission,
+        # nothing of anyone else's. It is held by the Channel Partner role alone.
+        "portal",
     ),
     "hrms": (
         "view",
@@ -122,6 +125,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
 _PARTNER_FINANCE = frozenset(
     {"partners:commission_approve", "partners:commission_pay", "partners:reveal_bank"}
 )
+# Staff roles never carry the partner's own-portal permission: it reads as one partner.
+_PARTNER_PORTAL = frozenset({"partners:portal"})
 _ADMIN_PERMISSIONS = ("users:invite", "users:manage", "roles:manage", "audit:view")
 
 MODULE_PERMISSIONS: frozenset[str] = frozenset(
@@ -164,7 +169,8 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
         description="Runs a project end to end, without bank reconciliation.",
         permissions=MODULE_PERMISSIONS
         - {"finance:reconcile", "finance:close_period", "sales:delete"}
-        - _PARTNER_FINANCE,
+        - _PARTNER_FINANCE
+        - _PARTNER_PORTAL,
     ),
     DefaultRole(
         name="Sales executive",
@@ -318,7 +324,8 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
     ),
     DefaultRole(
         name="Channel Partner",
-        description="Partner portal view for registered leads and commission tracking.",
-        permissions=frozenset({"dashboard:view", "partners:view", "sales:view"}),
+        description="The partner's own portal: their leads, bookings and commission only.",
+        # Not partners:view or sales:view: those read every partner and every lead.
+        permissions=frozenset({"partners:portal"}),
     ),
 )

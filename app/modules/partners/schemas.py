@@ -261,6 +261,8 @@ class PartnerDetail(BaseModel):
     alternate_phones: list[str]
     labels: list[str]
     source_manager: PersonRef | None
+    # The login that uses the partner portal as this partner, when staff have linked one.
+    portal_user: PersonRef | None = None
     commission_percent: Decimal | None
     existing_cp_code: str | None
     date_of_birth: date | None

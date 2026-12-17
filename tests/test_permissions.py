@@ -61,6 +61,7 @@ PARTNER_KEYS = {
     "partners:commission_approve",
     "partners:commission_pay",
     "partners:reveal_bank",
+    "partners:portal",
 }
 HRMS_KEYS = {
     "hrms:view",
@@ -277,3 +278,4 @@ def test_nobody_but_the_administrator_gets_admin_permissions_by_default() -> Non
     for default in DEFAULT_ROLES:
         if not default.is_system:
             assert not default.permissions & ADMIN_PERMISSIONS, default.name
+    assert role("Channel Partner") == {"partners:portal"}

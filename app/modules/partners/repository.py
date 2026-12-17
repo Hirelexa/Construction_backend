@@ -177,6 +177,7 @@ class PartnersRepository:
         project_id: uuid.UUID | None,
         limit: int,
         offset: int,
+        partner_id: uuid.UUID | None = None,
     ) -> tuple[Sequence[Row[Any]], int]:
         """Per partner: the leads they brought, the site visits and bookings those made, what the
         bookings are worth and the commission they earn. The commission is an estimate: the rate
@@ -193,9 +194,11 @@ class PartnersRepository:
             "q": pattern,
             "limit": limit,
             "offset": offset,
+            "partner": partner_id,
         }
         match = (
-            "p.organization_id = :org AND (CAST(:q AS text) IS NULL "
+            "p.organization_id = :org AND (CAST(:partner AS uuid) IS NULL "
+            "OR p.id = CAST(:partner AS uuid)) AND (CAST(:q AS text) IS NULL "
             "OR p.name ILIKE CAST(:q AS text) ESCAPE '\\' "
             "OR p.partner_code ILIKE CAST(:q AS text) ESCAPE '\\')"
         )
@@ -513,3 +516,146 @@ class PartnersRepository:
         names = "commission_rules_have_tranches, commission_tranches_total"
         await self.session.execute(text(f"SET CONSTRAINTS {names} IMMEDIATE"))
         await self.session.execute(text(f"SET CONSTRAINTS {names} DEFERRED"))
+
+    # --- the partner portal: everything below is for one partner, found from the login --------
+
+    async def partner_of_user(self, org: uuid.UUID, user_id: uuid.UUID) -> Partner | None:
+        return await self.session.scalar(
+            select(Partner).where(Partner.organization_id == org, Partner.portal_user_id == user_id)
+        )
+
+    async def user_for_portal(self, org: uuid.UUID, user_id: uuid.UUID) -> Row[Any] | None:
+        """The person a partner is to be linked to: id, account, name, email and status."""
+        return (
+            await self.session.execute(
+                text(
+                    "SELECT id, account_id, name, email, status FROM users "
+                    "WHERE organization_id = :o AND id = :u"
+                ),
+                {"o": org, "u": user_id},
+            )
+        ).first()
+
+    async def set_portal_user(
+        self, org: uuid.UUID, partner_id: uuid.UUID, user_id: uuid.UUID | None
+    ) -> None:
+        await self.session.execute(
+            update(Partner)
+            .where(Partner.organization_id == org, Partner.id == partner_id)
+            .values(portal_user_id=user_id)
+        )
+
+    async def portal_commission_totals(
+        self, org: uuid.UUID, partner_id: uuid.UUID
+    ) -> Sequence[Row[Any]]:
+        """Count and net payable of this partner's commissions, by status."""
+        rows = await self.session.execute(
+            text(
+                "SELECT status, count(*) AS n, coalesce(sum(net_payable), 0) AS net "
+                "FROM partner_commissions "
+                "WHERE organization_id = :o AND partner_id = :p GROUP BY status"
+            ),
+            {"o": org, "p": partner_id},
+        )
+        return rows.all()
+
+    async def portal_leads(
+        self, org: uuid.UUID, partner_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[Sequence[Row[Any]], int]:
+        """The leads this partner brought, newest first. Merged and erased leads are not shown."""
+        params = {"o": org, "p": partner_id, "limit": limit, "offset": offset}
+        total = await self.session.scalar(
+            text(
+                "SELECT count(*) FROM leads l WHERE l.organization_id = :o AND l.partner_id = :p "
+                "AND l.merged_into_id IS NULL AND l.anonymized_at IS NULL"
+            ),
+            params,
+        )
+        rows = await self.session.execute(
+            text(
+                "SELECT l.id, l.lead_number, l.first_name, l.last_name, l.phone_e164, "
+                "  l.project_id, pr.name AS project_name, l.status, l.site_visit_count, "
+                "  l.created_at, "
+                "  EXISTS (SELECT 1 FROM bookings b WHERE b.lead_id = l.id "
+                "    AND b.organization_id = l.organization_id AND b.status <> 'cancelled') "
+                "    AS booked "
+                "FROM leads l LEFT JOIN projects pr "
+                "  ON pr.id = l.project_id AND pr.organization_id = l.organization_id "
+                "WHERE l.organization_id = :o AND l.partner_id = :p "
+                "AND l.merged_into_id IS NULL AND l.anonymized_at IS NULL "
+                "ORDER BY l.created_at DESC, l.id LIMIT :limit OFFSET :offset"
+            ),
+            params,
+        )
+        return rows.all(), int(total or 0)
+
+    async def portal_commissions(
+        self, org: uuid.UUID, partner_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[Sequence[Row[Any]], int]:
+        """This partner's commissions with the booking they came from, newest first."""
+        params = {"o": org, "p": partner_id, "limit": limit, "offset": offset}
+        total = await self.session.scalar(
+            text(
+                "SELECT count(*) FROM partner_commissions c "
+                "WHERE c.organization_id = :o AND c.partner_id = :p"
+            ),
+            params,
+        )
+        rows = await self.session.execute(
+            text(
+                "SELECT c.id, c.project_id, pr.name AS project_name, c.booking_id, "
+                "  b.booking_number, b.buyer_name, u.number AS unit_number, "
+                "  c.gross_amount, c.gst_amount, c.tds_amount, c.net_payable, c.status, "
+                "  c.paid_at, c.created_at "
+                "FROM partner_commissions c "
+                "LEFT JOIN projects pr ON pr.id = c.project_id "
+                "  AND pr.organization_id = c.organization_id "
+                "LEFT JOIN bookings b ON b.id = c.booking_id "
+                "  AND b.organization_id = c.organization_id "
+                "LEFT JOIN units u ON u.id = b.unit_id AND u.organization_id = c.organization_id "
+                "WHERE c.organization_id = :o AND c.partner_id = :p "
+                "ORDER BY c.created_at DESC, c.id LIMIT :limit OFFSET :offset"
+            ),
+            params,
+        )
+        return rows.all(), int(total or 0)
+
+    async def portal_projects(self, org: uuid.UUID, partner_id: uuid.UUID) -> Sequence[Row[Any]]:
+        """The projects this partner may work on and the commission rate they earn in each (the
+        rule they are empanelled on, else their own default percentage)."""
+        rows = await self.session.execute(
+            text(
+                "SELECT pp.project_id, pr.name AS project_name, pp.is_active, "
+                "  coalesce(r.rate_percent, p.commission_percent) AS rate_percent "
+                "FROM partner_projects pp "
+                "JOIN partners p ON p.id = pp.partner_id "
+                "  AND p.organization_id = pp.organization_id "
+                "JOIN projects pr ON pr.id = pp.project_id "
+                "  AND pr.organization_id = pp.organization_id "
+                "LEFT JOIN commission_rules r ON r.id = pp.commission_rule_id "
+                "WHERE pp.organization_id = :o AND pp.partner_id = :p ORDER BY pr.name"
+            ),
+            {"o": org, "p": partner_id},
+        )
+        return rows.all()
+
+    async def portal_availability(
+        self, org: uuid.UUID, project_ids: Sequence[uuid.UUID]
+    ) -> Sequence[Row[Any]]:
+        """Units per project and type that are on sale: how many are open for booking now."""
+        if not project_ids:
+            return []
+        rows = await self.session.execute(
+            text(
+                "SELECT u.project_id, coalesce(t.name, 'Other') AS unit_type, "
+                "  count(*) FILTER (WHERE u.status = 'open') AS available, "
+                "  count(*) FILTER (WHERE u.status <> 'not_released') AS released "
+                "FROM units u LEFT JOIN unit_types t "
+                "  ON t.id = u.unit_type_id AND t.organization_id = u.organization_id "
+                "WHERE u.organization_id = :o AND u.project_id IN :ids "
+                "GROUP BY u.project_id, coalesce(t.name, 'Other') "
+                "ORDER BY u.project_id, coalesce(t.name, 'Other')"
+            ).bindparams(bindparam("ids", expanding=True)),
+            {"o": org, "ids": list(project_ids)},
+        )
+        return rows.all()
