@@ -627,8 +627,10 @@ async def punch(data: Punch, service: AttendanceDep, auth: CurrentAuth) -> Punch
 
 
 @router.get("/attendance/me", response_model=MyAttendance)
-async def my_attendance(service: AttendanceDep, auth: CurrentAuth) -> MyAttendance:
-    return await service.mine(auth)
+async def my_attendance(
+    service: AttendanceDep, auth: CurrentAuth, page: PageQuery
+) -> MyAttendance:
+    return await service.mine(auth, limit=page.limit, offset=page.offset)
 
 
 @router.get("/attendance/daily", response_model=DailyAttendance, dependencies=[Viewer])

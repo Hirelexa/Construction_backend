@@ -20,6 +20,7 @@ from app.modules.auth.models import (
     RolePermission,
     User,
 )
+from app.modules.auth.modules import module_of_permissions
 from app.modules.auth.organization_logo import OrganizationLogoService
 from app.modules.auth.organization_signature import OrganizationSignatureService
 from app.modules.auth.permissions import is_valid_permission
@@ -41,10 +42,16 @@ async def active_user_ids_with_permission(
 ) -> list[uuid.UUID]:
     """The active users of the organization whose role holds ``permission``.
 
-    The Administrator role holds every permission in code (it has no rows), so its users count.
+    Module-scoped permissions require an active membership and role in that module (plus the
+    Administrator system role), so users without CRM access never receive CRM/Finance notices.
     """
     if not is_valid_permission(permission):
         raise ValueError(f"unknown permission: {permission}")
+    module = module_of_permissions(frozenset({permission}), require_all=True)
+    if module is not None:
+        return await active_user_ids_with_module_permission(
+            session, organization_id, module, permission, limit=limit
+        )
     statement = (
         select(User.id)
         .join(Role, Role.id == User.role_id)
@@ -65,7 +72,12 @@ async def active_user_ids_with_permission(
 
 
 async def active_user_ids_with_module_permission(
-    session: AsyncSession, organization_id: uuid.UUID, module_id: str, permission: str
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    module_id: str,
+    permission: str,
+    *,
+    limit: int = MAX_RECIPIENTS,
 ) -> list[uuid.UUID]:
     """Active users whose role in ``module_id`` holds ``permission``, and the Administrator."""
     statement = (
@@ -87,9 +99,28 @@ async def active_user_ids_with_module_permission(
             ),
         )
         .order_by(User.id)
-        .limit(MAX_RECIPIENTS)
+        .limit(limit)
     )
     return list((await session.scalars(statement)).all())
+
+
+async def user_has_module_access(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    account_id: uuid.UUID | None,
+    module_id: str,
+    *,
+    is_system: bool = False,
+) -> bool:
+    """Whether a caller can access ``module_id`` (enabled in org and held by user)."""
+    repo = AuthRepository(session)
+    if not await repo.is_module_enabled(organization_id, module_id):
+        return False
+    if is_system:
+        return True
+    if account_id is None:
+        return False
+    return bool(await repo.module_permissions(account_id, organization_id, module_id))
 
 
 async def active_user_ids_for_accounts(

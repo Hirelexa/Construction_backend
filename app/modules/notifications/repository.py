@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, and_, func, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, and_, func, not_, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult, Result
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,10 +40,32 @@ def _count(result: Result[Any]) -> int:
     return int(cast(CursorResult[Any], result).rowcount or 0)
 
 
+CRM_LINK_PREFIXES = (
+    "/finance",
+    "/sales",
+    "/leads",
+    "/inventory",
+    "/marketing",
+    "/owners",
+    "/partners",
+    "/milestones",
+    "/presales",
+    "/postsales",
+    "/commhub",
+    "/reports",
+    "/dashboard",
+)
+
+
 def _visible(
-    org: uuid.UUID, user: uuid.UUID, project: uuid.UUID | None
+    org: uuid.UUID,
+    user: uuid.UUID,
+    project: uuid.UUID | None,
+    *,
+    include_crm: bool = True,
+    include_hrms: bool = True,
 ) -> list[ColumnElement[bool]]:
-    """The caller's own, uncleared rows (with a project: its rows and the organization-wide)."""
+    """The caller's own, uncleared rows scoped to the modules they hold."""
     clauses = [
         Notification.organization_id == org,
         Notification.user_id == user,
@@ -51,6 +73,20 @@ def _visible(
     ]
     if project is not None:
         clauses.append(or_(Notification.project_id == project, Notification.project_id.is_(None)))
+    if not include_crm:
+        clauses.append(
+            or_(
+                Notification.link.is_(None),
+                not_(or_(*(Notification.link.like(f"{p}%") for p in CRM_LINK_PREFIXES))),
+            )
+        )
+    if not include_hrms:
+        clauses.append(
+            or_(
+                Notification.link.is_(None),
+                not_(Notification.link.like("/hrms%")),
+            )
+        )
     return clauses
 
 
@@ -77,10 +113,20 @@ class NotificationRepository:
         unread_only: bool,
         limit: int,
         cursor: str | None,
+        include_crm: bool = True,
+        include_hrms: bool = True,
     ) -> tuple[list[Notification], str | None]:
         statement = (
             select(Notification)
-            .where(*_visible(org, user, project))
+            .where(
+                *_visible(
+                    org,
+                    user,
+                    project,
+                    include_crm=include_crm,
+                    include_hrms=include_hrms,
+                )
+            )
             .execution_options(populate_existing=True)
         )
         if unread_only:
@@ -98,11 +144,28 @@ class NotificationRepository:
             next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id)
         return rows, next_cursor
 
-    async def unread_count(self, org: uuid.UUID, user: uuid.UUID, project: uuid.UUID | None) -> int:
+    async def unread_count(
+        self,
+        org: uuid.UUID,
+        user: uuid.UUID,
+        project: uuid.UUID | None,
+        *,
+        include_crm: bool = True,
+        include_hrms: bool = True,
+    ) -> int:
         statement = (
             select(func.count())
             .select_from(Notification)
-            .where(*_visible(org, user, project), Notification.read_at.is_(None))
+            .where(
+                *_visible(
+                    org,
+                    user,
+                    project,
+                    include_crm=include_crm,
+                    include_hrms=include_hrms,
+                ),
+                Notification.read_at.is_(None),
+            )
         )
         return await self.session.scalar(statement) or 0
 
@@ -138,18 +201,55 @@ class NotificationRepository:
         )
         return await self.session.scalar(statement) is not None
 
-    async def read_all(self, org: uuid.UUID, user: uuid.UUID, project: uuid.UUID | None) -> int:
+    async def read_all(
+        self,
+        org: uuid.UUID,
+        user: uuid.UUID,
+        project: uuid.UUID | None,
+        *,
+        include_crm: bool = True,
+        include_hrms: bool = True,
+    ) -> int:
         statement = (
             update(Notification)
-            .where(and_(*_visible(org, user, project)), Notification.read_at.is_(None))
+            .where(
+                and_(
+                    *_visible(
+                        org,
+                        user,
+                        project,
+                        include_crm=include_crm,
+                        include_hrms=include_hrms,
+                    )
+                ),
+                Notification.read_at.is_(None),
+            )
             .values(read_at=func.now())
         )
         return _count(await self.session.execute(statement))
 
-    async def clear_all(self, org: uuid.UUID, user: uuid.UUID, project: uuid.UUID | None) -> int:
+    async def clear_all(
+        self,
+        org: uuid.UUID,
+        user: uuid.UUID,
+        project: uuid.UUID | None,
+        *,
+        include_crm: bool = True,
+        include_hrms: bool = True,
+    ) -> int:
         statement = (
             update(Notification)
-            .where(and_(*_visible(org, user, project)))
+            .where(
+                and_(
+                    *_visible(
+                        org,
+                        user,
+                        project,
+                        include_crm=include_crm,
+                        include_hrms=include_hrms,
+                    )
+                )
+            )
             .values(cleared_at=func.now())
         )
         return _count(await self.session.execute(statement))
