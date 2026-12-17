@@ -150,10 +150,6 @@ class DefaultRole:
     is_system: bool = False
 
 
-def _views(keys: frozenset[str]) -> frozenset[str]:
-    return frozenset(k for k in keys if k.endswith(":view"))
-
-
 DEFAULT_ROLES: tuple[DefaultRole, ...] = (
     DefaultRole(
         name=ADMINISTRATOR,
@@ -202,8 +198,9 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
     ),
     DefaultRole(
         name="Viewer",
-        description="Read-only access to every module.",
-        permissions=_views(MODULE_PERMISSIONS),
+        description="Read-only: the project dashboard and reports, nothing else.",
+        # Deliberately narrow: more is granted per organization on the Roles page.
+        permissions=frozenset({"dashboard:view", "reports:view"}),
     ),
     DefaultRole(
         name="Marketing",
