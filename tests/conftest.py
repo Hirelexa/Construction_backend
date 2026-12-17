@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 
 from dotenv import dotenv_values
 
@@ -33,6 +34,8 @@ from app.core.config import get_settings  # noqa: E402
 from app.core.security.passwords import PasswordService  # noqa: E402
 from app.db.session import get_session  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.modules.auth import service as auth_service  # noqa: E402
+from app.modules.auth.permissions import DEFAULT_ROLES, MODULE_PERMISSIONS  # noqa: E402
 from app.modules.auth.service import IdentityService  # noqa: E402
 
 
@@ -89,6 +92,26 @@ def _ensure_rls_tester_role() -> None:
             await engine.dispose()
 
     asyncio.run(create())
+
+
+@pytest.fixture(autouse=True)
+def viewer_reads_everything(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Most API tests use "Viewer" as the person who may read everything and change nothing.
+
+    The Viewer that ships is narrower (the dashboard and reports only, see test_permissions), so
+    organizations those tests create get a Viewer that reads every module instead. Tests of the
+    shipped role itself opt out with ``@pytest.mark.shipped_viewer``.
+    """
+    if request.node.get_closest_marker("shipped_viewer"):
+        return
+    reads = frozenset(key for key in MODULE_PERMISSIONS if key.endswith(":view"))
+    roles = tuple(
+        replace(role, permissions=reads) if role.name == "Viewer" else role
+        for role in DEFAULT_ROLES
+    )
+    monkeypatch.setattr(auth_service, "DEFAULT_ROLES", roles)
 
 
 @pytest.fixture(scope="session", autouse=True)

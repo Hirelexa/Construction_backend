@@ -36,6 +36,7 @@ def test_slugify() -> None:
     assert len(slugify("x" * 500)) == 80
 
 
+@pytest.mark.shipped_viewer
 async def test_new_organization_gets_the_default_roles(
     identity: IdentityService, session: AsyncSession
 ) -> None:
