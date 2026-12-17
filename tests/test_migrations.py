@@ -30,6 +30,89 @@ def test_migrations_round_trip() -> None:
     command.upgrade(config, "head")
 
 
+def test_crm_permission_backfill_reaches_organizations_that_already_existed() -> None:
+    """Roles are stored per organization, so a permission added to the catalogue later must be
+    copied to existing organizations by a migration or their sidebar loses those sections."""
+    config = _config()
+    organization_id = uuid.uuid4()
+    tables = ("organizations", "module_roles", "module_role_permissions")
+
+    async def run(statements: list[tuple[str, dict[str, Any]]]) -> list[Any]:
+        engine = create_async_engine(get_settings().database_url)
+        try:
+            async with engine.begin() as connection:
+                for table in tables:
+                    await connection.execute(
+                        text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
+                    )
+                rows: list[Any] = []
+                for sql, values in statements:
+                    result = await connection.execute(text(sql), values)
+                    rows = list(result.all()) if result.returns_rows else []
+                for table in reversed(tables):
+                    await connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+                return rows
+        finally:
+            await engine.dispose()
+
+    command.downgrade(config, "0092")
+    seed: list[tuple[str, dict[str, Any]]] = [
+        (
+            "INSERT INTO organizations (id, name, slug) VALUES (:id, 'Backfill Check', :slug)",
+            {"id": organization_id, "slug": f"backfill-{organization_id.hex}"},
+        )
+    ]
+    for name in ("Administrator", "Project manager", "Custom role"):
+        role_id = uuid.uuid4()
+        seed.append(
+            (
+                "INSERT INTO module_roles (id, organization_id, module_id, name, description) "
+                "VALUES (:id, :org, 'crm', :name, '')",
+                {"id": role_id, "org": organization_id, "name": name},
+            )
+        )
+        seed.append(
+            (
+                "INSERT INTO module_role_permissions (role_id, permission) "
+                "VALUES (:id, 'sales:view')",
+                {"id": role_id},
+            )
+        )
+    asyncio.run(run(seed))
+    try:
+        command.upgrade(config, "head")
+        rows = asyncio.run(
+            run(
+                [
+                    (
+                        "SELECT r.name, p.permission FROM module_role_permissions p "
+                        "JOIN module_roles r ON r.id = p.role_id WHERE r.organization_id = :org",
+                        {"org": organization_id},
+                    )
+                ]
+            )
+        )
+        held: dict[str, set[str]] = {}
+        for name, permission in rows:
+            held.setdefault(name, set()).add(permission)
+        for key in (
+            "presales:view",
+            "postsales:view",
+            "milestones:view",
+            "commhub:view",
+            "reports:view",
+        ):
+            assert key in held["Administrator"], key
+            assert key in held["Project manager"], key
+        assert "partners:view" in held["Administrator"]
+        # The organization-level keys stay out of the CRM module role.
+        assert "roles:manage" not in held["Administrator"]
+        # A role the organization made itself is not ours to change.
+        assert held["Custom role"] == {"sales:view"}
+    finally:
+        asyncio.run(run([("DELETE FROM organizations WHERE id = :org", {"org": organization_id})]))
+
+
 def test_hrms_role_migration_seeds_entitlements_without_reassigning_memberships() -> None:
     config = _config()
     organization_id = uuid.uuid4()
