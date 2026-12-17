@@ -42,6 +42,7 @@ from app.modules.hrms.ops_schemas import (
     PayRunRead,
     PayRunStatusUpdate,
     PayslipRead,
+    PayslipSignatoryRead,
     RosterCreate,
     RosterRead,
     RosterStatus,
@@ -539,6 +540,20 @@ def get_logo_storage(settings: SettingsDep) -> FileStorage:
 
 
 LogoStorageDep = Annotated[FileStorage, Depends(get_logo_storage)]
+Signed = Annotated[bool, Query(description="Print the organization's signature. Never on a draft.")]
+
+
+@ops_router.get(
+    "/payroll/signatory",
+    response_model=PayslipSignatoryRead | None,
+    dependencies=[PayrollWriter],
+)
+async def payslip_signatory(
+    service: OpsServiceDep, auth: CurrentAuth, storage: LogoStorageDep
+) -> PayslipSignatoryRead | None:
+    """Who signs the payslips, or null when the organization has no signature."""
+    found = await service.payslip_signatory(auth.organization.id, storage)
+    return PayslipSignatoryRead.model_validate(found) if found else None
 
 
 @ops_router.get(
@@ -566,8 +581,9 @@ async def download_pay_run_payslips_zip(
     service: OpsServiceDep,
     auth: CurrentAuth,
     storage: LogoStorageDep,
+    signed: Signed = True,
 ) -> Response:
-    name, archive = await service.pay_run_payslips_zip(auth, storage, pay_run_id)
+    name, archive = await service.pay_run_payslips_zip(auth, storage, pay_run_id, signed=signed)
     return Response(
         content=archive,
         media_type="application/zip",
@@ -586,8 +602,11 @@ async def download_payroll_payslip_pdf(
     service: OpsServiceDep,
     auth: CurrentAuth,
     storage: LogoStorageDep,
+    signed: Signed = True,
 ) -> Response:
-    name, pdf = await service.pay_run_payslip_pdf(auth, storage, pay_run_id, payslip_id)
+    name, pdf = await service.pay_run_payslip_pdf(
+        auth, storage, pay_run_id, payslip_id, signed=signed
+    )
     return Response(
         content=pdf,
         media_type="application/pdf",

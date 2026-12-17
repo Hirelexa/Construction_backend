@@ -14,9 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.core.files import FileStorage
-from app.core.pdf import picture
+from app.core.pdf import Picture, picture
 from app.modules.auth.dependencies import AuthContext
-from app.modules.auth.interface import organization_logo
+from app.modules.auth.interface import organization_logo, organization_signature_file
 from app.modules.hrms.alerts import event_key, tell_hr, tell_user
 from app.modules.hrms.ops_models import (
     BiometricSyncBatch,
@@ -60,7 +60,7 @@ from app.modules.hrms.ops_schemas import (
     TimesheetRead,
     TimesheetStatusUpdate,
 )
-from app.modules.hrms.payslip_pdf import PayslipDocument, payslip_pdf
+from app.modules.hrms.payslip_pdf import PayslipDocument, Signatory, payslip_pdf
 from app.modules.projects.interface import project_exists
 from app.modules.projects.models import Project
 
@@ -711,9 +711,30 @@ class HrmsOpsService:
         )
         return await self.enrich_payslips(organization_id, rows), total
 
+    async def payslip_signatory(
+        self, organization_id: uuid.UUID, storage: FileStorage
+    ) -> Signatory | None:
+        """Who signs the payslips. None when there is no signature, or a PDF cannot hold it."""
+        found = await organization_signature_file(self.session, storage, organization_id)
+        drawn = picture(found.data, found.content_type) if found else None
+        return Signatory(drawn, found.name, found.title) if found and drawn else None
+
+    async def _payslip_branding(
+        self, organization_id: uuid.UUID, storage: FileStorage, *, signed: bool
+    ) -> tuple[Picture | None, Signatory | None]:
+        logo = await organization_logo(self.session, storage, organization_id)
+        signatory = await self.payslip_signatory(organization_id, storage) if signed else None
+        return (picture(*logo) if logo else None), signatory
+
     def _build_payslip_pdf(
-        self, company_name: str, slip: PayslipRead, logo: tuple[bytes, str] | None
+        self,
+        company_name: str,
+        slip: PayslipRead,
+        logo: Picture | None,
+        signatory: Signatory | None,
     ) -> tuple[str, bytes]:
+        if slip.pay_run_status not in ("approved", "paid"):
+            signatory = None  # a draft can still be recalculated, so nobody has signed it
         doc = PayslipDocument(
             company=company_name,
             employee_code=slip.employee_code,
@@ -755,13 +776,13 @@ class HrmsOpsService:
         code = re.sub(r"[^A-Za-z0-9._-]+", "-", slip.employee_code).strip("-") or "employee"
         period = slip.pay_month.strftime("%Y-%m") if slip.pay_month is not None else "payslip"
         filename = f"Payslip-{code}-{period}.pdf"
-        return filename, payslip_pdf(doc, picture(*logo) if logo else None)
+        return filename, payslip_pdf(doc, logo, signatory)
 
     async def render_payslip_pdf(
-        self, auth: AuthContext, storage: FileStorage, slip: PayslipRead
+        self, auth: AuthContext, storage: FileStorage, slip: PayslipRead, *, signed: bool = True
     ) -> tuple[str, bytes]:
-        logo = await organization_logo(self.session, storage, auth.organization.id)
-        return self._build_payslip_pdf(auth.organization.name, slip, logo)
+        branding = await self._payslip_branding(auth.organization.id, storage, signed=signed)
+        return self._build_payslip_pdf(auth.organization.name, slip, *branding)
 
     async def pay_run_payslip_pdf(
         self,
@@ -769,6 +790,8 @@ class HrmsOpsService:
         storage: FileStorage,
         pay_run_id: uuid.UUID,
         payslip_id: uuid.UUID,
+        *,
+        signed: bool = True,
     ) -> tuple[str, bytes]:
         org_id = auth.organization.id
         if await self.repo.get_pay_run(org_id, pay_run_id) is None:
@@ -777,10 +800,15 @@ class HrmsOpsService:
         if row is None:
             raise NotFoundError("Payslip not found.")
         enriched = (await self.enrich_payslips(org_id, [row]))[0]
-        return await self.render_payslip_pdf(auth, storage, enriched)
+        return await self.render_payslip_pdf(auth, storage, enriched, signed=signed)
 
     async def pay_run_payslips_zip(
-        self, auth: AuthContext, storage: FileStorage, pay_run_id: uuid.UUID
+        self,
+        auth: AuthContext,
+        storage: FileStorage,
+        pay_run_id: uuid.UUID,
+        *,
+        signed: bool = True,
     ) -> tuple[str, bytes]:
         org_id = auth.organization.id
         run = await self.repo.get_pay_run(org_id, pay_run_id)
@@ -790,11 +818,11 @@ class HrmsOpsService:
         if not rows:
             raise NotFoundError("No payslips found for this pay run.")
         enriched = await self.enrich_payslips(org_id, rows)
-        logo = await organization_logo(self.session, storage, org_id)
+        branding = await self._payslip_branding(org_id, storage, signed=signed)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for slip in enriched:
-                filename, pdf = self._build_payslip_pdf(auth.organization.name, slip, logo)
+                filename, pdf = self._build_payslip_pdf(auth.organization.name, slip, *branding)
                 zf.writestr(filename, pdf)
         return f"Payslips-{run.pay_month:%Y-%m}.zip", buf.getvalue()
 

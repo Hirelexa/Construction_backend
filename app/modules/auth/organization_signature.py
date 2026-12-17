@@ -1,9 +1,10 @@
 """The authorised signatory's signature: one PNG or JPEG per organization, with the person's name
-and designation. It is printed on demand letters and invoices. This service commits.
+and designation. It is printed on demand letters, invoices and payslips. This service commits.
 
 The file follows the logo's rules (``organization_logo``): its type comes from its first bytes, its
 size is bounded, and it is stored under a key the server makes. Unlike the logo it is not open to
 everyone who is signed in: only Administrators, and people who can open finance documents, read it.
+Others only see it printed on a document of their own, such as an approved payslip.
 """
 
 import base64
