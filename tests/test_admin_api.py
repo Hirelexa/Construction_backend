@@ -199,11 +199,12 @@ async def test_another_organizations_user_is_not_found(api: AsyncClient) -> None
         ).status_code == 404
 
 
+@pytest.mark.shipped_viewer
 async def test_module_and_project_access_roles_and_members_are_listed(api: AsyncClient) -> None:
     crm_roles = (await call(api, "GET", "/module-roles?module_id=crm", "admin@acme.test")).json()
     assert {role["name"] for role in crm_roles} >= {"Administrator", "Viewer"}
     viewer_role = next(role for role in crm_roles if role["name"] == "Viewer")
-    assert "sales:view" in viewer_role["permissions"]
+    assert viewer_role["permissions"] == ["dashboard:view", "reports:view"]
 
     module_members = (
         await call(api, "GET", "/modules/crm/members?limit=100", "admin@acme.test")

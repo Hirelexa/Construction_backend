@@ -255,6 +255,133 @@ def test_site_configuration_roles_work_in_the_crm_after_the_migration() -> None:
         asyncio.run(run([("DELETE FROM organizations WHERE id = :org", org)]))
 
 
+def test_viewer_roles_are_narrowed_to_the_dashboard_and_reports() -> None:
+    """Viewer used to read every module. Existing Viewer roles lose that, in all three places the
+    permissions are stored, keep anything an admin added, gain the dashboard and reports they may
+    lack, and a differently named role built from Viewer is not touched."""
+    config = _config()
+    organization_id = uuid.uuid4()
+    project_id = uuid.uuid4()
+    org_viewer, org_copy, module_viewer, project_viewer = (uuid.uuid4() for _ in range(4))
+    tables = (
+        "organizations",
+        "projects",
+        "roles",
+        "role_permissions",
+        "module_roles",
+        "module_role_permissions",
+        "project_roles",
+        "project_role_permissions",
+    )
+
+    async def run(statements: list[tuple[str, dict[str, Any]]]) -> list[Any]:
+        engine = create_async_engine(get_settings().database_url)
+        try:
+            async with engine.begin() as connection:
+                for table in tables:
+                    await connection.execute(
+                        text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
+                    )
+                rows: list[Any] = []
+                for sql, values in statements:
+                    result = await connection.execute(text(sql), values)
+                    rows = list(result.all()) if result.returns_rows else []
+                for table in reversed(tables):
+                    await connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+                return rows
+        finally:
+            await engine.dispose()
+
+    def held(table: str, role_id: uuid.UUID) -> set[str]:
+        query = f"SELECT permission FROM {table} WHERE role_id = :id"  # noqa: S608
+        return {row[0] for row in asyncio.run(run([(query, {"id": role_id})]))}
+
+    command.downgrade(config, "0094")
+    org = {"org": organization_id}
+    everything = (
+        "commhub:view",
+        "dashboard:view",
+        "finance:view",
+        "hrms:view",
+        "inventory:view",
+        "marketing:view",
+        "milestones:view",
+        "owners:view",
+        "partners:view",
+        "postsales:view",
+        "presales:view",
+        "reports:view",
+        "sales:view",
+    )
+    seed: list[tuple[str, dict[str, Any]]] = [
+        (
+            "INSERT INTO organizations (id, name, slug) VALUES (:org, 'Viewer Check', :slug)",
+            {**org, "slug": f"viewer-{organization_id.hex}"},
+        ),
+        (
+            "INSERT INTO projects (id, organization_id, code, name) VALUES (:id, :org, 'VW', 'P')",
+            {**org, "id": project_id},
+        ),
+        (
+            "INSERT INTO roles (id, organization_id, name, description) "
+            "VALUES (:id, :org, 'Viewer', 'd')",
+            {**org, "id": org_viewer},
+        ),
+        (
+            "INSERT INTO roles (id, organization_id, name, description) "
+            "VALUES (:id, :org, 'Viewer copy', 'd')",
+            {**org, "id": org_copy},
+        ),
+        (
+            "INSERT INTO module_roles (id, organization_id, module_id, name, description) "
+            "VALUES (:id, :org, 'crm', 'Viewer', '')",
+            {**org, "id": module_viewer},
+        ),
+        (
+            "INSERT INTO project_roles (id, organization_id, project_id, name, description) "
+            "VALUES (:id, :org, :project, 'Viewer', '')",
+            {**org, "id": project_viewer, "project": project_id},
+        ),
+    ]
+    grants = (
+        ("role_permissions", org_viewer, (*everything, "sales:edit")),  # one added by an admin
+        ("role_permissions", org_copy, ("sales:view", "finance:view")),
+        (
+            "module_role_permissions",
+            module_viewer,
+            ("dashboard:view", "finance:view", "sales:view"),
+        ),
+        ("project_role_permissions", project_viewer, ("sales:view", "owners:view")),
+    )
+    for table, role_id, permissions in grants:
+        for permission in permissions:
+            seed.append(
+                (
+                    f"INSERT INTO {table} (role_id, permission) VALUES (:id, :p)",  # noqa: S608
+                    {"id": role_id, "p": permission},
+                )
+            )
+    asyncio.run(run(seed))
+    try:
+        command.upgrade(config, "head")
+        # The organization role: only the dashboard and reports remain, plus what an admin added.
+        assert held("role_permissions", org_viewer) == {
+            "dashboard:view",
+            "reports:view",
+            "sales:edit",
+        }
+        # The CRM role and the project role: narrowed, and the dashboard and reports are there.
+        assert held("module_role_permissions", module_viewer) == {"dashboard:view", "reports:view"}
+        assert held("project_role_permissions", project_viewer) == {
+            "dashboard:view",
+            "reports:view",
+        }
+        # A role that only started life as a Viewer is the organization's own now.
+        assert held("role_permissions", org_copy) == {"sales:view", "finance:view"}
+    finally:
+        asyncio.run(run([("DELETE FROM organizations WHERE id = :org", org)]))
+
+
 def test_hrms_role_migration_seeds_entitlements_without_reassigning_memberships() -> None:
     config = _config()
     organization_id = uuid.uuid4()

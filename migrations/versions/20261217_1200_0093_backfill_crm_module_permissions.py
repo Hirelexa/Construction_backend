@@ -9,6 +9,7 @@ sidebar sections once the frontend stopped falling back to other permissions.
 Administrator gets every CRM permission (it is the full-access role). The other default roles get
 only the keys their default in ``app/modules/auth/permissions.py`` grants in those five modules.
 Custom roles and permissions an admin already changed are left alone (``ON CONFLICT DO NOTHING``).
+Viewer is not given them here: it is narrowed to the dashboard and reports by migration 0095.
 
 Revision ID: 0093
 Revises: 0092
@@ -122,13 +123,6 @@ GRANTS: dict[str, tuple[str, ...]] = {
         "presales:schedule_visit",
         "presales:view",
         "reports:export",
-        "reports:view",
-    ),
-    "Viewer": (
-        "commhub:view",
-        "milestones:view",
-        "postsales:view",
-        "presales:view",
         "reports:view",
     ),
     "Marketing": (
