@@ -37,7 +37,7 @@ from app.modules.auth.permissions import ADMINISTRATOR, MODULE_PERMISSIONS, unkn
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import IdentityService
 from app.modules.hrms.interface import ensure_hrms_employee
-from app.modules.projects.models import ProjectMembership
+from app.modules.projects.models import ProjectMembership, ProjectRole
 from app.modules.projects.repository import ProjectRepository
 
 EXPORT_LIMIT = 10_000
@@ -210,13 +210,13 @@ class AdminService:
                 permissions=[RolePermission(permission=p) for p in sorted(permissions)],
             )
         )
+        crm_permissions = frozenset(
+            p for p in permissions if p in MODULE_PERMISSIONS and not p.startswith("hrms:")
+        )
         crm_module = await self.repo.get_organization_module(org, "crm")
         if crm_module is not None and crm_module.status == "active":
             existing_crm = {mr.name for mr in await self.repo.list_module_roles(org, "crm")}
             if name not in existing_crm:
-                crm_permissions = frozenset(
-                    p for p in permissions if p in MODULE_PERMISSIONS and not p.startswith("hrms:")
-                )
                 created_module_role = await self.repo.add_module_role(
                     ModuleRole(
                         organization_id=org,
@@ -229,6 +229,25 @@ class AdminService:
                     await self.repo.replace_module_role_permissions(
                         created_module_role.id, crm_permissions
                     )
+        projects, _ = await ProjectRepository(self.session).list(org, limit=200, offset=0)
+        for project in projects:
+            existing_project_roles = {
+                pr.name for pr in await self.repo.list_project_roles(org, project.id)
+            }
+            if name in existing_project_roles:
+                continue
+            created_project_role = await self.repo.add_project_role(
+                ProjectRole(
+                    organization_id=org,
+                    project_id=project.id,
+                    name=name,
+                    description=description,
+                )
+            )
+            if crm_permissions:
+                await self.repo.replace_project_role_permissions(
+                    created_project_role.id, crm_permissions
+                )
         await self.identity.record_audit(
             self._audit(actor, client),
             organization_id=org,
@@ -299,16 +318,29 @@ class AdminService:
         permissions: set[str] | None,
     ) -> None:
         """Sync matching CRM module roles when an org role is edited in Site configuration."""
+        crm_permissions = (
+            frozenset(
+                p for p in permissions if p in MODULE_PERMISSIONS and not p.startswith("hrms:")
+            )
+            if permissions is not None
+            else None
+        )
         for module_role in await self.repo.list_module_roles(organization_id, "crm"):
             if module_role.name != previous_name or module_role.name == ADMINISTRATOR:
                 continue
             module_role.name = role.name
             module_role.description = role.description
-            if permissions is not None:
-                crm_permissions = frozenset(
-                    p for p in permissions if p in MODULE_PERMISSIONS and not p.startswith("hrms:")
-                )
+            if crm_permissions is not None:
                 await self.repo.replace_module_role_permissions(module_role.id, crm_permissions)
+        for project_role in await self.repo.list_org_project_roles_by_name(
+            organization_id, previous_name
+        ):
+            if project_role.name == ADMINISTRATOR:
+                continue
+            project_role.name = role.name
+            project_role.description = role.description
+            if crm_permissions is not None:
+                await self.repo.replace_project_role_permissions(project_role.id, crm_permissions)
 
     async def delete_role(self, actor: AuthContext, role_id: uuid.UUID, client: ClientInfo) -> None:
         org = actor.organization.id
@@ -332,6 +364,14 @@ class AdminService:
                     f"and {m_invites} pending invitation(s)."
                 )
             await self.repo.delete_module_role(module_role)
+        for project_role in await self.repo.list_org_project_roles_by_name(org, role.name):
+            p_users, p_invites = await self.repo.project_role_usage(org, project_role.id)
+            if p_users or p_invites:
+                raise ConflictError(
+                    f"This role is in use on a project by {p_users} user(s) "
+                    f"and {p_invites} pending invitation(s)."
+                )
+            await self.repo.delete_project_role(project_role)
         await self.identity.record_audit(
             self._audit(actor, client),
             organization_id=org,

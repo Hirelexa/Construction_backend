@@ -461,6 +461,64 @@ class AuthRepository:
         )
         return frozenset(rows.all())
 
+    async def list_org_project_roles_by_name(
+        self, organization_id: uuid.UUID, name: str
+    ) -> Sequence[ProjectRole]:
+        result = await self.session.scalars(
+            select(ProjectRole).where(
+                ProjectRole.organization_id == organization_id,
+                ProjectRole.name == name,
+            )
+        )
+        return result.all()
+
+    async def add_project_role(self, role: ProjectRole) -> ProjectRole:
+        self.session.add(role)
+        await self.session.flush()
+        return role
+
+    async def replace_project_role_permissions(
+        self, role_id: uuid.UUID, permissions: frozenset[str]
+    ) -> None:
+        await self.session.execute(
+            delete(ProjectRolePermission).where(ProjectRolePermission.role_id == role_id)
+        )
+        for permission in sorted(permissions):
+            self.session.add(ProjectRolePermission(role_id=role_id, permission=permission))
+        await self.session.flush()
+
+    async def project_role_usage(
+        self, organization_id: uuid.UUID, role_id: uuid.UUID
+    ) -> tuple[int, int]:
+        members = await self.session.scalar(
+            select(func.count())
+            .select_from(ProjectMembership)
+            .where(
+                ProjectMembership.organization_id == organization_id,
+                ProjectMembership.role_id == role_id,
+            )
+        )
+        invites = await self.session.scalar(
+            select(func.count())
+            .select_from(Invitation)
+            .where(
+                Invitation.organization_id == organization_id,
+                Invitation.project_role_id == role_id,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+        )
+        return members or 0, invites or 0
+
+    async def delete_project_role(self, role: ProjectRole) -> None:
+        await self.session.execute(
+            update(Invitation)
+            .where(Invitation.project_role_id == role.id)
+            .values(project_role_id=None)
+        )
+        await self.session.delete(role)
+        await self.session.flush()
+
     async def list_project_members(
         self, organization_id: uuid.UUID, project_id: uuid.UUID, *, limit: int, offset: int
     ) -> tuple[Sequence[Any], int]:
