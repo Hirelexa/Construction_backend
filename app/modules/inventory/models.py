@@ -51,6 +51,8 @@ class Tower(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "towers"
     __table_args__ = (
         CheckConstraint("floors > 0", name="floors"),
+        CheckConstraint("parking_levels BETWEEN 0 AND 10", name="parking_levels"),
+        CheckConstraint("kind IN ('tower', 'clubhouse', 'other')", name="kind"),
         UniqueConstraint("project_id", "name", name="uq_towers_project_id_name"),
         UniqueConstraint("id", "organization_id", name="uq_towers_id_organization_id"),
         ForeignKeyConstraint(
@@ -65,6 +67,10 @@ class Tower(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     name: Mapped[str] = mapped_column(String(40))
     floors: Mapped[int] = mapped_column(SmallInteger)
+    # What the building is: a tower of flats, a clubhouse, or something else (no flats to sell).
+    kind: Mapped[str] = mapped_column(String(20), server_default="tower", default="tower")
+    # The basement levels B1 .. Bn under the tower (0 when it has no parking of its own).
+    parking_levels: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
     sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
 
 
@@ -282,6 +288,41 @@ class UnitHold(UUIDPrimaryKeyMixin, Base):
     )
 
 
+class BuildingFloor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """What one floor of a clubhouse or other building is: "Swimming pool", "Gym" ..."""
+
+    __tablename__ = "building_floors"
+    __table_args__ = (
+        CheckConstraint("floor > 0", name="floor"),
+        CheckConstraint(
+            "kind IN ('swimming_pool', 'gym', 'party_hall', 'indoor_games', 'coworking', "
+            "'kids_play', 'other')",
+            name="kind",
+        ),
+        UniqueConstraint("tower_id", "floor", name="uq_building_floors_tower_id_floor"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_building_floors_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            ondelete="CASCADE",
+            name="fk_building_floors_tower_id_towers",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    tower_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    floor: Mapped[int] = mapped_column(SmallInteger)
+    name: Mapped[str] = mapped_column(String(60))
+    kind: Mapped[str] = mapped_column(String(20), server_default="other", default="other")
+    notes: Mapped[str | None] = mapped_column(String(200))
+
+
 class ParkingArea(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "parking_areas"
     __table_args__ = (
@@ -298,6 +339,37 @@ class ParkingArea(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     organization_id: Mapped[uuid.UUID] = _org()
     project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     name: Mapped[str] = mapped_column(String(60))
+    # The tower this parking was set up with, when it was (a shared basement has none).
+    tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    # How each level is drawn, by level code: {"B1": {"bays_per_row": 10, "driveway_after": 1}}.
+    layout: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+
+
+class ParkingPriceOption(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A parking package a flat can be sold with, priced as a whole: ``B1``, ``B1+B2``, ``B2+B2``.
+
+    ``code`` names the basement level of each car, in order, joined by ``+``."""
+
+    __tablename__ = "parking_price_options"
+    __table_args__ = (
+        UniqueConstraint("project_id", "code", name="uq_parking_price_options_project_id_code"),
+        CheckConstraint("price >= 0", name="price"),
+        CheckConstraint("code ~ '^B[0-9]{1,2}(\\+B[0-9]{1,2}){0,3}$'", name="code"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_parking_price_options_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    code: Mapped[str] = mapped_column(String(20))
+    price: Mapped[Decimal] = mapped_column(Numeric(14, 2))
     sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
 
 
@@ -344,6 +416,7 @@ class ParkingSlot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The level the bay is on (0 is the ground), when it is known.
     floor: Mapped[int | None] = mapped_column(SmallInteger)
     level_code: Mapped[str] = mapped_column(String(20), server_default="B1", default="B1")
+    size_label: Mapped[str | None] = mapped_column(String(30))
     standard_price: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), server_default="0", default=Decimal("0")
     )

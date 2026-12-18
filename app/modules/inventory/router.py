@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.deps import SessionDep
@@ -33,12 +33,22 @@ from app.modules.inventory.schemas import (
     BulkLabels,
     BulkLabelsResult,
     Facing,
+    FloorFacilityOut,
+    FloorFacilitySet,
     FloorPlanOut,
     ImportReport,
+    LevelLayout,
     ParkingAreaCreate,
     ParkingAreaOut,
     ParkingAreaUpdate,
+    ParkingBaysAdd,
+    ParkingBaysAdded,
+    ParkingOptionOut,
+    ParkingPriceCreate,
+    ParkingPriceOut,
+    ParkingPriceUpdate,
     ParkingSlotCreate,
+    ParkingSlotDetails,
     ParkingSlotOut,
     ParkingSlotUpdate,
     StatsOut,
@@ -47,6 +57,8 @@ from app.modules.inventory.schemas import (
     StructureOut,
     TowerCreate,
     TowerOut,
+    TowerParkingOut,
+    TowerParkingSet,
     TowerUpdate,
     TransitionRequest,
     TransitionResult,
@@ -127,6 +139,7 @@ router = APIRouter(
 )
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 Reader = require_module_permission("crm", "inventory:view")
+LevelCode = Annotated[str, Path(pattern=r"^B[0-9]{1,2}$")]
 Manager = require_module_permission("crm", "inventory:manage")
 Mover = require_any_permission("inventory:open", "inventory:hold", "inventory:manage")
 
@@ -285,6 +298,18 @@ async def get_unit(
     return await service.unit_detail(auth, project_id, unit_id, history=include == "history")
 
 
+@router.get(
+    "/units/{unit_id}/parking-options",
+    response_model=list[ParkingOptionOut],
+    dependencies=[Reader],
+)
+async def get_parking_options(
+    project_id: uuid.UUID, unit_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> list[ParkingOptionOut]:
+    """The parking packages this flat can be booked with, and which have free bays now."""
+    return await service.parking_options(auth, project_id, unit_id)
+
+
 @router.get("/units/{unit_id}/floor-plan", response_model=FloorPlanOut, dependencies=[Reader])
 async def get_floor_plan(
     project_id: uuid.UUID, unit_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
@@ -433,6 +458,23 @@ async def create_tower(
     return await service.create_tower(auth, project_id, data, client)
 
 
+@router.put(
+    "/towers/{tower_id}/parking",
+    response_model=TowerParkingOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def set_tower_parking(
+    project_id: uuid.UUID,
+    tower_id: uuid.UUID,
+    data: TowerParkingSet,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> TowerParkingOut:
+    return await service.set_tower_parking(auth, project_id, tower_id, data, client)
+
+
 @router.patch(
     "/towers/{tower_id}", response_model=TowerOut, dependencies=[Manager], responses=CONFLICT
 )
@@ -450,6 +492,7 @@ async def update_tower(
 @router.post(
     "/structure/generate",
     response_model=StructureGenerated,
+    response_model_exclude_defaults=True,  # parking_bays appears only when bays were created
     status_code=201,
     dependencies=[Manager],
     responses=CONFLICT,
@@ -530,6 +573,129 @@ async def update_parking_area(
     return await service.update_parking_area(auth, project_id, area_id, data, client)
 
 
+@router.put(
+    "/towers/{tower_id}/floors/{floor}",
+    response_model=FloorFacilityOut,
+    dependencies=[Manager],
+)
+async def set_floor_facility(
+    project_id: uuid.UUID,
+    tower_id: uuid.UUID,
+    floor: Annotated[int, Path(ge=1, le=100)],
+    data: FloorFacilitySet,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> FloorFacilityOut:
+    """Say what a floor of a clubhouse or other building is (swimming pool, gym ...)."""
+    return await service.set_floor_facility(auth, project_id, tower_id, floor, data, client)
+
+
+@router.delete(
+    "/towers/{tower_id}/floors/{floor}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Manager],
+)
+async def clear_floor_facility(
+    project_id: uuid.UUID,
+    tower_id: uuid.UUID,
+    floor: Annotated[int, Path(ge=1, le=100)],
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.clear_floor_facility(auth, project_id, tower_id, floor, client)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put(
+    "/parking-areas/{area_id}/levels/{level_code}/layout",
+    response_model=ParkingAreaOut,
+    dependencies=[Manager],
+)
+async def set_parking_level_layout(
+    project_id: uuid.UUID,
+    area_id: uuid.UUID,
+    level_code: LevelCode,
+    data: LevelLayout,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingAreaOut:
+    """How one basement level is drawn: bays per row and where the driveway runs."""
+    return await service.set_level_layout(auth, project_id, area_id, level_code, data, client)
+
+
+@router.post(
+    "/parking-areas/{area_id}/levels/{level_code}/bays",
+    response_model=ParkingBaysAdded,
+    status_code=201,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def add_parking_level_bays(
+    project_id: uuid.UUID,
+    area_id: uuid.UUID,
+    level_code: LevelCode,
+    data: ParkingBaysAdd,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingBaysAdded:
+    """Add free bays at the end of one basement level."""
+    return await service.add_level_bays(auth, project_id, area_id, level_code, data, client)
+
+
+@router.post(
+    "/parking-prices",
+    response_model=ParkingPriceOut,
+    status_code=201,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def create_parking_price(
+    project_id: uuid.UUID,
+    data: ParkingPriceCreate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingPriceOut:
+    return await service.create_parking_price(auth, project_id, data, client)
+
+
+@router.patch(
+    "/parking-prices/{option_id}",
+    response_model=ParkingPriceOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def update_parking_price(
+    project_id: uuid.UUID,
+    option_id: uuid.UUID,
+    data: ParkingPriceUpdate,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingPriceOut:
+    return await service.update_parking_price(auth, project_id, option_id, data, client)
+
+
+@router.delete(
+    "/parking-prices/{option_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Manager],
+)
+async def delete_parking_price(
+    project_id: uuid.UUID,
+    option_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await service.delete_parking_price(auth, project_id, option_id, client)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post(
     "/parking-slots",
     response_model=ParkingSlotOut,
@@ -563,6 +729,42 @@ async def update_parking_slot(
 ) -> ParkingSlotOut:
     """Allot (``status: allotted`` and a ``unit_id``), free, or offer a bay for sale."""
     return await service.update_slot(auth, project_id, slot_id, data, client)
+
+
+@router.patch(
+    "/parking-slots/{slot_id}/details",
+    response_model=ParkingSlotOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def update_parking_slot_details(
+    project_id: uuid.UUID,
+    slot_id: uuid.UUID,
+    data: ParkingSlotDetails,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ParkingSlotOut:
+    """Change a bay's vehicle (car or bike) and size."""
+    return await service.update_slot_details(auth, project_id, slot_id, data, client)
+
+
+@router.delete(
+    "/parking-slots/{slot_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def delete_parking_slot(
+    project_id: uuid.UUID,
+    slot_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    """Remove a free bay. Allotted or separate-sale bays must be freed first."""
+    await service.delete_slot(auth, project_id, slot_id, client)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # --- import ------------------------------------------------------------------------------------

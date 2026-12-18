@@ -415,7 +415,7 @@ async def test_each_limit_is_a_validation_error(
 async def test_a_tower_field_that_is_missing_is_a_validation_error(
     api: AsyncClient, empty: Empty
 ) -> None:
-    for missing in ("name", "floors", "flats_per_floor", "unit_type_id", "base_rate"):
+    for missing in ("name", "floors"):
         tower = empty.tower("A")
         del tower[missing]
         response = await generate(api, empty, [tower])
@@ -423,6 +423,21 @@ async def test_a_tower_field_that_is_missing_is_a_validation_error(
         assert f"body.towers.0.{missing}" in [
             d["field"] for d in response.json()["error"]["details"]
         ]
+
+
+async def test_a_tower_missing_a_flat_field_is_told_what_to_give(
+    api: AsyncClient, empty: Empty
+) -> None:
+    """A tower has flats either every floor the same or in floor groups, so a missing flat field
+    is reported on the tower as a whole, naming what to give."""
+    for missing in ("flats_per_floor", "unit_type_id", "carpet_area", "saleable_area", "base_rate"):
+        tower = empty.tower("A")
+        del tower[missing]
+        response = await generate(api, empty, [tower])
+        assert response.status_code == 422, missing
+        assert "floor_groups" in response.text, missing
+        assert "flats_per_floor" in response.text, missing
+    await nothing_was_created(api, empty)
 
 
 async def test_more_than_twenty_towers_is_refused(api: AsyncClient, empty: Empty) -> None:

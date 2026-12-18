@@ -16,10 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
-from app.modules.inventory.models import Tower
+from app.modules.inventory.models import BuildingFloor, ParkingArea, ParkingSlot, Tower
 from app.modules.inventory.repository import InventoryRepository
 from app.modules.inventory.schemas import StructureGenerate, StructureGenerated
-from app.modules.inventory.service import _conflict_from
+from app.modules.inventory.service import _conflict_from, parking_area_name
 
 DEFAULT_FACING = "North"
 
@@ -47,7 +47,10 @@ class StructureGenerator:
         await self._check_request(org, project_id, data)
 
         towers: list[Tower] = []
+        areas: list[ParkingArea] = []
+        bays: list[ParkingSlot] = []
         rows: list[dict[str, Any]] = []
+        floors: list[BuildingFloor] = []
         for plan in data.towers:
             tower = Tower(
                 id=uuid.uuid4(),
@@ -55,24 +58,61 @@ class StructureGenerator:
                 project_id=project_id,
                 name=plan.name,
                 floors=plan.floors,
+                kind=plan.kind,
+                parking_levels=plan.parking_levels,
             )
             towers.append(tower)
+            floors.extend(
+                BuildingFloor(
+                    organization_id=org,
+                    project_id=project_id,
+                    tower_id=tower.id,
+                    floor=f.floor,
+                    name=f.name,
+                    kind=f.kind,
+                    notes=f.notes or None,
+                )
+                for f in plan.facilities
+            )
+            if plan.parking_levels:
+                area = ParkingArea(
+                    id=uuid.uuid4(),
+                    organization_id=org,
+                    project_id=project_id,
+                    tower_id=tower.id,
+                    name=parking_area_name(plan.name),
+                )
+                areas.append(area)
+                bay = 0
+                for level in range(1, plan.parking_levels + 1):
+                    for _ in range(plan.bays_per_level):
+                        bay += 1
+                        bays.append(
+                            ParkingSlot(
+                                organization_id=org,
+                                area_id=area.id,
+                                bay_number=bay,
+                                vehicle_type="car",
+                                level_code=f"B{level}",
+                                floor=-level,
+                            )
+                        )
             for floor in range(1, plan.floors + 1):
-                for position in range(1, plan.flats_per_floor + 1):
+                for position, flat in enumerate(plan.flats_on(floor), start=1):
                     rows.append(
                         {
                             "id": uuid.uuid4(),
                             "organization_id": org,
                             "project_id": project_id,
                             "tower_id": tower.id,
-                            "unit_type_id": plan.unit_type_id,
+                            "unit_type_id": flat.unit_type_id,
                             "number": flat_number(plan.name, floor, position),
                             "floor": floor,
                             "position": position,
                             "facing": DEFAULT_FACING,
-                            "carpet_area": plan.carpet_area,
-                            "saleable_area": plan.saleable_area,
-                            "base_rate": plan.base_rate,
+                            "carpet_area": flat.carpet_area,
+                            "saleable_area": flat.saleable_area,
+                            "base_rate": flat.base_rate,
                             "floor_rise_amount": Decimal(0),
                             "view_charge_amount": Decimal(0),
                             "status": "not_released",
@@ -80,6 +120,9 @@ class StructureGenerator:
                     )
         try:
             await self.repo.add_all(towers)
+            await self.repo.add_all(areas)
+            await self.repo.add_all(floors)
+            await self.repo.add_all(bays)
             await self.repo.add_units(rows)
             await record_audit(
                 self.session,
@@ -93,7 +136,7 @@ class StructureGenerator:
         except IntegrityError as exc:
             await self.session.rollback()
             raise _conflict_from(exc) from exc
-        return StructureGenerated(towers=len(towers), flats=len(rows))
+        return StructureGenerated(towers=len(towers), flats=len(rows), parking_bays=len(bays))
 
     async def _check_request(
         self, org: uuid.UUID, project_id: uuid.UUID, data: StructureGenerate
@@ -107,7 +150,13 @@ class StructureGenerator:
             if existing.name in names:
                 raise ConflictError(f"Tower {existing.name} already exists in this project.")
 
-        for type_id in dict.fromkeys(plan.unit_type_id for plan in data.towers):
+        type_ids = dict.fromkeys(
+            flat.unit_type_id
+            for plan in data.towers
+            for floor in range(1, plan.floors + 1)
+            for flat in plan.flats_on(floor)
+        )
+        for type_id in type_ids:
             if await self.repo.get_unit_type(org, project_id, type_id) is None:
                 raise UnprocessableError(
                     "Unknown unit type: it is not a unit type of this project."
@@ -117,7 +166,7 @@ class StructureGenerator:
             flat_number(plan.name, floor, position)
             for plan in data.towers
             for floor in range(1, plan.floors + 1)
-            for position in range(1, plan.flats_per_floor + 1)
+            for position in range(1, len(plan.flats_on(floor)) + 1)
         ]
         taken = await self.repo.units_by_number(org, project_id, numbers)
         if taken:
@@ -126,5 +175,10 @@ class StructureGenerator:
 
 
 def _describe(data: StructureGenerate, flats: int) -> str:
-    towers = ", ".join(f"{t.name} ({t.floors} x {t.flats_per_floor})" for t in data.towers)
+    towers = ", ".join(
+        f"{t.name} ({t.floors} x {t.flats_per_floor})"
+        if t.flats_per_floor
+        else f"{t.name} ({t.kind}, {t.floors} floors, {t.flat_count} flats)"
+        for t in data.towers
+    )
     return f"{len(data.towers)} towers, {flats} flats: {towers}"

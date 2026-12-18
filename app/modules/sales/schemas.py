@@ -350,8 +350,17 @@ class CostIn(Strict):
     unit_cost: Money | None = None
     gst_rate: Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)] | None = None
     parking: ParkingIn | None = None
+    # A parking package the project prices (B1, B1+B2 ...). The server takes the price from the
+    # project's price list, so it is never sent; use this or ``parking``, not both.
+    parking_option_id: uuid.UUID | None = None
     corpus_fund: Money | None = None
     caution_deposit: Money | None = None
+
+    @model_validator(mode="after")
+    def _one_kind_of_parking(self) -> Self:
+        if self.parking is not None and self.parking_option_id is not None:
+            raise ValueError("Choose a parking package or give the parking, not both")
+        return self
 
 
 class PaymentIn(Strict):
