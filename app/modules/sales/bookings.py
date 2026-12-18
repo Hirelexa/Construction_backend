@@ -14,6 +14,7 @@ put back together. A registered booking cannot be cancelled here.
 
 import hashlib
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -26,8 +27,11 @@ from app.core.errors import ConflictError, ForbiddenError, NotFoundError, Unproc
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.finance.interface import record_booking_receipt
 from app.modules.inventory.booking import (
+    allot_package,
     allot_parking,
     book_unit,
+    check_package,
+    parking_package,
     parking_quote,
     register_unit,
     release_unit,
@@ -50,7 +54,6 @@ from app.modules.sales.schemas import (
     BookingTermsOut,
     ChargeLineIn,
     ChargeLineOut,
-    ParkingIn,
     StatRow,
     StatsOut,
 )
@@ -119,10 +122,25 @@ def _receipt_key(booking_key: str) -> str:
 _BAY_TYPES = {"side_by_side": "side by side", "back_to_back": "back to back"}
 
 
-def _parking_line(parking: ParkingIn) -> ChargeLineIn:
+@dataclass(frozen=True)
+class _Entitlement:
+    """The parking sold with the flat, as the booking keeps it."""
+
+    type: str
+    level: str | None
+    size: str | None
+    slots: int
+    amount: Decimal
+
+
+def _parking_line(parking: _Entitlement) -> ChargeLineIn:
     plural = "s" if parking.slots != 1 else ""
+    where = f"{parking.level.replace('+', ' + ')}, " if parking.level else ""
+    if parking.type == "package":
+        return ChargeLineIn(
+            name=f"Car parking ({where}{parking.slots} slot{plural})", amount=parking.amount
+        )
     kind = _BAY_TYPES.get(parking.type, parking.type)
-    where = f"{parking.level}, " if parking.level else ""
     return ChargeLineIn(
         name=f"Car parking ({where}{kind}, {parking.slots} slot{plural})", amount=parking.amount
     )
@@ -298,7 +316,19 @@ class BookingService(SalesBase):
             raise NotFoundError("Unit not found.")
         if preview.status in ("booked", "registered"):
             raise ConflictError("The unit is not available for booking.")
-        if data.cost is not None and data.cost.parking is not None and data.parking_slot_ids:
+        parking: _Entitlement | None = None
+        if data.cost is not None and data.cost.parking is not None:
+            given = data.cost.parking
+            parking = _Entitlement(given.type, given.level, given.size, given.slots, given.amount)
+        elif data.cost is not None and data.cost.parking_option_id is not None:
+            package = await parking_package(
+                self.session, org, project_id, data.cost.parking_option_id
+            )
+            if package is None:
+                raise UnprocessableError("That parking package is not priced in this project.")
+            parking = _Entitlement("package", package.code, None, package.cars, package.price)
+            await check_package(self.session, org, project_id, data.unit_id, package.code)
+        if parking is not None and data.parking_slot_ids:
             raise UnprocessableError("Choose parking bays or a parking amount, not both.")
         quote = await parking_quote(self.session, org, project_id, data.parking_slot_ids)
 
@@ -327,8 +357,8 @@ class BookingService(SalesBase):
                     f"The unit cost cannot be more than the unit's listed price ({listed:,.2f})."
                 )
             discount = listed - form.unit_cost
-        if form is not None and form.parking is not None:
-            lines = [*lines, _parking_line(form.parking)]
+        if parking is not None:
+            lines = [*lines, _parking_line(parking)]
         token = data.token_amount
         if data.payment is not None:
             if data.token_amount > 0 and data.token_amount != data.payment.amount:
@@ -385,6 +415,16 @@ class BookingService(SalesBase):
             unit_id=data.unit_id,
             slot_ids=data.parking_slot_ids,
         )
+        # A parking package takes its bays now, the lowest free ones on each level it names. The
+        # package's price is already a charge line, so the bays add nothing to the amount.
+        if parking is not None and parking.type == "package" and parking.level:
+            await allot_package(
+                self.session,
+                org=org,
+                project=project_id,
+                unit_id=data.unit_id,
+                code=parking.level,
+            )
         # 4. The price comes from the unit, or from the chosen cost sheet, plus the chosen lines.
         price, final_lines = price_from(sheet if sheet is not None else unit, parking_amount)
 
@@ -416,10 +456,10 @@ class BookingService(SalesBase):
             discount_amount=price.discount_amount,
             token_amount=token,
             gst_rate=gst_rate,
-            parking_type=form.parking.type if form is not None and form.parking else None,
-            parking_level=form.parking.level if form is not None and form.parking else None,
-            parking_size=form.parking.size if form is not None and form.parking else None,
-            parking_slots=form.parking.slots if form is not None and form.parking else None,
+            parking_type=parking.type if parking is not None else None,
+            parking_level=parking.level if parking is not None else None,
+            parking_size=parking.size if parking is not None else None,
+            parking_slots=parking.slots if parking is not None else None,
             terms_accepted_at=now if accepted else None,
             terms_accepted_by=ctx.user.id if accepted else None,
             terms_snapshot=snapshot,

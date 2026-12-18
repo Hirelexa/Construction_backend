@@ -17,7 +17,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
-from app.modules.inventory.models import ParkingArea, ParkingSlot, Unit
+from app.modules.inventory.models import ParkingArea, ParkingPriceOption, ParkingSlot, Unit
 from app.modules.inventory.repository import EFFECTIVE_STATUS, InventoryRepository
 
 CENT = Decimal("0.01")
@@ -105,6 +105,147 @@ async def _slots(
         if row.status not in ("free", "separate_sale"):
             raise ConflictError("A parking bay is already allotted.")
     return rows
+
+
+@dataclass(frozen=True)
+class ParkingPackage:
+    """A priced parking package: ``code`` is ``B1``, ``B1+B2`` ..., one level per car."""
+
+    code: str
+    price: Decimal
+    cars: int
+
+
+async def parking_package(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, option_id: uuid.UUID
+) -> ParkingPackage | None:
+    """The package and its price as they are now, or None when the project does not sell it."""
+    option = await session.scalar(
+        select(ParkingPriceOption).where(
+            ParkingPriceOption.id == option_id,
+            ParkingPriceOption.organization_id == org,
+            ParkingPriceOption.project_id == project,
+        )
+    )
+    if option is None:
+        return None
+    return ParkingPackage(option.code, option.price, len(option.code.split("+")))
+
+
+async def _parking_area_ids(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, unit_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The parking areas a flat's package comes from: its tower's own, or, when the tower has
+    none, the project's shared basements (areas that belong to no tower)."""
+    tower_id = await session.scalar(
+        select(Unit.tower_id).where(
+            Unit.id == unit_id, Unit.organization_id == org, Unit.project_id == project
+        )
+    )
+    if tower_id is None:
+        raise NotFoundError("Unit not found.")
+    base = select(ParkingArea.id).where(
+        ParkingArea.organization_id == org, ParkingArea.project_id == project
+    )
+    own = list((await session.scalars(base.where(ParkingArea.tower_id == tower_id))).all())
+    if own:
+        return own
+    return list((await session.scalars(base.where(ParkingArea.tower_id.is_(None)))).all())
+
+
+async def free_bays_by_level(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, unit_id: uuid.UUID
+) -> dict[str, int]:
+    """The free bays a flat's package can use, by basement level (B1, B2 ...). Reads only."""
+    areas = await _parking_area_ids(session, org, project, unit_id)
+    if not areas:
+        return {}
+    rows = await session.execute(
+        select(ParkingSlot.level_code, func.count())
+        .where(
+            ParkingSlot.organization_id == org,
+            ParkingSlot.area_id.in_(areas),
+            ParkingSlot.status == "free",
+        )
+        .group_by(ParkingSlot.level_code)
+    )
+    return {level: int(count) for level, count in rows.all()}
+
+
+def package_needs(code: str) -> dict[str, int]:
+    """The bays a package takes on each level: ``B1+B2`` is one on B1 and one on B2."""
+    needs: dict[str, int] = {}
+    for level in code.split("+"):
+        needs[level] = needs.get(level, 0) + 1
+    return dict(sorted(needs.items()))
+
+
+def package_shortage(level: str, needed: int, free: int) -> str:
+    return (
+        f"Not enough free parking on {level}: the package needs {needed}, "
+        f"{free} {'is' if free == 1 else 'are'} free."
+    )
+
+
+async def check_package(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, unit_id: uuid.UUID, code: str
+) -> None:
+    """Refuse a package the flat's parking cannot supply now. Reads only, so a booking can be
+    turned down before anything is written; ``allot_package`` still decides when it is made."""
+    free = await free_bays_by_level(session, org, project, unit_id)
+    for level, needed in package_needs(code).items():
+        if free.get(level, 0) < needed:
+            raise ConflictError(package_shortage(level, needed, free.get(level, 0)))
+
+
+async def allot_package(
+    session: AsyncSession,
+    *,
+    org: uuid.UUID,
+    project: uuid.UUID,
+    unit_id: uuid.UUID,
+    code: str,
+) -> list[uuid.UUID]:
+    """Allot the bays of a package (``B1``, ``B1+B2``, ``B2+B2`` ...) to the unit: the lowest
+    numbered free bay on each level it names. Refuses the whole package if any level is short, so
+    a booking never gets half of what it was sold. Returns the allotted bay ids."""
+    needs = package_needs(code)
+    areas = await _parking_area_ids(session, org, project, unit_id)
+    chosen: list[uuid.UUID] = []
+    for level in needs:  # in level order, so two bookings cannot lock each other
+        found = list(
+            (
+                await session.scalars(
+                    select(ParkingSlot.id)
+                    .where(
+                        ParkingSlot.organization_id == org,
+                        ParkingSlot.area_id.in_(areas),
+                        ParkingSlot.level_code == level,
+                        ParkingSlot.status == "free",
+                    )
+                    .order_by(ParkingSlot.bay_number, ParkingSlot.id)
+                    .limit(needs[level])
+                    .with_for_update(of=ParkingSlot, skip_locked=True)
+                )
+            ).all()
+        )
+        if len(found) < needs[level]:
+            raise ConflictError(package_shortage(level, needs[level], len(found)))
+        chosen += found
+    result = await session.execute(
+        update(ParkingSlot)
+        .where(
+            ParkingSlot.id.in_(chosen),
+            ParkingSlot.organization_id == org,
+            ParkingSlot.status == "free",
+        )
+        .values(
+            status="allotted", unit_id=unit_id, sale_price=None, version=ParkingSlot.version + 1
+        )
+    )
+    if int(result.rowcount or 0) != len(chosen):  # type: ignore[attr-defined]
+        raise ConflictError("A parking bay was taken by someone else.")
+    return chosen
 
 
 async def parking_quote(
@@ -370,12 +511,17 @@ async def release_unit(
 
 __all__ = [
     "HoldInfo",
+    "ParkingPackage",
     "ParkingQuote",
     "UnitPrice",
+    "allot_package",
     "allot_parking",
     "book_unit",
+    "check_package",
+    "free_bays_by_level",
     "hold_unit",
     "live_hold",
+    "parking_package",
     "parking_quote",
     "register_unit",
     "release_hold",
