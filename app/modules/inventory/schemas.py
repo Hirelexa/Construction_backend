@@ -9,7 +9,14 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 Facing = Literal[
     "North", "South", "East", "West", "North-East", "North-West", "South-East", "South-West"
@@ -39,9 +46,23 @@ def _needs_a_change(model: BaseModel, ignore: set[str]) -> None:
 # --- structure -------------------------------------------------------------------------------
 
 
+ParkingLevels = Annotated[int, Field(ge=0, le=10)]
+# The basement levels of a package, one per car: B1, B1+B2, B2+B2 ...
+PackageCode = Annotated[
+    str,
+    BeforeValidator(lambda v: v.strip().upper() if isinstance(v, str) else v),
+    StringConstraints(max_length=20, pattern=r"^B[0-9]{1,2}(\+B[0-9]{1,2}){0,3}$"),
+]
+
+
+BuildingKind = Literal["tower", "clubhouse", "other"]
+
+
 class TowerCreate(Strict):
     name: Name40
     floors: Annotated[int, Field(ge=1, le=200)]
+    kind: BuildingKind = "tower"
+    parking_levels: ParkingLevels = 0
     sort_order: Annotated[int, Field(ge=0, le=1000)] = 0
 
 
@@ -49,6 +70,7 @@ class TowerUpdate(Strict):
     nullable_fields: ClassVar[frozenset[str]] = frozenset()
     name: Name40 | None = None
     floors: Annotated[int, Field(ge=1, le=200)] | None = None
+    parking_levels: ParkingLevels | None = None
     sort_order: Annotated[int, Field(ge=0, le=1000)] | None = None
 
     @model_validator(mode="after")
@@ -96,6 +118,8 @@ class TowerOut(BaseModel):
     id: uuid.UUID
     name: str
     floors: int
+    kind: str
+    parking_levels: int
     sort_order: int
 
 
@@ -107,23 +131,101 @@ class UnitTypeOut(BaseModel):
     sort_order: int
 
 
+class LevelLayout(Strict):
+    """How one basement level is drawn: the bays fill rows of ``bays_per_row`` in bay-number
+    order, with a driveway after every ``driveway_after`` rows (0 for none)."""
+
+    bays_per_row: Annotated[int, Field(ge=1, le=50)]
+    driveway_after: Annotated[int, Field(ge=0, le=50)] = 0
+
+
 class ParkingAreaOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     name: str
+    tower_id: uuid.UUID | None
     sort_order: int
+    layout: dict[str, LevelLayout]
+
+
+class ParkingPriceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    code: str
+    price: Decimal
+    sort_order: int
+
+
+class ParkingLevelOut(BaseModel):
+    """The bays on one basement level of a tower's parking, by status."""
+
+    area_id: uuid.UUID
+    tower_id: uuid.UUID | None
+    level_code: str
+    total: int
+    free: int
+    allotted: int
+    separate_sale: int
+
+
+FacilityKind = Literal[
+    "swimming_pool", "gym", "party_hall", "indoor_games", "coworking", "kids_play", "other"
+]
+FacilityNotes = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class FloorFacilitySet(Strict):
+    """What a floor of a clubhouse or other building is."""
+
+    name: Name60
+    kind: FacilityKind = "other"
+    notes: FacilityNotes | None = None
+
+
+class FloorFacilityIn(FloorFacilitySet):
+    floor: Annotated[int, Field(ge=1, le=100)]
+
+
+class FloorFacilityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    tower_id: uuid.UUID
+    floor: int
+    name: str
+    kind: str
+    notes: str | None
 
 
 class StructureOut(BaseModel):
     towers: list[TowerOut]
     unit_types: list[UnitTypeOut]
     parking_areas: list[ParkingAreaOut]
+    parking_prices: list[ParkingPriceOut]
+    parking_summary: list[ParkingLevelOut]
+    floor_facilities: list[FloorFacilityOut] = []
+
+
+class ParkingPriceCreate(Strict):
+    code: PackageCode
+    price: Money
+    sort_order: Annotated[int, Field(ge=0, le=1000)] = 0
+
+
+class ParkingPriceUpdate(Strict):
+    nullable_fields: ClassVar[frozenset[str]] = frozenset()
+    price: Money | None = None
+    sort_order: Annotated[int, Field(ge=0, le=1000)] | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        _needs_a_change(self, set())
+        return self
 
 
 # --- generate towers and flats -----------------------------------------------------------------
 
 MAX_GENERATED_TOWERS = 20
 MAX_GENERATED_FLATS = 3000
+MAX_GENERATED_BAYS = 2000
 # A flat number is "<tower>-<floor 2+ digits><position 2 digits>" and must fit the 30 characters of
 # units.number: a 24 character tower name leaves room for floor 100 and position 20.
 GeneratedTowerName = Annotated[
@@ -131,12 +233,9 @@ GeneratedTowerName = Annotated[
 ]
 
 
-class TowerPlan(Strict):
-    """One tower and the flats on each of its floors (every floor has the same number)."""
+class FlatSpec(Strict):
+    """One flat on a floor: its type, areas and rate."""
 
-    name: GeneratedTowerName
-    floors: Annotated[int, Field(ge=1, le=100)]
-    flats_per_floor: Annotated[int, Field(ge=1, le=20)]
     unit_type_id: uuid.UUID
     carpet_area: Area
     saleable_area: Area
@@ -149,12 +248,130 @@ class TowerPlan(Strict):
         return self
 
 
+class FloorGroup(Strict):
+    """Floors ``from_floor`` to ``to_floor`` that share one pattern: ``flats`` lists the flat at
+    position 1, 2, 3 ... on each of them."""
+
+    from_floor: Annotated[int, Field(ge=1, le=100)]
+    to_floor: Annotated[int, Field(ge=1, le=100)]
+    flats: Annotated[list[FlatSpec], Field(min_length=1, max_length=20)]
+
+    @model_validator(mode="after")
+    def _in_order(self) -> Self:
+        if self.to_floor < self.from_floor:
+            raise ValueError("to_floor cannot be below from_floor")
+        return self
+
+
+class TowerPlan(Strict):
+    """One building to generate.
+
+    A tower of flats comes in one of two shapes: every floor the same (``flats_per_floor`` with one
+    ``unit_type_id`` and its areas and rate), or a mix of flat types (``floor_groups``, which must
+    cover floors 1 to ``floors`` once each). A clubhouse or other building has neither, and no
+    parking: it is only a building with floors."""
+
+    name: GeneratedTowerName
+    floors: Annotated[int, Field(ge=1, le=100)]
+    kind: BuildingKind = "tower"
+    flats_per_floor: Annotated[int, Field(ge=1, le=20)] | None = None
+    # Basement levels B1 .. Bn, each with this many car bays, created with the tower.
+    parking_levels: ParkingLevels = 0
+    bays_per_level: Annotated[int, Field(ge=0, le=500)] = 0
+    unit_type_id: uuid.UUID | None = None
+    carpet_area: Area | None = None
+    saleable_area: Area | None = None
+    base_rate: Money | None = None
+    floor_groups: Annotated[list[FloorGroup], Field(min_length=1, max_length=100)] | None = None
+    # What each floor of a clubhouse or other building is (floors left out stay unnamed).
+    facilities: Annotated[list[FloorFacilityIn], Field(max_length=100)] = []
+
+    @model_validator(mode="after")
+    def _one_shape(self) -> Self:
+        uniform = [
+            self.flats_per_floor,
+            self.unit_type_id,
+            self.carpet_area,
+            self.saleable_area,
+            self.base_rate,
+        ]
+        if self.kind == "tower" and self.facilities:
+            raise ValueError("Floor names are for a clubhouse or other building, not a tower")
+        if self.facilities:
+            floors = [f.floor for f in self.facilities]
+            if len(set(floors)) != len(floors) or max(floors) > self.floors:
+                raise ValueError(f"Name each floor once, from 1 to {self.floors}")
+        if self.kind != "tower":
+            if self.floor_groups or any(v is not None for v in uniform):
+                raise ValueError(f"A {self.kind} has no flats: give only its name and floors")
+            if self.parking_levels or self.bays_per_level:
+                raise ValueError(f"A {self.kind} has no parking of its own")
+            return self
+        if self.floor_groups is not None:
+            if any(v is not None for v in uniform):
+                raise ValueError(
+                    "Give floor_groups or flats_per_floor with its flat type, not both"
+                )
+            self._check_groups(self.floor_groups)
+        elif any(v is None for v in uniform):
+            raise ValueError(
+                "Give flats_per_floor, unit_type_id, carpet_area, saleable_area and base_rate, "
+                "or floor_groups"
+            )
+        elif self.saleable_area < self.carpet_area:  # type: ignore[operator]
+            raise ValueError("saleable_area cannot be smaller than carpet_area")
+        return self
+
+    def _check_groups(self, groups: list[FloorGroup]) -> None:
+        expected = 1
+        for g in sorted(groups, key=lambda g: g.from_floor):
+            if g.from_floor != expected:
+                raise ValueError(
+                    f"Every floor from 1 to {self.floors} must be in exactly one floor group "
+                    f"(problem at floor {expected})"
+                )
+            expected = g.to_floor + 1
+        if expected != self.floors + 1:
+            raise ValueError(
+                f"Every floor from 1 to {self.floors} must be in exactly one floor group"
+            )
+
+    def flats_on(self, floor: int) -> list[FlatSpec]:
+        """The flats on one floor, position 1 first; none for a building without flats."""
+        if self.floor_groups is not None:
+            for g in self.floor_groups:
+                if g.from_floor <= floor <= g.to_floor:
+                    return g.flats
+            return []
+        if self.flats_per_floor is None:
+            return []
+        one = FlatSpec(
+            unit_type_id=self.unit_type_id,
+            carpet_area=self.carpet_area,
+            saleable_area=self.saleable_area,
+            base_rate=self.base_rate,
+        )
+        return [one] * self.flats_per_floor
+
+    @property
+    def flat_count(self) -> int:
+        return sum(len(self.flats_on(f)) for f in range(1, self.floors + 1))
+
+    @model_validator(mode="after")
+    def _bays_need_levels(self) -> Self:
+        if self.bays_per_level and not self.parking_levels:
+            raise ValueError("Give the number of parking levels to create bays on them")
+        if self.parking_levels * self.bays_per_level > MAX_GENERATED_BAYS:
+            raise ValueError(f"At most {MAX_GENERATED_BAYS} bays can be created for one tower")
+        return self
+
+
 class StructureGenerate(Strict):
     towers: Annotated[list[TowerPlan], Field(min_length=1, max_length=MAX_GENERATED_TOWERS)]
 
     @model_validator(mode="after")
     def _not_too_many_flats(self) -> Self:
-        total = sum(t.floors * t.flats_per_floor for t in self.towers)
+        total = sum(t.flat_count for t in self.towers)
         if total > MAX_GENERATED_FLATS:
             raise ValueError(
                 f"At most {MAX_GENERATED_FLATS} flats can be generated in one request "
@@ -163,9 +380,29 @@ class StructureGenerate(Strict):
         return self
 
 
+class TowerParkingSet(Strict):
+    """The parking a tower should have: the number of car bays on each basement level, B1 first.
+
+    Applied as "at least this much": it adds the missing levels and bays and never removes any."""
+
+    levels: Annotated[list[Annotated[int, Field(ge=0, le=500)]], Field(min_length=1, max_length=10)]
+
+    @model_validator(mode="after")
+    def _not_too_many(self) -> Self:
+        if sum(self.levels) > MAX_GENERATED_BAYS:
+            raise ValueError(f"At most {MAX_GENERATED_BAYS} bays can be set up for one tower")
+        return self
+
+
+class TowerParkingOut(BaseModel):
+    tower: TowerOut
+    bays_added: int
+
+
 class StructureGenerated(BaseModel):
     towers: int
     flats: int
+    parking_bays: int = 0
 
 
 # --- units -----------------------------------------------------------------------------------
@@ -379,6 +616,8 @@ class ParkingSlotOut(BaseModel):
     area_name: str
     bay_number: int
     vehicle_type: Literal["car", "bike"]
+    level_code: str
+    size_label: str | None
     floor: int | None
     status: ParkingStatus
     unit_id: uuid.UUID | None
@@ -492,6 +731,50 @@ class ParkingSlotCreate(Strict):
     def _price_only_for_sale(self) -> Self:
         if (self.status == "separate_sale") != (self.sale_price is not None):
             raise ValueError("sale_price is required for separate_sale, and only for it")
+        return self
+
+
+class ParkingLevelNeed(BaseModel):
+    level: str
+    needed: int
+    free: int
+
+
+class ParkingOptionOut(BaseModel):
+    """One parking package a flat can be booked with, and whether the bays are there now."""
+
+    id: uuid.UUID
+    code: str
+    price: Decimal
+    available: bool
+    needs: list[ParkingLevelNeed]
+    reason: str | None
+
+
+class ParkingBaysAdd(Strict):
+    """New free bays at the end of one basement level."""
+
+    count: Annotated[int, Field(ge=1, le=200)]
+    vehicle_type: Literal["car", "bike"] = "car"
+
+
+class ParkingBaysAdded(BaseModel):
+    added: int
+
+
+class ParkingSlotDetails(Strict):
+    """What a bay is: its vehicle and its size. Allotting and pricing go through the other route."""
+
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"size_label"})
+    version: Annotated[int, Field(ge=1)]
+    vehicle_type: Literal["car", "bike"] | None = None
+    size_label: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)] | None
+    ) = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        _needs_a_change(self, {"version"})
         return self
 
 

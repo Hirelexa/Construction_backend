@@ -30,7 +30,9 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.inventory.models import (
+    BuildingFloor,
     ParkingArea,
+    ParkingPriceOption,
     ParkingSlot,
     Tower,
     Unit,
@@ -190,6 +192,30 @@ class InventoryRepository:
         )
         return result.all()
 
+    async def building_floors(self, org: uuid.UUID, project: uuid.UUID) -> Sequence[BuildingFloor]:
+        result = await self.session.scalars(
+            select(BuildingFloor)
+            .where(BuildingFloor.organization_id == org, BuildingFloor.project_id == project)
+            .order_by(BuildingFloor.tower_id, BuildingFloor.floor)
+        )
+        return result.all()
+
+    async def get_building_floor(
+        self, org: uuid.UUID, project: uuid.UUID, tower_id: uuid.UUID, floor: int
+    ) -> BuildingFloor | None:
+        return await self.session.scalar(
+            select(BuildingFloor).where(
+                BuildingFloor.organization_id == org,
+                BuildingFloor.project_id == project,
+                BuildingFloor.tower_id == tower_id,
+                BuildingFloor.floor == floor,
+            )
+        )
+
+    async def delete_building_floor(self, item: BuildingFloor) -> None:
+        await self.session.delete(item)
+        await self.session.flush()
+
     async def unit_types(self, org: uuid.UUID, project: uuid.UUID) -> Sequence[UnitType]:
         result = await self.session.scalars(
             select(UnitType)
@@ -205,6 +231,94 @@ class InventoryRepository:
             .order_by(ParkingArea.sort_order, ParkingArea.name)
         )
         return result.all()
+
+    async def parking_prices(
+        self, org: uuid.UUID, project: uuid.UUID
+    ) -> Sequence[ParkingPriceOption]:
+        result = await self.session.scalars(
+            select(ParkingPriceOption)
+            .where(
+                ParkingPriceOption.organization_id == org,
+                ParkingPriceOption.project_id == project,
+            )
+            .order_by(ParkingPriceOption.sort_order, ParkingPriceOption.code)
+        )
+        return result.all()
+
+    async def get_parking_price(
+        self, org: uuid.UUID, project: uuid.UUID, option_id: uuid.UUID
+    ) -> ParkingPriceOption | None:
+        return await self.session.scalar(
+            select(ParkingPriceOption).where(
+                ParkingPriceOption.id == option_id,
+                ParkingPriceOption.organization_id == org,
+                ParkingPriceOption.project_id == project,
+            )
+        )
+
+    async def delete_parking_price(self, option: ParkingPriceOption) -> None:
+        await self.session.delete(option)
+        await self.session.flush()
+
+    async def parking_summary(self, org: uuid.UUID, project: uuid.UUID) -> Sequence[Any]:
+        """The bays of each parking area, counted by level and status."""
+        count = func.count()
+        result = await self.session.execute(
+            select(
+                ParkingArea.id.label("area_id"),
+                ParkingArea.tower_id,
+                ParkingSlot.level_code,
+                count.label("total"),
+                count.filter(ParkingSlot.status == "free").label("free"),
+                count.filter(ParkingSlot.status == "allotted").label("allotted"),
+                count.filter(ParkingSlot.status == "separate_sale").label("separate_sale"),
+            )
+            .join(
+                ParkingSlot,
+                (ParkingSlot.area_id == ParkingArea.id)
+                & (ParkingSlot.organization_id == ParkingArea.organization_id),
+            )
+            .where(ParkingArea.organization_id == org, ParkingArea.project_id == project)
+            .group_by(ParkingArea.id, ParkingArea.tower_id, ParkingSlot.level_code)
+            .order_by(ParkingArea.id, ParkingSlot.level_code)
+        )
+        return result.all()
+
+    async def tower_parking_area(
+        self, org: uuid.UUID, project: uuid.UUID, tower: Tower, name: str
+    ) -> ParkingArea | None:
+        """The tower's parking area, or an unattached one with the name it would get."""
+        area = await self.session.scalar(
+            select(ParkingArea).where(
+                ParkingArea.organization_id == org,
+                ParkingArea.project_id == project,
+                ParkingArea.tower_id == tower.id,
+            )
+        )
+        if area is not None:
+            return area
+        return await self.session.scalar(
+            select(ParkingArea).where(
+                ParkingArea.organization_id == org,
+                ParkingArea.project_id == project,
+                ParkingArea.name == name,
+                ParkingArea.tower_id.is_(None),
+            )
+        )
+
+    async def bays_by_level(self, org: uuid.UUID, area_id: uuid.UUID) -> tuple[dict[str, int], int]:
+        """The bays of an area by level, and the highest bay number in use."""
+        rows = await self.session.execute(
+            select(ParkingSlot.level_code, func.count(), func.max(ParkingSlot.bay_number))
+            .where(ParkingSlot.organization_id == org, ParkingSlot.area_id == area_id)
+            .group_by(ParkingSlot.level_code)
+        )
+        counts: dict[str, int] = {}
+        highest = 0
+        for level, count, top in rows.all():
+            counts[level] = count
+            highest = max(highest, top or 0)
+        return counts, highest
 
     async def get_tower(
         self, org: uuid.UUID, project: uuid.UUID, tower_id: uuid.UUID
@@ -678,6 +792,8 @@ class InventoryRepository:
                 ParkingArea.name.label("area_name"),
                 ParkingSlot.bay_number,
                 ParkingSlot.vehicle_type,
+                ParkingSlot.level_code,
+                ParkingSlot.size_label,
                 ParkingSlot.floor,
                 ParkingSlot.status,
                 ParkingSlot.unit_id,
@@ -752,6 +868,10 @@ class InventoryRepository:
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
+
+    async def delete_slot(self, slot: ParkingSlot) -> None:
+        await self.session.delete(slot)
+        await self.session.flush()
 
     async def clear_slots_of(self, unit_ids: Sequence[uuid.UUID]) -> None:
         """Used by the booking flow later: free every bay allotted to these units."""

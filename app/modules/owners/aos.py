@@ -17,7 +17,7 @@ from app.core.amounts import group, in_words
 AADHAAR_BLANK = "____________________"
 
 _RELATION = {"son_of": "S/o.", "daughter_of": "D/o.", "wife_of": "W/o.", "husband_of": "H/o."}
-_BAY = {"side_by_side": "Side by side", "back_to_back": "Back to back"}
+_BAY = {"side_by_side": "Side by side", "back_to_back": "Back to back", "package": "Package"}
 _MODES = {
     "cheque": "Cheque",
     "demand_draft": "Demand Draft",

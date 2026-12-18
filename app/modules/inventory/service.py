@@ -21,22 +21,43 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.inventory import floor_plans, importer
-from app.modules.inventory.models import ParkingArea, ParkingSlot, Tower, Unit, UnitType
+from app.modules.inventory.booking import free_bays_by_level
+from app.modules.inventory.models import (
+    BuildingFloor,
+    ParkingArea,
+    ParkingPriceOption,
+    ParkingSlot,
+    Tower,
+    Unit,
+    UnitType,
+)
 from app.modules.inventory.repository import InventoryRepository, UnitFilters
 from app.modules.inventory.schemas import (
     BulkLabels,
     BulkLabelsResult,
     ChangedUnit,
+    FloorFacilityOut,
+    FloorFacilitySet,
     FloorPlanOut,
     FloorPlanRoom,
     HistoryOut,
     HoldOut,
     ImportIssue,
     ImportReport,
+    LevelLayout,
     ParkingAreaCreate,
     ParkingAreaOut,
     ParkingAreaUpdate,
+    ParkingBaysAdd,
+    ParkingBaysAdded,
+    ParkingLevelNeed,
+    ParkingLevelOut,
+    ParkingOptionOut,
+    ParkingPriceCreate,
+    ParkingPriceOut,
+    ParkingPriceUpdate,
     ParkingSlotCreate,
+    ParkingSlotDetails,
     ParkingSlotOut,
     ParkingSlotUpdate,
     PriceBreakup,
@@ -46,6 +67,8 @@ from app.modules.inventory.schemas import (
     StructureOut,
     TowerCreate,
     TowerOut,
+    TowerParkingOut,
+    TowerParkingSet,
     TowerUpdate,
     TransitionFilters,
     TransitionRequest,
@@ -118,6 +141,7 @@ def _conflict_from(exc: IntegrityError) -> Exception:
         "uq_towers_project_id_name": "A tower with this name already exists.",
         "uq_unit_types_project_id_name": "A unit type with this name already exists.",
         "uq_parking_areas_project_id_name": "A parking area with this name already exists.",
+        "uq_parking_price_options_project_id_code": "This parking package already has a price.",
         "uq_parking_slots_area_id_bay_number": "This bay number already exists in the area.",
         "uq_unit_holds_one_active": "Someone else just placed a hold on this unit.",
         "ck_units_saleable_covers_carpet": "The saleable area cannot be below the carpet area.",
@@ -128,6 +152,11 @@ def _conflict_from(exc: IntegrityError) -> Exception:
     if "fk_parking_slots_unit_id_units" in text or "fk_unit_status_history" in text:
         return ConflictError("This unit is still referenced by parking or history.")
     raise exc
+
+
+def parking_area_name(tower: str) -> str:
+    """The parking area set up with a tower, for example ``A parking``."""
+    return f"{tower} parking"
 
 
 class InventoryService:
@@ -174,6 +203,18 @@ class InventoryService:
                 ParkingAreaOut.model_validate(a)
                 for a in await self.repo.parking_areas(org, project_id)
             ],
+            parking_prices=[
+                ParkingPriceOut.model_validate(p)
+                for p in await self.repo.parking_prices(org, project_id)
+            ],
+            parking_summary=[
+                ParkingLevelOut.model_validate(r, from_attributes=True)
+                for r in await self.repo.parking_summary(org, project_id)
+            ],
+            floor_facilities=[
+                FloorFacilityOut.model_validate(f)
+                for f in await self.repo.building_floors(org, project_id)
+            ],
         )
         # The ETag comes from the data itself, so nothing is cached in memory between requests.
         etag = hashlib.sha256(out.model_dump_json().encode()).hexdigest()[:32]
@@ -183,6 +224,8 @@ class InventoryService:
         self, ctx: AuthContext, project_id: uuid.UUID, data: TowerCreate, client: ClientInfo
     ) -> TowerOut:
         org = await self._project(ctx, project_id)
+        if data.kind != "tower" and data.parking_levels:
+            raise UnprocessableError(f"A {data.kind} has no parking of its own.")
         tower = Tower(organization_id=org, project_id=project_id, **data.model_dump())
         return await self._save_structure(ctx, client, tower, TowerOut, f"Added tower {data.name}")
 
@@ -198,11 +241,253 @@ class InventoryService:
         tower = await self.repo.get_tower(org, project_id, tower_id)
         if tower is None:
             raise NotFoundError("Tower not found.")
+        if tower.kind != "tower" and data.parking_levels:
+            raise UnprocessableError(f"{tower.name} is a {tower.kind}; it has no parking.")
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(tower, field, value)
         return await self._save_structure(
             ctx, client, tower, TowerOut, f"Edited tower {tower.name}"
         )
+
+    async def set_tower_parking(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        tower_id: uuid.UUID,
+        data: TowerParkingSet,
+        client: ClientInfo,
+    ) -> TowerParkingOut:
+        """Bring a tower's parking up to the bays per level asked for: add the levels and bays that
+        are missing, in the tower's own parking area (made on the first call). Nothing is removed,
+        so asking for less than there already is refused."""
+        org = await self._project(ctx, project_id)
+        tower = await self.repo.get_tower(org, project_id, tower_id)
+        if tower is None:
+            raise NotFoundError("Tower not found.")
+        if tower.kind != "tower":
+            raise UnprocessableError(
+                f"{tower.name} is a {tower.kind}; it has no parking of its own."
+            )
+        if len(data.levels) < tower.parking_levels:
+            raise UnprocessableError(
+                f"{tower.name} already has {tower.parking_levels} parking levels; "
+                "levels cannot be removed here."
+            )
+        area = await self.repo.tower_parking_area(
+            org, project_id, tower, parking_area_name(tower.name)
+        )
+        existing: dict[str, int] = {}
+        highest = 0
+        if area is None:
+            area = ParkingArea(
+                organization_id=org,
+                project_id=project_id,
+                tower_id=tower.id,
+                name=parking_area_name(tower.name),
+            )
+            await self.repo.add(area)
+        else:
+            area.tower_id = tower.id
+            existing, highest = await self.repo.bays_by_level(org, area.id)
+        bays: list[ParkingSlot] = []
+        for level, wanted in enumerate(data.levels, start=1):
+            code = f"B{level}"
+            have = existing.get(code, 0)
+            if wanted < have:
+                raise UnprocessableError(
+                    f"Level {code} already has {have} bays; bays cannot be removed here."
+                )
+            for _ in range(wanted - have):
+                highest += 1
+                bays.append(
+                    ParkingSlot(
+                        organization_id=org,
+                        area_id=area.id,
+                        bay_number=highest,
+                        vehicle_type="car",
+                        level_code=code,
+                        floor=-level,
+                    )
+                )
+        tower.parking_levels = len(data.levels)
+        try:
+            await self.repo.add_all(bays)
+            await self._audit(
+                ctx,
+                client,
+                f"Set up parking for tower {tower.name}",
+                f"{len(data.levels)} levels, {len(bays)} bays added",
+            )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        return TowerParkingOut(tower=TowerOut.model_validate(tower), bays_added=len(bays))
+
+    async def _non_tower(
+        self, org: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID, floor: int
+    ) -> Tower:
+        tower = await self.repo.get_tower(org, project_id, tower_id)
+        if tower is None:
+            raise NotFoundError("Building not found.")
+        if tower.kind == "tower":
+            raise UnprocessableError(f"{tower.name} is a tower of flats; its floors have flats.")
+        if floor > tower.floors:
+            raise UnprocessableError(f"{tower.name} has {tower.floors} floors.")
+        return tower
+
+    async def set_floor_facility(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        tower_id: uuid.UUID,
+        floor: int,
+        data: FloorFacilitySet,
+        client: ClientInfo,
+    ) -> FloorFacilityOut:
+        """Say what one floor of a clubhouse or other building is (a second call changes it)."""
+        org = await self._project(ctx, project_id)
+        tower = await self._non_tower(org, project_id, tower_id, floor)
+        item = await self.repo.get_building_floor(org, project_id, tower_id, floor)
+        if item is None:
+            item = BuildingFloor(
+                organization_id=org, project_id=project_id, tower_id=tower_id, floor=floor
+            )
+        item.name, item.kind, item.notes = data.name, data.kind, data.notes or None
+        await self.repo.add(item)
+        await self._audit(
+            ctx, client, "Named building floor", f"{tower.name} floor {floor}: {data.name}"
+        )
+        await self.session.commit()
+        return FloorFacilityOut.model_validate(item)
+
+    async def clear_floor_facility(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        tower_id: uuid.UUID,
+        floor: int,
+        client: ClientInfo,
+    ) -> None:
+        org = await self._project(ctx, project_id)
+        tower = await self._non_tower(org, project_id, tower_id, floor)
+        item = await self.repo.get_building_floor(org, project_id, tower_id, floor)
+        if item is None:
+            raise NotFoundError("That floor has no name to clear.")
+        await self.repo.delete_building_floor(item)
+        await self._audit(ctx, client, "Cleared building floor", f"{tower.name} floor {floor}")
+        await self.session.commit()
+
+    async def _level_area(
+        self, org: uuid.UUID, project_id: uuid.UUID, area_id: uuid.UUID, level_code: str
+    ) -> ParkingArea:
+        """The parking area, checked to have this level: a tower's area only has its own levels."""
+        area = await self.repo.get_parking_area(org, project_id, area_id)
+        if area is None:
+            raise NotFoundError("Parking area not found.")
+        if area.tower_id is not None:
+            tower = await self.repo.get_tower(org, project_id, area.tower_id)
+            if tower is not None and int(level_code[1:]) > tower.parking_levels:
+                raise UnprocessableError(
+                    f"{tower.name} has {tower.parking_levels} parking levels; "
+                    f"there is no {level_code}."
+                )
+        return area
+
+    async def set_level_layout(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        area_id: uuid.UUID,
+        level_code: str,
+        data: LevelLayout,
+        client: ClientInfo,
+    ) -> ParkingAreaOut:
+        """Save how one level is drawn. Bays are not touched, only the rows they are shown in."""
+        org = await self._project(ctx, project_id)
+        area = await self._level_area(org, project_id, area_id, level_code)
+        area.layout = {**area.layout, level_code: data.model_dump()}  # a new dict: JSONB change
+        await self._audit(
+            ctx,
+            client,
+            "Changed parking layout",
+            f"{area.name} {level_code}: {data.bays_per_row} per row",
+        )
+        await self.session.commit()
+        return ParkingAreaOut.model_validate(area)
+
+    async def add_level_bays(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        area_id: uuid.UUID,
+        level_code: str,
+        data: ParkingBaysAdd,
+        client: ClientInfo,
+    ) -> ParkingBaysAdded:
+        """Add free bays at the end of one level, numbered on from the area's highest bay."""
+        org = await self._project(ctx, project_id)
+        area = await self._level_area(org, project_id, area_id, level_code)
+        _, highest = await self.repo.bays_by_level(org, area.id)
+        bays = [
+            ParkingSlot(
+                organization_id=org,
+                area_id=area.id,
+                bay_number=highest + n,
+                vehicle_type=data.vehicle_type,
+                level_code=level_code,
+                floor=-int(level_code[1:]),
+            )
+            for n in range(1, data.count + 1)
+        ]
+        try:
+            await self.repo.add_all(bays)
+            await self._audit(
+                ctx, client, "Added parking bays", f"{area.name} {level_code}: {data.count} bays"
+            )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        return ParkingBaysAdded(added=len(bays))
+
+    async def parking_options(
+        self, ctx: AuthContext, project_id: uuid.UUID, unit_id: uuid.UUID
+    ) -> list[ParkingOptionOut]:
+        """The project's parking packages for this flat, each with what it needs on every level
+        and whether that many bays are free now (in the flat's own tower)."""
+        org = await self._project(ctx, project_id)
+        free = await free_bays_by_level(self.session, org, project_id, unit_id)
+        out: list[ParkingOptionOut] = []
+        for option in await self.repo.parking_prices(org, project_id):
+            counts: dict[str, int] = {}
+            for level in option.code.split("+"):
+                counts[level] = counts.get(level, 0) + 1
+            needs = [
+                ParkingLevelNeed(level=lv, needed=n, free=free.get(lv, 0))
+                for lv, n in sorted(counts.items())
+            ]
+            short = [n for n in needs if n.free < n.needed]
+            reason = (
+                "; ".join(
+                    f"{n.level}: needs {n.needed}, {n.free} free"
+                    if n.free
+                    else f"{n.level}: none free"
+                    for n in short
+                )
+                or None
+            )
+            out.append(
+                ParkingOptionOut(
+                    id=option.id,
+                    code=option.code,
+                    price=option.price,
+                    available=not short,
+                    needs=needs,
+                    reason=reason,
+                )
+            )
+        return out
 
     async def create_unit_type(
         self, ctx: AuthContext, project_id: uuid.UUID, data: UnitTypeCreate, client: ClientInfo
@@ -257,6 +542,44 @@ class InventoryService:
         return await self._save_structure(
             ctx, client, item, ParkingAreaOut, f"Edited parking area {item.name}"
         )
+
+    async def create_parking_price(
+        self, ctx: AuthContext, project_id: uuid.UUID, data: ParkingPriceCreate, client: ClientInfo
+    ) -> ParkingPriceOut:
+        org = await self._project(ctx, project_id)
+        item = ParkingPriceOption(organization_id=org, project_id=project_id, **data.model_dump())
+        return await self._save_structure(
+            ctx, client, item, ParkingPriceOut, f"Added parking price {data.code}"
+        )
+
+    async def update_parking_price(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        option_id: uuid.UUID,
+        data: ParkingPriceUpdate,
+        client: ClientInfo,
+    ) -> ParkingPriceOut:
+        org = await self._project(ctx, project_id)
+        item = await self.repo.get_parking_price(org, project_id, option_id)
+        if item is None:
+            raise NotFoundError("Parking price not found.")
+        for field, value in data.model_dump(exclude_unset=True).items():
+            setattr(item, field, value)
+        return await self._save_structure(
+            ctx, client, item, ParkingPriceOut, f"Edited parking price {item.code}"
+        )
+
+    async def delete_parking_price(
+        self, ctx: AuthContext, project_id: uuid.UUID, option_id: uuid.UUID, client: ClientInfo
+    ) -> None:
+        org = await self._project(ctx, project_id)
+        item = await self.repo.get_parking_price(org, project_id, option_id)
+        if item is None:
+            raise NotFoundError("Parking price not found.")
+        await self.repo.delete_parking_price(item)
+        await self._audit(ctx, client, f"Removed parking price {item.code}")
+        await self.session.commit()
 
     async def _save_structure[T](
         self, ctx: AuthContext, client: ClientInfo, entity: Any, out: type[T], action: str
@@ -381,6 +704,8 @@ class InventoryService:
             tower = await self.repo.get_tower(org, project_id, tower_id)
             if tower is None:
                 raise UnprocessableError("Unknown tower.")
+            if tower.kind != "tower":
+                raise UnprocessableError(f"{tower.name} is a {tower.kind}; it has no flats.")
             if floor is not None and floor > tower.floors:
                 raise UnprocessableError(f"Tower {tower.name} has {tower.floors} floors.")
         if type_id is not None and await self.repo.get_unit_type(org, project_id, type_id) is None:
@@ -819,6 +1144,53 @@ class InventoryService:
         await self._audit(ctx, client, action, detail)
         await self.session.commit()
         return await self._slot_out(org, project_id, slot_id)
+
+    async def update_slot_details(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        slot_id: uuid.UUID,
+        data: ParkingSlotDetails,
+        client: ClientInfo,
+    ) -> ParkingSlotOut:
+        """Change what a bay is (car or bike, and its size). Allotted bays keep their vehicle."""
+        org = await self._project(ctx, project_id)
+        slot = await self.repo.get_slot(org, project_id, slot_id)
+        if slot is None:
+            raise NotFoundError("Parking bay not found.")
+        values = data.model_dump(exclude_unset=True, exclude={"version"})
+        if slot.status == "allotted" and values.get("vehicle_type", slot.vehicle_type) != (
+            slot.vehicle_type
+        ):
+            raise ConflictError("Free the bay before changing its vehicle type.")
+        updated = await self.repo.update_slot(slot_id, data.version, values)
+        if updated is None:
+            await self.session.rollback()
+            raise ConflictError("This bay was changed by someone else. Reload it and try again.")
+        await self._audit(ctx, client, "Edited parking bay", f"bay {slot.bay_number}")
+        await self.session.commit()
+        return await self._slot_out(org, project_id, slot_id)
+
+    async def delete_slot(
+        self, ctx: AuthContext, project_id: uuid.UUID, slot_id: uuid.UUID, client: ClientInfo
+    ) -> None:
+        """Remove a bay nobody holds. An allotted or for-sale bay is freed first."""
+        org = await self._project(ctx, project_id)
+        slot = await self.repo.get_slot(org, project_id, slot_id)
+        if slot is None:
+            raise NotFoundError("Parking bay not found.")
+        if slot.status != "free":
+            raise ConflictError(
+                "Only a free bay can be removed; this one is "
+                f"{'allotted to a flat' if slot.status == 'allotted' else 'for separate sale'}."
+            )
+        try:
+            await self.repo.delete_slot(slot)
+            await self._audit(ctx, client, "Removed parking bay", f"bay {slot.bay_number}")
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise ConflictError("This bay is in use and cannot be removed.") from exc
 
     # --- import ------------------------------------------------------------------------------
 

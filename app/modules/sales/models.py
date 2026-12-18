@@ -370,11 +370,12 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("token_amount <= agreement_value", name="token_within_value"),
         CheckConstraint("gst_rate >= 0 AND gst_rate <= 100", name="gst_rate"),
         CheckConstraint(
-            "parking_type IN ('open', 'covered', 'side_by_side', 'back_to_back')",
+            "parking_type IN ('open', 'covered', 'side_by_side', 'back_to_back', 'package')",
             name="parking_type",
         ),
         CheckConstraint(
-            "parking_level IS NULL OR (parking_level IN ('B1', 'B2') AND parking_type IS NOT NULL)",
+            "parking_level IS NULL OR (parking_level ~ '^B[0-9]{1,2}(\\+B[0-9]{1,2}){0,3}$' "
+            "AND parking_type IS NOT NULL)",
             name="parking_level",
         ),
         CheckConstraint(
@@ -478,7 +479,7 @@ class Booking(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     aos_due_on: Mapped[date | None] = mapped_column(Date)
     # The printed form: the basement level of the parking, the sign-offs ({role: {by, name, at}}),
     # the terms the customer accepted (as worded then) and the charge levied on cancellation.
-    parking_level: Mapped[str | None] = mapped_column(String(10))
+    parking_level: Mapped[str | None] = mapped_column(String(20))
     parking_size: Mapped[str | None] = mapped_column(String(40))  # e.g. "9 x 18 ft", for the AOS
     signatures: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), default=dict
