@@ -27,6 +27,7 @@ from app.modules.inventory.models import (
     ParkingArea,
     ParkingPriceOption,
     ParkingSlot,
+    SiteRoad,
     Tower,
     Unit,
     UnitType,
@@ -62,6 +63,7 @@ from app.modules.inventory.schemas import (
     ParkingSlotUpdate,
     PriceBreakup,
     SiteLayoutSet,
+    SiteRoadOut,
     SkippedUnit,
     StatRow,
     StatsOut,
@@ -225,6 +227,9 @@ class InventoryService:
                 FloorFacilityOut.model_validate(f)
                 for f in await self.repo.building_floors(org, project_id)
             ],
+            site_roads=[
+                SiteRoadOut.model_validate(r) for r in await self.repo.site_roads(org, project_id)
+            ],
         )
         # The ETag comes from the data itself, so nothing is cached in memory between requests.
         etag = hashlib.sha256(out.model_dump_json().encode()).hexdigest()[:32]
@@ -288,7 +293,13 @@ class InventoryService:
             tower.site_x_m = None if place.x_m is None else place.x_m.quantize(cents)
             tower.site_y_m = None if place.y_m is None else place.y_m.quantize(cents)
             tower.site_rotation = place.rotation if place.x_m is not None else 0
-        await self._audit(ctx, client, "Arranged the buildings on the site plan")
+        if data.roads is not None:
+            await self.repo.clear_site_roads(org, project_id)
+            for road in data.roads:
+                await self.repo.add(
+                    SiteRoad(organization_id=org, project_id=project_id, **road.model_dump())
+                )
+        await self._audit(ctx, client, "Arranged the buildings and roads on the site plan")
         await self.session.commit()
         return [TowerOut.model_validate(t) for t in towers.values()]
 

@@ -17,6 +17,7 @@ from sqlalchemy import (
     and_,
     bindparam,
     case,
+    delete,
     func,
     insert,
     literal,
@@ -34,6 +35,7 @@ from app.modules.inventory.models import (
     ParkingArea,
     ParkingPriceOption,
     ParkingSlot,
+    SiteRoad,
     Tower,
     Unit,
     UnitHold,
@@ -191,6 +193,19 @@ class InventoryRepository:
             .order_by(Tower.sort_order, Tower.name)
         )
         return result.all()
+
+    async def site_roads(self, org: uuid.UUID, project: uuid.UUID) -> Sequence[SiteRoad]:
+        result = await self.session.scalars(
+            select(SiteRoad)
+            .where(SiteRoad.organization_id == org, SiteRoad.project_id == project)
+            .order_by(SiteRoad.created_at, SiteRoad.id)
+        )
+        return result.all()
+
+    async def clear_site_roads(self, org: uuid.UUID, project: uuid.UUID) -> None:
+        await self.session.execute(
+            delete(SiteRoad).where(SiteRoad.organization_id == org, SiteRoad.project_id == project)
+        )
 
     async def building_floors(self, org: uuid.UUID, project: uuid.UUID) -> Sequence[BuildingFloor]:
         result = await self.session.scalars(

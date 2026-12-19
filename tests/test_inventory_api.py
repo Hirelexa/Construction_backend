@@ -1737,3 +1737,72 @@ async def test_the_site_plan_only_takes_the_buildings_of_the_project_once_each(
         ).status_code == 403
     assert (await call(api, "PUT", site.path("/towers/layout"), None, json=one)).status_code == 401
     assert (await call(api, "PUT", site.path("/towers/layout"), BETA, json=one)).status_code == 404
+
+
+async def test_the_roads_are_saved_with_the_buildings_and_replaced_together(
+    api: AsyncClient, site: Site
+) -> None:
+    a = site.towers["A"]
+    here = [{"tower_id": a, "x_m": "0", "y_m": "0"}]
+    main = {
+        "name": "Project entrance & internal road",
+        "x1_m": "-60",
+        "y1_m": "40",
+        "x2_m": "60",
+        "y2_m": "40",
+    }
+    side = {
+        "name": "Side road",
+        "x1_m": "10.5",
+        "y1_m": "-20",
+        "x2_m": "10.5",
+        "y2_m": "40",
+        "width_m": "9",
+    }
+    await ok(
+        await call(
+            api, "PUT", site.path("/towers/layout"), json={"towers": here, "roads": [main, side]}
+        )
+    )
+    roads = {
+        r["name"]: r
+        for r in (await ok(await call(api, "GET", site.path("/structure"))))["site_roads"]
+    }
+    assert set(roads) == {"Project entrance & internal road", "Side road"}
+    assert roads["Side road"]["width_m"] == "9.00"
+    assert roads["Project entrance & internal road"]["width_m"] == "6.00"  # the usual width
+
+    # Saving the buildings without naming the roads leaves the roads alone.
+    await ok(await call(api, "PUT", site.path("/towers/layout"), json={"towers": here}))
+    structure = await ok(await call(api, "GET", site.path("/structure")))
+    assert len(structure["site_roads"]) == 2
+
+    # A list replaces them all; an empty list takes them all away.
+    await ok(
+        await call(api, "PUT", site.path("/towers/layout"), json={"towers": here, "roads": [side]})
+    )
+    structure = await ok(await call(api, "GET", site.path("/structure")))
+    assert [r["name"] for r in structure["site_roads"]] == ["Side road"]
+    await ok(
+        await call(api, "PUT", site.path("/towers/layout"), json={"towers": here, "roads": []})
+    )
+    assert (await ok(await call(api, "GET", site.path("/structure"))))["site_roads"] == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"x2_m": "5", "y2_m": "5"},  # slanted
+        {"x2_m": "0", "y2_m": "0"},  # no length
+        {"width_m": "1"},
+        {"width_m": "51"},
+        {"x2_m": "2001", "y2_m": "0"},
+        {"name": ""},
+        {"name": "x" * 61},
+        {"colour": "red"},
+    ],
+)
+async def test_a_road_is_checked(api: AsyncClient, site: Site, bad: dict[str, Any]) -> None:
+    road = {"name": "Road", "x1_m": "0", "y1_m": "0", "x2_m": "40", "y2_m": "0", **bad}
+    body = {"towers": [{"tower_id": site.towers["A"], "x_m": "0", "y_m": "0"}], "roads": [road]}
+    assert (await call(api, "PUT", site.path("/towers/layout"), json=body)).status_code == 422

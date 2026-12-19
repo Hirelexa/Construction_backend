@@ -355,6 +355,37 @@ class BuildingFloor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     notes: Mapped[str | None] = mapped_column(String(200))
 
 
+class SiteRoad(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A road on the site plan: a straight band between two points (across or down the plan, never
+    slanted), with a width and a name such as "Project entrance & internal road"."""
+
+    __tablename__ = "site_roads"
+    __table_args__ = (
+        CheckConstraint(
+            "x1_m BETWEEN -2000 AND 2000 AND y1_m BETWEEN -2000 AND 2000 "
+            "AND x2_m BETWEEN -2000 AND 2000 AND y2_m BETWEEN -2000 AND 2000",
+            name="range",
+        ),
+        CheckConstraint("(x1_m = x2_m) <> (y1_m = y2_m)", name="straight"),
+        CheckConstraint("width_m BETWEEN 2 AND 50", name="width"),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_site_roads_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(String(60))
+    x1_m: Mapped[Decimal] = mapped_column(Numeric(7, 2))
+    y1_m: Mapped[Decimal] = mapped_column(Numeric(7, 2))
+    x2_m: Mapped[Decimal] = mapped_column(Numeric(7, 2))
+    y2_m: Mapped[Decimal] = mapped_column(Numeric(7, 2))
+    width_m: Mapped[Decimal] = mapped_column(Numeric(5, 2), server_default="6", default=6)
+
+
 class ParkingArea(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "parking_areas"
     __table_args__ = (

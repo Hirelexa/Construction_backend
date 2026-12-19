@@ -192,10 +192,47 @@ class TowerPlace(Strict):
         return self
 
 
+Metres = Annotated[Decimal, Field(ge=-2000, le=2000, max_digits=7, decimal_places=2)]
+
+
+class RoadPlace(Strict):
+    """One road of the site plan: a straight band from one point to another, across or down."""
+
+    name: Name60
+    x1_m: Metres
+    y1_m: Metres
+    x2_m: Metres
+    y2_m: Metres
+    width_m: Annotated[Decimal, Field(ge=2, le=50, max_digits=5, decimal_places=2)] = Decimal(6)
+
+    @model_validator(mode="after")
+    def _straight(self) -> Self:
+        across, down = self.y1_m == self.y2_m, self.x1_m == self.x2_m
+        if across == down:
+            raise ValueError("A road runs straight across or straight down, and has a length")
+        return self
+
+
+class SiteRoadOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    name: str
+    x1_m: Decimal
+    y1_m: Decimal
+    x2_m: Decimal
+    y2_m: Decimal
+    width_m: Decimal
+
+
 class SiteLayoutSet(Strict):
-    """The site plan of the project: where its buildings stand, all saved together."""
+    """The site plan of the project: where its buildings stand and its roads, saved together.
+
+    With no ``roads`` the roads are left as they are; with a list, it becomes the roads of the
+    project.
+    """
 
     towers: Annotated[list[TowerPlace], Field(min_length=1, max_length=200)]
+    roads: Annotated[list[RoadPlace], Field(max_length=200)] | None = None
 
     @model_validator(mode="after")
     def _once_each(self) -> Self:
@@ -284,6 +321,7 @@ class StructureOut(BaseModel):
     parking_prices: list[ParkingPriceOut]
     parking_summary: list[ParkingLevelOut]
     floor_facilities: list[FloorFacilityOut] = []
+    site_roads: list[SiteRoadOut] = []
 
 
 class ParkingPriceCreate(Strict):
