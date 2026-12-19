@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,10 +24,12 @@ from app.modules.inventory.interface import (
     tower_facts,
     tower_layout,
     unit_type_exists,
+    unit_type_stats,
 )
 from app.modules.projects.interface import general_missing, project_exists
 
 NUMBER_ATTEMPTS = 4
+SQFT_PER_SQM = Decimal("10.7639")
 _DONE = (c.ReviewStatus.VERIFIED.value, c.ReviewStatus.APPROVED.value)
 
 
@@ -155,6 +157,17 @@ class FoundationService:
             organization_id, project_id, data.unit_type_id, except_id=row_id
         ):
             raise UnprocessableError("That flat type already has a configuration.")
+        if (
+            isinstance(data, s.UnitConfigurationIn)
+            and data.status is c.AreaStatus.APPROVED
+            and not await self.repo.type_is_scheduled(
+                organization_id, project_id, data.unit_type_id
+            )
+        ):
+            raise UnprocessableError(
+                "Add the rooms and the openings of this flat type before approving its "
+                "configuration."
+            )
         approval_id = getattr(data, "approval_id", None)
         if approval_id is not None and not await self.repo.approval_exists(
             organization_id, project_id, approval_id
@@ -352,6 +365,165 @@ class FoundationService:
             design=await self._design(organization_id, project_id),
             specifications=await self._specifications(organization_id, project_id),
             schedules=await self._schedules(organization_id, project_id),
+        )
+
+    async def product_mix(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> s.ProductMixOut:
+        """Each flat type with the flats it holds, set against what the design planned for it."""
+        await self._check_project(organization_id, project_id)
+        stats = await unit_type_stats(self.session, organization_id, project_id)
+        configs = await self.repo.configurations(organization_id, project_id)
+        rows: list[s.ProductMixRow] = []
+        for t in stats:
+            plan = configs.get(t.unit_type_id)
+            planned = plan.planned_units if plan else None
+            rows.append(
+                s.ProductMixRow(
+                    unit_type_id=t.unit_type_id,
+                    name=t.name,
+                    bedrooms=t.bedrooms,
+                    flats=t.flats,
+                    open_flats=t.open_flats,
+                    min_saleable_sqft=t.min_saleable,
+                    max_saleable_sqft=t.max_saleable,
+                    avg_saleable_sqft=t.avg_saleable,
+                    total_saleable_sqft=t.total_saleable,
+                    avg_carpet_sqft=t.avg_carpet,
+                    avg_balcony_sqft=t.avg_balcony,
+                    avg_common_sqft=t.avg_common,
+                    corner_flats=t.corner,
+                    ready_flats=t.ready,
+                    mortgaged_flats=t.mortgaged,
+                    landowner_flats=t.landowner,
+                    developer_flats=t.developer,
+                    planned_units=planned,
+                    planned_saleable_sqft=plan.planned_saleable_sqft if plan else None,
+                    variance_units=None if planned is None else t.flats - planned,
+                    configuration_id=plan.id if plan else None,
+                    configuration_code=(
+                        f"{s.UnitConfigurationOut.PREFIX}-{plan.number:03d}" if plan else None
+                    ),
+                    configuration_status=c.AreaStatus(plan.status) if plan else None,
+                    target_segment=plan.target_segment if plan else None,
+                    specification_package=plan.specification_package if plan else None,
+                )
+            )
+        plans = [r.planned_units for r in rows if r.planned_units is not None]
+        return s.ProductMixOut(
+            rows=rows,
+            total_flats=sum(r.flats for r in rows),
+            total_open_flats=sum(r.open_flats for r in rows),
+            total_saleable_sqft=sum((r.total_saleable_sqft for r in rows), Decimal(0)),
+            total_planned_units=sum(plans) if plans else None,
+        )
+
+    async def specification_coverage(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> s.SpecificationCoverageOut:
+        """What is missing from the specifications: groups with nothing in them, specifications no
+        BOQ line points at, BOQ lines with no approved grade, and the package of each flat type."""
+        await self._check_project(organization_id, project_id)
+        count = self.repo.count_where
+        unmapped, first = await self.repo.unmapped_items(organization_id, project_id, 20)
+        stats = await unit_type_stats(self.session, organization_id, project_id)
+        configs = await self.repo.configurations(organization_id, project_id)
+        packages: list[s.SpecPackageRow] = []
+        for t in stats:
+            plan = configs.get(t.unit_type_id)
+            packages.append(
+                s.SpecPackageRow(
+                    unit_type_id=t.unit_type_id,
+                    name=t.name,
+                    flats=t.flats,
+                    specification_package=plan.specification_package if plan else None,
+                    configuration_status=c.AreaStatus(plan.status) if plan else None,
+                )
+            )
+        return s.SpecificationCoverageOut(
+            groups=await count(m.SpecificationGroup, organization_id, project_id),
+            groups_without_items=await self.repo.groups_without_items(organization_id, project_id),
+            items=await count(m.SpecificationItem, organization_id, project_id),
+            items_without_mapping=unmapped,
+            unmapped_items=[
+                s.SpecGap(
+                    code=f"{s.SpecificationItemOut.PREFIX}-{row.number:03d}",
+                    name=row.name,
+                    spec_group=row.spec_group,
+                )
+                for row in first
+            ],
+            mappings_without_grade=await self.repo.mappings_without_grade(
+                organization_id, project_id
+            ),
+            packages=packages,
+            flats_without_package=sum(p.flats for p in packages if not p.specification_package),
+        )
+
+    async def schedule_check(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> s.ScheduleCheckOut:
+        """Each flat type with its rooms set against its carpet area and its openings, and the
+        doors, windows and ventilators the project needs in all (the number in a flat times the
+        flats of its type)."""
+        await self._check_project(organization_id, project_id)
+        stats = await unit_type_stats(self.session, organization_id, project_id)
+        configs = await self.repo.configurations(organization_id, project_id)
+        rooms = await self.repo.room_totals(organization_id, project_id)
+        opening_rows = await self.repo.opening_totals(organization_id, project_id)
+        flats_of = {t.unit_type_id: t.flats for t in stats}
+        all_flats = sum(flats_of.values())
+        rows: list[s.ScheduleTypeRow] = []
+        for t in stats:
+            plan = configs.get(t.unit_type_id)
+            count, area_sqm = rooms.get(t.unit_type_id, (0, Decimal(0)))
+            rooms_sqft = (area_sqm * SQFT_PER_SQM).quantize(Decimal("0.01")) if area_sqm else None
+            check: Literal["no_rooms", "no_carpet", "ok", "over", "short"]
+            if count == 0:
+                check = "no_rooms"
+            elif t.avg_carpet is None or rooms_sqft is None:
+                check = "no_carpet"
+            elif rooms_sqft > t.avg_carpet * Decimal("1.05"):
+                check = "over"
+            elif rooms_sqft < t.avg_carpet * Decimal("0.7"):
+                check = "short"
+            else:
+                check = "ok"
+            openings = sum(
+                n for type_id, _, n, _ in opening_rows if type_id in (t.unit_type_id, None)
+            )
+            rows.append(
+                s.ScheduleTypeRow(
+                    unit_type_id=t.unit_type_id,
+                    name=t.name,
+                    flats=t.flats,
+                    planned_units=plan.planned_units if plan else None,
+                    configuration_status=c.AreaStatus(plan.status) if plan else None,
+                    rooms=count,
+                    rooms_sqft=rooms_sqft,
+                    avg_carpet_sqft=t.avg_carpet,
+                    room_check=check,
+                    openings=openings,
+                    ready=count > 0 and openings > 0,
+                )
+            )
+        totals: dict[str, list[int]] = {}
+        for type_id, kind, n, per in opening_rows:
+            flats = all_flats if type_id is None else flats_of.get(type_id, 0)
+            kinds_and_quantity = totals.setdefault(kind, [0, 0])
+            kinds_and_quantity[0] += n
+            kinds_and_quantity[1] += per * flats
+        openings_out = [
+            s.OpeningTotal(opening_type=c.OpeningType(kind), kinds=v[0], quantity=v[1])
+            for kind, v in sorted(totals.items())
+        ]
+        return s.ScheduleCheckOut(
+            rows=rows,
+            openings=openings_out,
+            total_openings=sum(o.quantity for o in openings_out),
+            flats_without_configuration=sum(
+                r.flats for r in rows if r.configuration_status is None
+            ),
         )
 
     @staticmethod

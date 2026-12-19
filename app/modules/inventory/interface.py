@@ -60,6 +60,70 @@ async def count_unit_types(
     )
 
 
+@dataclass(frozen=True)
+class UnitTypeStats:
+    """The flats of one flat type, counted and measured in one query."""
+
+    unit_type_id: uuid.UUID
+    name: str
+    bedrooms: int | None
+    flats: int
+    open_flats: int
+    min_saleable: Decimal | None
+    max_saleable: Decimal | None
+    avg_saleable: Decimal | None
+    total_saleable: Decimal
+    avg_carpet: Decimal | None
+    avg_balcony: Decimal | None
+    avg_common: Decimal | None
+    corner: int
+    ready: int
+    mortgaged: int
+    landowner: int
+    developer: int
+
+
+async def unit_type_stats(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> list[UnitTypeStats]:
+    """Every flat type of the project with its flats counted and measured, in one grouped query.
+    A flat type with no flats yet is there with zeros."""
+    flats = func.count(Unit.id)
+    rows = await session.execute(
+        select(
+            UnitType.id,
+            UnitType.name,
+            UnitType.bedrooms,
+            flats,
+            flats.filter(EFFECTIVE_STATUS == "open"),
+            func.min(Unit.saleable_area),
+            func.max(Unit.saleable_area),
+            func.avg(Unit.saleable_area),
+            func.coalesce(func.sum(Unit.saleable_area), 0),
+            func.avg(Unit.carpet_area),
+            func.avg(Unit.balcony_area),
+            func.avg(Unit.common_area),
+            flats.filter(Unit.is_corner.is_(True)),
+            flats.filter(Unit.ready_to_move_in.is_(True)),
+            flats.filter(Unit.is_mortgaged.is_(True)),
+            flats.filter(Unit.allocation == "landowner"),
+            flats.filter(Unit.allocation == "developer"),
+        )
+        .select_from(UnitType)
+        .outerjoin(
+            Unit,
+            and_(
+                Unit.unit_type_id == UnitType.id,
+                Unit.organization_id == UnitType.organization_id,
+            ),
+        )
+        .where(UnitType.organization_id == organization_id, UnitType.project_id == project_id)
+        .group_by(UnitType.id, UnitType.name, UnitType.bedrooms, UnitType.sort_order)
+        .order_by(UnitType.sort_order, UnitType.name)
+    )
+    return [UnitTypeStats(*row) for row in rows.all()]
+
+
 async def count_units_of_types(
     session: AsyncSession,
     organization_id: uuid.UUID,
@@ -239,6 +303,7 @@ async def tower_layout(
 __all__ = [
     "TowerFacts",
     "TowerLayout",
+    "UnitTypeStats",
     "count_parking_slots",
     "count_towers",
     "count_unit_types",
@@ -248,6 +313,7 @@ __all__ = [
     "tower_facts",
     "tower_layout",
     "unit_type_exists",
+    "unit_type_stats",
 ]
 
 

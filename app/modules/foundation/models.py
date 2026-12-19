@@ -359,12 +359,18 @@ class DesignDeliverable(NumberedRow):
     __tablename__ = "design_deliverable_rows"
     __table_args__ = (
         _project_fk("design_deliverable_rows"),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            name="fk_design_deliverable_rows_tower_id_towers",
+        ),
         UniqueConstraint(
             "project_id", "number", name="uq_design_deliverable_rows_project_id_number"
         ),
         CheckConstraint(_in("status", c.AreaStatus), name="status"),
     )
 
+    tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)  # empty: the whole project
     name: Mapped[str] = mapped_column(String(120))
     discipline: Mapped[str] = mapped_column(String(60))
     revision: Mapped[str | None] = mapped_column(String(20))
@@ -565,10 +571,18 @@ class UnitConfiguration(NumberedRow):
         CheckConstraint("common_area_sqft IS NULL OR common_area_sqft >= 0", name="common_area"),
         CheckConstraint("bathrooms IS NULL OR bathrooms BETWEEN 0 AND 20", name="bathrooms"),
         CheckConstraint("balconies IS NULL OR balconies BETWEEN 0 AND 20", name="balconies"),
+        CheckConstraint(
+            "planned_units IS NULL OR planned_units BETWEEN 0 AND 100000", name="planned_units"
+        ),
+        CheckConstraint(
+            "planned_saleable_sqft IS NULL OR planned_saleable_sqft >= 0", name="planned_saleable"
+        ),
         CheckConstraint(_in("status", c.AreaStatus), name="status"),
     )
 
     unit_type_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    planned_units: Mapped[int | None] = mapped_column(Integer)
+    planned_saleable_sqft: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     built_up_sqft: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     common_area_sqft: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     bathrooms: Mapped[int | None] = mapped_column(SmallInteger)

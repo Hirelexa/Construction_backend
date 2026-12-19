@@ -196,6 +196,25 @@ async def flat_type(api: AsyncClient, pid: str, name: str = "2 BHK") -> dict[str
     return made
 
 
+async def schedule(api: AsyncClient, pid: str, kind: dict[str, Any]) -> None:
+    """A room and an opening for a flat type, which is what its configuration needs to be approved."""
+    await ok(
+        await add(
+            api, pid, "room-schedules",
+            {"unit_type_id": kind["id"], "name": "Living room", "floor_area_sqm": "20", "status": "approved"},
+        ),
+        201,
+    )  # fmt: skip
+    await ok(
+        await add(
+            api, pid, "opening-schedules",
+            {"unit_type_id": kind["id"], "name": "D1", "opening_type": "door",
+             "width_mm": 900, "height_mm": 2100, "status": "approved"},
+        ),
+        201,
+    )  # fmt: skip
+
+
 # --- every register: add, list, replace, remove --------------------------------------------------
 
 
@@ -1369,12 +1388,16 @@ async def test_the_schedules_count_configurations_and_the_flats_they_cover(
         0,
         0,
     )
+    approve = {"unit_type_id": kind["id"], "status": "approved"}
+    refused = await call(
+        api, "PUT", f"/projects/{pid}/unit-configurations/{config['id']}", json=approve
+    )
+    assert refused.status_code == 422
+    assert "rooms and the openings" in refused.json()["error"]["message"]
+    await schedule(api, pid, kind)
     await ok(
-        await call(
-            api, "PUT", f"/projects/{pid}/unit-configurations/{config['id']}",
-            json={"unit_type_id": kind["id"], "status": "approved"},
-        )
-    )  # fmt: skip
+        await call(api, "PUT", f"/projects/{pid}/unit-configurations/{config['id']}", json=approve)
+    )
     sched = (await ok(await call(api, "GET", f"/projects/{pid}/foundation-summary")))["schedules"]
     assert (sched["status"], sched["approved_configurations"], sched["mapped_flats"]) == (
         "complete",
@@ -1433,3 +1456,218 @@ async def test_a_room_keeps_its_wall_and_ceiling_area_and_a_mapping_its_checklis
         "Slump, cube test",
         "M30",
     )
+
+
+async def test_the_product_mix_sets_the_flats_against_the_plan(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    kind = await flat_type(api, pid)
+    empty = await flat_type(api, pid, "4 BHK")
+    tower_body = {
+        "name": "A", "floors": 2, "flats_per_floor": 3, "unit_type_id": kind["id"],
+        "carpet_area": "800.00", "saleable_area": "1000.00", "base_rate": "5000.00",
+    }  # fmt: skip
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/structure/generate", json={"towers": [tower_body]}
+        ),
+        201,
+    )
+    mix = await ok(await call(api, "GET", f"/projects/{pid}/product-mix"))
+    assert (mix["total_flats"], mix["total_planned_units"]) == (6, None)
+    by_name = {row["name"]: row for row in mix["rows"]}
+    assert by_name["2 BHK"]["flats"] == 6
+    assert by_name["2 BHK"]["total_saleable_sqft"] == "6000.00"
+    assert by_name["2 BHK"]["avg_carpet_sqft"] is not None
+    assert by_name["2 BHK"]["planned_units"] is None
+    # A flat type with no flats is there, with zeros.
+    assert (by_name["4 BHK"]["flats"], by_name["4 BHK"]["min_saleable_sqft"]) == (0, None)
+    assert empty["id"] == by_name["4 BHK"]["unit_type_id"]
+
+    plan = {
+        "unit_type_id": kind["id"], "planned_units": 8, "planned_saleable_sqft": "8000",
+        "target_segment": "First-time buyers", "status": "approved",
+    }  # fmt: skip
+    await schedule(api, pid, kind)
+    config = await ok(await add(api, pid, "unit-configurations", plan), 201)
+    mix = await ok(await call(api, "GET", f"/projects/{pid}/product-mix"))
+    row = {r["name"]: r for r in mix["rows"]}["2 BHK"]
+    assert (row["planned_units"], row["variance_units"]) == (8, -2)
+    assert row["configuration_code"] == config["code"]
+    assert (row["configuration_status"], row["target_segment"]) == ("approved", "First-time buyers")
+    assert mix["total_planned_units"] == 8
+
+
+async def test_the_product_mix_is_for_managers_and_known_projects(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    for who in (PM, VIEWER):
+        assert (await call(api, "GET", f"/projects/{pid}/product-mix", who)).status_code == 403
+    assert (await call(api, "GET", f"/projects/{pid}/product-mix", None)).status_code == 401
+    assert (await call(api, "GET", f"/projects/{pid}/product-mix", BETA)).status_code == 404
+
+
+@pytest.mark.parametrize("bad", [{"planned_units": -1}, {"planned_saleable_sqft": "-5"}])
+async def test_a_plan_is_checked(api: AsyncClient, bad: dict[str, Any]) -> None:
+    pid = await new_project(api)
+    kind = await flat_type(api, pid)
+    assert (
+        await add(api, pid, "unit-configurations", {"unit_type_id": kind["id"], **bad})
+    ).status_code == 422
+
+
+async def test_a_deliverable_may_belong_to_one_building_of_the_project(api: AsyncClient) -> None:
+    pid = await new_project(api, "Cedar")
+    made = await tower(api, pid)
+    body = {"name": "Facade set", "discipline": "Architectural", "tower_id": made["id"]}
+    saved = await ok(await add(api, pid, "design-deliverables", body), 201)
+    assert saved["tower_id"] == made["id"]
+    whole = await ok(await add(api, pid, "design-deliverables", {**body, "tower_id": None}), 201)
+    assert whole["tower_id"] is None
+    elsewhere = await tower(api, await new_project(api, "Maple"))
+    refused = await add(api, pid, "design-deliverables", {**body, "tower_id": elsewhere["id"]})
+    assert refused.status_code == 422
+
+
+async def test_the_specification_coverage_shows_what_is_missing(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    kind = await flat_type(api, pid)
+    empty = await ok(await call(api, "GET", f"/projects/{pid}/specification-coverage"))
+    assert (empty["groups"], empty["items"], empty["flats_without_package"]) == (0, 0, 0)
+    await ok(await add(api, pid, "specification-groups", {"name": "Masonry"}), 201)
+    await ok(await add(api, pid, "specification-groups", {"name": "Flooring"}), 201)
+    bricks = await ok(
+        await add(
+            api, pid, "specification-items", {**SPEC, "name": "Bricks", "spec_group": "Masonry"}
+        ),
+        201,
+    )
+    await ok(
+        await add(
+            api, pid, "specification-items", {**SPEC, "name": "Tiles", "spec_group": "Masonry"}
+        ),
+        201,
+    )
+    await ok(
+        await add(
+            api, pid, "boq-mappings", {"specification_id": bricks["id"], "boq_reference": "B1"}
+        ),
+        201,
+    )
+    await ok(
+        await add(api, pid, "unit-configurations", {"unit_type_id": kind["id"]}),
+        201,
+    )
+    report = await ok(await call(api, "GET", f"/projects/{pid}/specification-coverage"))
+    assert report["groups_without_items"] == ["Flooring"]
+    assert (report["items"], report["items_without_mapping"]) == (2, 1)
+    assert [g["name"] for g in report["unmapped_items"]] == ["Tiles"]
+    assert report["mappings_without_grade"] == 1
+    assert [p["specification_package"] for p in report["packages"]] == [None]
+
+
+async def test_the_schedule_check_sets_rooms_against_carpet_area_and_totals_openings(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    kind = await flat_type(api, pid)
+    await flat_type(api, pid, "3 BHK")
+    tower_body = {
+        "name": "A", "floors": 2, "flats_per_floor": 3, "unit_type_id": kind["id"],
+        "carpet_area": "800.00", "saleable_area": "1000.00", "base_rate": "5000.00",
+    }  # fmt: skip
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/structure/generate", json={"towers": [tower_body]}
+        ),
+        201,
+    )
+    first = await ok(await call(api, "GET", f"/projects/{pid}/schedule-check"))
+    rows = {r["name"]: r for r in first["rows"]}
+    assert (rows["2 BHK"]["room_check"], rows["2 BHK"]["ready"]) == ("no_rooms", False)
+    assert first["flats_without_configuration"] == 6
+
+    async def room(name: str, area: str) -> dict[str, Any]:
+        made: dict[str, Any] = await ok(
+            await add(
+                api, pid, "room-schedules",
+                {"unit_type_id": kind["id"], "name": name, "floor_area_sqm": area},
+            ),
+            201,
+        )  # fmt: skip
+        return made
+
+    async def check() -> dict[str, Any]:
+        report = await ok(await call(api, "GET", f"/projects/{pid}/schedule-check"))
+        found: dict[str, Any] = {r["name"]: r for r in report["rows"]}["2 BHK"]
+        return found
+
+    living = await room("Living", "50")  # 538 sq ft of 800
+    assert (await check())["room_check"] == "short"
+    await ok(
+        await add(
+            api,
+            pid,
+            "room-schedules",
+            {"unit_type_id": kind["id"], "name": "Bed", "floor_area_sqm": "20"},
+        ),
+        201,
+    )
+    assert (await check())["room_check"] == "ok"  # 753 sq ft
+    await ok(
+        await call(
+            api,
+            "PUT",
+            f"/projects/{pid}/room-schedules/{living['id']}",
+            json={"unit_type_id": kind["id"], "name": "Living", "floor_area_sqm": "80"},
+        )
+    )
+    assert (await check())["room_check"] == "over"  # 1076 sq ft
+
+    await ok(
+        await add(
+            api,
+            pid,
+            "opening-schedules",
+            {
+                "unit_type_id": kind["id"],
+                "name": "D1",
+                "opening_type": "door",
+                "quantity_per_unit": 3,
+                "width_mm": 900,
+                "height_mm": 2100,
+            },
+        ),
+        201,
+    )
+    await ok(
+        await add(
+            api,
+            pid,
+            "opening-schedules",
+            {
+                "name": "W1",
+                "opening_type": "window",
+                "quantity_per_unit": 2,
+                "width_mm": 1200,
+                "height_mm": 1200,
+            },
+        ),
+        201,
+    )
+    report = await ok(await call(api, "GET", f"/projects/{pid}/schedule-check"))
+    by_kind = {o["opening_type"]: o["quantity"] for o in report["openings"]}
+    assert by_kind == {"door": 18, "window": 12}  # 3 x 6 flats, 2 x all 6 flats
+    assert report["total_openings"] == 30
+    assert (await check())["ready"] is True
+    rows = {r["name"]: r for r in report["rows"]}
+    assert rows["3 BHK"]["openings"] == 1  # the window that applies to every flat type
+
+
+async def test_the_coverage_and_the_schedule_check_are_for_managers_and_known_projects(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    for path in ("specification-coverage", "schedule-check"):
+        for who in (PM, VIEWER):
+            assert (await call(api, "GET", f"/projects/{pid}/{path}", who)).status_code == 403
+        assert (await call(api, "GET", f"/projects/{pid}/{path}", None)).status_code == 401
+        assert (await call(api, "GET", f"/projects/{pid}/{path}", BETA)).status_code == 404

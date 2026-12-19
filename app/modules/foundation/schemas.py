@@ -453,6 +453,7 @@ Metres = Annotated[Decimal | None, Field(gt=0, le=100, max_digits=6, decimal_pla
 
 
 class DesignDeliverableIn(RegisterIn):
+    tower_id: uuid.UUID | None = None
     name: Req120
     discipline: Req60
     revision: Opt20 = None
@@ -467,6 +468,7 @@ class DesignDeliverableIn(RegisterIn):
 
 class DesignDeliverableOut(RegisterOut):
     PREFIX: ClassVar[str] = "DES"
+    tower_id: uuid.UUID | None
     name: str
     discipline: str
     revision: str | None
@@ -611,6 +613,10 @@ class RoomScheduleOut(RegisterOut):
 
 class UnitConfigurationIn(RegisterIn):
     unit_type_id: uuid.UUID
+    planned_units: Annotated[int | None, Field(ge=0, le=100000)] = None
+    planned_saleable_sqft: Annotated[
+        Decimal | None, Field(ge=0, max_digits=12, decimal_places=2)
+    ] = None
     built_up_sqft: Annotated[Decimal | None, Field(gt=0, max_digits=10, decimal_places=2)] = None
     common_area_sqft: Annotated[Decimal | None, Field(ge=0, max_digits=10, decimal_places=2)] = None
     bathrooms: Annotated[int | None, Field(ge=0, le=20)] = None
@@ -626,6 +632,8 @@ class UnitConfigurationIn(RegisterIn):
 class UnitConfigurationOut(RegisterOut):
     PREFIX: ClassVar[str] = "UC"
     unit_type_id: uuid.UUID
+    planned_units: int | None
+    planned_saleable_sqft: Decimal | None
     built_up_sqft: Decimal | None
     common_area_sqft: Decimal | None
     bathrooms: int | None
@@ -636,6 +644,102 @@ class UnitConfigurationOut(RegisterOut):
     target_segment: str | None
     accessibility: str | None
     status: c.AreaStatus
+
+
+class ProductMixRow(BaseModel):
+    """One flat type: what the flats of the project hold, and what the design planned for it."""
+
+    unit_type_id: uuid.UUID
+    name: str
+    bedrooms: int | None
+    flats: int
+    open_flats: int
+    min_saleable_sqft: Decimal | None
+    max_saleable_sqft: Decimal | None
+    avg_saleable_sqft: Decimal | None
+    total_saleable_sqft: Decimal
+    avg_carpet_sqft: Decimal | None
+    avg_balcony_sqft: Decimal | None
+    avg_common_sqft: Decimal | None
+    corner_flats: int
+    ready_flats: int
+    mortgaged_flats: int
+    landowner_flats: int
+    developer_flats: int
+    planned_units: int | None
+    planned_saleable_sqft: Decimal | None
+    variance_units: int | None  # the flats there are, less the flats planned
+    configuration_id: uuid.UUID | None
+    configuration_code: str | None
+    configuration_status: c.AreaStatus | None
+    target_segment: str | None
+    specification_package: str | None
+
+
+class ProductMixOut(BaseModel):
+    rows: list[ProductMixRow]
+    total_flats: int
+    total_open_flats: int
+    total_saleable_sqft: Decimal
+    total_planned_units: int | None  # null when no flat type has a plan
+
+
+class SpecPackageRow(BaseModel):
+    """A flat type with the specification package its configuration names."""
+
+    unit_type_id: uuid.UUID
+    name: str
+    flats: int
+    specification_package: str | None
+    configuration_status: c.AreaStatus | None
+
+
+class SpecGap(BaseModel):
+    code: str
+    name: str
+    spec_group: str
+
+
+class SpecificationCoverageOut(BaseModel):
+    """What is still missing from the specifications, worked out from what is recorded."""
+
+    groups: int
+    groups_without_items: list[str]
+    items: int
+    items_without_mapping: int
+    unmapped_items: list[SpecGap]  # the first few of them
+    mappings_without_grade: int
+    packages: list[SpecPackageRow]
+    flats_without_package: int
+
+
+class ScheduleTypeRow(BaseModel):
+    unit_type_id: uuid.UUID
+    name: str
+    flats: int
+    planned_units: int | None
+    configuration_status: c.AreaStatus | None
+    rooms: int
+    rooms_sqft: Decimal | None
+    avg_carpet_sqft: Decimal | None
+    # How the rooms add up against the carpet area of the flats: there are none, no flat gives a
+    # carpet area, they fit, they exceed it, or they fall far short of it.
+    room_check: Literal["no_rooms", "no_carpet", "ok", "over", "short"]
+    openings: int
+    ready: bool  # it has rooms and openings, so its configuration can be approved
+
+
+class OpeningTotal(BaseModel):
+    opening_type: c.OpeningType
+    kinds: int
+    quantity: int
+
+
+class ScheduleCheckOut(BaseModel):
+    rows: list[ScheduleTypeRow]
+    openings: list[OpeningTotal]
+    total_openings: int
+    flats_without_configuration: int
 
 
 class OpeningScheduleIn(RegisterIn):

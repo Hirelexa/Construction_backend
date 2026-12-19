@@ -146,6 +146,36 @@ async def generate_floors(
     return await service.generate_floors(auth.organization.id, project_id, data)
 
 
+@router.get("/{project_id}/product-mix", response_model=s.ProductMixOut, dependencies=[Manager])
+async def product_mix(
+    project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> s.ProductMixOut:
+    """The flat types of the project: the flats each holds against what the design planned."""
+    return await service.product_mix(auth.organization.id, project_id)
+
+
+@router.get(
+    "/{project_id}/specification-coverage",
+    response_model=s.SpecificationCoverageOut,
+    dependencies=[Manager],
+)
+async def specification_coverage(
+    project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> s.SpecificationCoverageOut:
+    """What the specifications still lack, and the package each flat type is built to."""
+    return await service.specification_coverage(auth.organization.id, project_id)
+
+
+@router.get(
+    "/{project_id}/schedule-check", response_model=s.ScheduleCheckOut, dependencies=[Manager]
+)
+async def schedule_check(
+    project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> s.ScheduleCheckOut:
+    """Each flat type's rooms against its carpet area, and the openings the project needs."""
+    return await service.schedule_check(auth.organization.id, project_id)
+
+
 @router.get(
     "/{project_id}/land-allocation",
     response_model=s.LandAllocationOut | None,
