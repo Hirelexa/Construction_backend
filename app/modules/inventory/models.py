@@ -53,6 +53,14 @@ class Tower(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("floors > 0", name="floors"),
         CheckConstraint("parking_levels BETWEEN 0 AND 10", name="parking_levels"),
         CheckConstraint("kind IN ('tower', 'clubhouse', 'other')", name="kind"),
+        CheckConstraint("structural_system IN ('rcc', 'steel', 'other')", name="structural_system"),
+        CheckConstraint("design_status IN ('draft', 'approved')", name="design_status"),
+        CheckConstraint(
+            "podium_levels BETWEEN 0 AND 20 AND commercial_floors BETWEEN 0 AND 200"
+            " AND service_floors BETWEEN 0 AND 50 AND refuge_floors BETWEEN 0 AND 50",
+            name="design_floors",
+        ),
+        CheckConstraint("floor_height_m > 0 AND building_height_m > 0", name="design_heights"),
         UniqueConstraint("project_id", "name", name="uq_towers_project_id_name"),
         UniqueConstraint("id", "organization_id", name="uq_towers_id_organization_id"),
         ForeignKeyConstraint(
@@ -72,6 +80,18 @@ class Tower(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The basement levels B1 .. Bn under the tower (0 when it has no parking of its own).
     parking_levels: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
     sort_order: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    # The design of the building, set on the Project management > Area & Building page.
+    phase: Mapped[str | None] = mapped_column(String(40))
+    podium_levels: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    commercial_floors: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    service_floors: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    refuge_floors: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
+    floor_height_m: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    building_height_m: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    structural_system: Mapped[str | None] = mapped_column(String(20))
+    lift_configuration: Mapped[str | None] = mapped_column(String(80))
+    construction_sequence: Mapped[int | None] = mapped_column(SmallInteger)
+    design_status: Mapped[str] = mapped_column(String(20), server_default="draft", default="draft")
 
 
 class UnitType(UUIDPrimaryKeyMixin, TimestampMixin, Base):

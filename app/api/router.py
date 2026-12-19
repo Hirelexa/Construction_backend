@@ -10,6 +10,7 @@ from app.modules.auth.logo_router import router as logo_router
 from app.modules.auth.router import router as auth_router
 from app.modules.automations.router import router as automations_router
 from app.modules.finance.router import router as finance_router
+from app.modules.foundation.router import router as foundation_router
 from app.modules.hrms.billing_router import router as hrms_billing_router
 from app.modules.hrms.clearance_router import router as hrms_clearance_router
 from app.modules.hrms.contractor_workspace_router import router as hrms_contractor_router
@@ -49,6 +50,7 @@ api_router.include_router(admin_router)
 api_router.include_router(logo_router)
 api_router.include_router(access_router)
 api_router.include_router(projects_router)
+api_router.include_router(foundation_router)
 api_router.include_router(inventory_router)
 api_router.include_router(finance_router)
 api_router.include_router(lead_sources_router)

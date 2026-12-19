@@ -1,0 +1,402 @@
+"""Business rules and transaction boundaries (commit happens here, once per use case)."""
+
+import uuid
+from collections.abc import Sequence
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.modules.foundation import choices as c
+from app.modules.foundation import models as m
+from app.modules.foundation import schemas as s
+from app.modules.foundation.catalogue import Register
+from app.modules.foundation.repository import FoundationRepository
+from app.modules.inventory.interface import count_units, tower_exists, tower_facts
+from app.modules.projects.interface import general_missing, project_exists
+
+NUMBER_ATTEMPTS = 4
+_DONE = (c.ReviewStatus.VERIFIED.value, c.ReviewStatus.APPROVED.value)
+
+
+def _plain(data: s.RegisterIn) -> dict[str, Any]:
+    """The fields of an input as database values (a choice becomes its text)."""
+    return {
+        field: value.value if isinstance(value, StrEnum) else value
+        for field, value in data.model_dump().items()
+    }
+
+
+class FoundationService:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.repo = FoundationRepository(session)
+
+    async def _check_project(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> None:
+        if not await project_exists(self.session, organization_id, project_id):
+            raise NotFoundError("Project not found.")
+
+    async def _row(
+        self, reg: Register, organization_id: uuid.UUID, project_id: uuid.UUID, row_id: uuid.UUID
+    ) -> Any:
+        row = await self.repo.get(reg, organization_id, project_id, row_id)
+        if row is None:
+            raise NotFoundError(f"This {reg.label} was not found.")
+        return row
+
+    # --- the registers ---------------------------------------------------------------------
+
+    async def list(
+        self,
+        reg: Register,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        text: str | None,
+        status: str | None,
+        parcel_id: uuid.UUID | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[Sequence[Any], int]:
+        await self._check_project(organization_id, project_id)
+        return await self.repo.search(
+            reg,
+            organization_id,
+            project_id,
+            text=text.strip() if text else None,
+            status=status,
+            parcel_id=parcel_id,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def _check_links(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        data: s.RegisterIn,
+        *,
+        row_id: uuid.UUID | None,
+    ) -> None:
+        """A parcel or an approval a record points at must belong to the same project, and the
+        owners of a parcel cannot hold more than 100% between them."""
+        parcel_id = getattr(data, "parcel_id", None)
+        if parcel_id is not None and not await self.repo.parcel_exists(
+            organization_id, project_id, parcel_id
+        ):
+            raise UnprocessableError("That land parcel is not part of this project.")
+        tower_id = getattr(data, "tower_id", None)
+        if tower_id is not None and not await tower_exists(
+            self.session, organization_id, project_id, tower_id
+        ):
+            raise UnprocessableError("That building is not part of this project.")
+        if isinstance(data, s.FloorConfigurationIn) and await self.repo.floor_name_taken(
+            organization_id, project_id, data.tower_id, data.name, except_id=row_id
+        ):
+            raise UnprocessableError(f"That building already has a floor called {data.name}.")
+        approval_id = getattr(data, "approval_id", None)
+        if approval_id is not None and not await self.repo.approval_exists(
+            organization_id, project_id, approval_id
+        ):
+            raise UnprocessableError("That approval is not part of this project.")
+        if isinstance(data, s.LandOwnerIn):
+            others = await self.repo.other_shares(
+                organization_id, project_id, data.parcel_id, except_id=row_id
+            )
+            if others + data.share_percent > 100:
+                left = max(Decimal(0), 100 - others)
+                raise UnprocessableError(
+                    f"The owners of a parcel cannot hold more than 100% in all: "
+                    f"{left.normalize():f}% is left on this parcel."
+                )
+
+    async def create(
+        self,
+        reg: Register,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        data: s.RegisterIn,
+    ) -> Any:
+        await self._check_project(organization_id, project_id)
+        await self._check_links(organization_id, project_id, data, row_id=None)
+        for _ in range(NUMBER_ATTEMPTS):
+            values = _plain(data)
+            if reg.numbered:
+                values["number"] = await self.repo.next_number(
+                    reg.model,  # type: ignore[arg-type]
+                    organization_id,
+                    project_id,
+                )
+            row = reg.model(organization_id=organization_id, project_id=project_id, **values)
+            try:
+                await self.repo.add(row)
+                await self.session.commit()
+            except IntegrityError:
+                # Two records added at once can pick the same number: the loser asks again.
+                await self.session.rollback()
+                if not reg.numbered:
+                    raise
+                continue
+            await self.session.refresh(row)
+            return row
+        raise ConflictError(f"The {reg.label} could not be added. Try again.")
+
+    async def replace(
+        self,
+        reg: Register,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        row_id: uuid.UUID,
+        data: s.RegisterIn,
+    ) -> Any:
+        row = await self._row(reg, organization_id, project_id, row_id)
+        await self._check_links(organization_id, project_id, data, row_id=row_id)
+        for field, value in _plain(data).items():
+            setattr(row, field, value)
+        await self.session.commit()
+        await self.session.refresh(row)
+        return row
+
+    async def delete(
+        self,
+        reg: Register,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        row_id: uuid.UUID,
+    ) -> None:
+        row = await self._row(reg, organization_id, project_id, row_id)
+        if isinstance(row, m.LandParcel):
+            used = await self.repo.parcel_users(organization_id, project_id, row_id)
+            if used:
+                raise ConflictError(
+                    "This parcel still has owners, documents or cases. Remove or move them first."
+                )
+        if isinstance(row, m.Approval):
+            used = await self.repo.approval_follow_ups(organization_id, project_id, row_id)
+            if used:
+                raise ConflictError("This approval still has follow-ups. Remove them first.")
+        await self.repo.delete(row)
+        await self.session.commit()
+
+    # --- the land allocation ---------------------------------------------------------------
+
+    async def allocation(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> m.LandAllocation | None:
+        await self._check_project(organization_id, project_id)
+        return await self.repo.allocation(organization_id, project_id)
+
+    async def set_allocation(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, data: s.LandAllocationIn
+    ) -> m.LandAllocation:
+        await self._check_project(organization_id, project_id)
+        row = await self.repo.allocation(organization_id, project_id)
+        if row is None:
+            row = m.LandAllocation(
+                organization_id=organization_id,
+                project_id=project_id,
+                landowner_share_percent=data.landowner_share_percent,
+            )
+            try:
+                await self.repo.add(row)
+            except IntegrityError:  # another request set it first
+                await self.session.rollback()
+                raise ConflictError("The land allocation was just set. Try again.") from None
+        else:
+            row.landowner_share_percent = data.landowner_share_percent
+        await self.session.commit()
+        await self.session.refresh(row)
+        return row
+
+    # --- the summary -----------------------------------------------------------------------
+
+    async def summary(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> s.FoundationSummary:
+        found = await general_missing(self.session, organization_id, project_id)
+        if found is None:
+            raise NotFoundError("Project not found.")
+        missing, needed = found
+        general_status: s.PageStatus = (
+            "complete"
+            if not missing
+            else "not_started"
+            if len(missing) >= needed - 1
+            else "in_progress"
+        )
+        return s.FoundationSummary(
+            general=s.GeneralSummary(status=general_status, missing=missing),
+            land=await self._land(organization_id, project_id),
+            legal=await self._legal(organization_id, project_id),
+            approvals=await self._approvals(organization_id, project_id),
+            area=await self._area(organization_id, project_id),
+        )
+
+    async def _area(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> s.AreaSummary:
+        towers = await tower_facts(self.session, organization_id, project_id)
+        flats = await count_units(self.session, organization_id, project_id)
+        land_area = (await self.repo.land_figures(organization_id, project_id))[1]
+        count, model = self.repo.count_where, m.AreaStatement
+        rows = await count(model, organization_id, project_id)
+        approved_rows = await count(
+            model, organization_id, project_id, model.status == c.AreaStatus.APPROVED.value
+        )
+        floors = m.FloorConfiguration
+        floor_rows = await count(floors, organization_id, project_id)
+        approved_floor_rows = await count(
+            floors, organization_id, project_id, floors.status == c.AreaStatus.APPROVED.value
+        )
+        approval = m.Approval
+        needed = (
+            approval.category == c.ApprovalCategory.BUILDING.value,
+            approval.applicability == c.Applicability.REQUIRED.value,
+        )
+        building_approvals = await count(approval, organization_id, project_id, *needed)
+        building_approved = await count(
+            approval,
+            organization_id,
+            project_id,
+            *needed,
+            approval.status == c.ApprovalStatus.APPROVED.value,
+        )
+        status: s.PageStatus = (
+            "not_started"
+            if towers.towers == 0 and rows == 0 and floor_rows == 0
+            else "complete"
+            if towers.towers > 0
+            and towers.approved == towers.towers
+            and rows > 0
+            and approved_rows == rows
+            and floor_rows > 0
+            and approved_floor_rows == floor_rows
+            else "in_progress"
+        )
+        return s.AreaSummary(
+            status=status,
+            towers=towers.towers,
+            approved_towers=towers.approved,
+            floors=towers.floors,
+            flats=flats,
+            land_area_sqm=land_area,
+            statement_rows=rows,
+            approved_rows=approved_rows,
+            residential_floors=towers.residential_floors,
+            built_up_sqm=await self.repo.built_up_sqm(organization_id, project_id),
+            floor_rows=floor_rows,
+            approved_floor_rows=approved_floor_rows,
+            gross_plot_sqm=await self.repo.gross_plot_sqm(organization_id, project_id),
+            building_approvals=building_approvals,
+            building_approvals_approved=building_approved,
+        )
+
+    async def _land(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> s.LandSummary:
+        (
+            parcels,
+            area,
+            developable,
+            owners,
+            with_owners,
+            unreconciled,
+            unverified,
+        ) = await self.repo.land_figures(organization_id, project_id)
+        allocation = await self.repo.allocation(organization_id, project_id)
+        share = allocation.landowner_share_percent if allocation else None
+        units = await count_units(self.session, organization_id, project_id)
+        landowner_units = round(units * share / 100) if share is not None and units else None
+        status: s.PageStatus = (
+            "not_started"
+            if parcels == 0
+            else "complete"
+            if unverified == 0 and unreconciled == 0
+            else "in_progress"
+        )
+        return s.LandSummary(
+            status=status,
+            parcels=parcels,
+            total_area_sqm=area,
+            developable_sqm=developable,
+            owners=owners,
+            ownership_groups=with_owners,
+            landowner_share_percent=share,
+            total_units=units,
+            landowner_units=landowner_units,
+            developer_units=units - landowner_units if landowner_units is not None else None,
+            unreconciled_parcels=unreconciled,
+        )
+
+    async def _legal(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> s.LegalSummary:
+        count, record = self.repo.count_where, m.LegalRecord
+        records = await count(record, organization_id, project_id)
+        verified = await count(record, organization_id, project_id, record.status.in_(_DONE))
+        under_review = await count(
+            record, organization_id, project_id, record.status == c.ReviewStatus.UNDER_REVIEW.value
+        )
+        observations = await count(
+            record,
+            organization_id,
+            project_id,
+            record.status == c.ReviewStatus.CORRECTION_REQUIRED.value,
+        )
+        open_risks = await count(
+            m.LegalRisk,
+            organization_id,
+            project_id,
+            m.LegalRisk.status.in_([c.RiskStatus.OPEN.value, c.RiskStatus.UNDER_REVIEW.value]),
+        )
+        status: s.PageStatus = (
+            "not_started"
+            if records == 0
+            else "complete"
+            if verified == records and open_risks == 0
+            else "in_progress"
+        )
+        return s.LegalSummary(
+            status=status,
+            records=records,
+            verified=verified,
+            under_review=under_review,
+            open_observations=observations,
+            open_risks=open_risks,
+        )
+
+    async def _approvals(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> s.ApprovalsSummary:
+        count, model = self.repo.count_where, m.Approval
+        required = model.applicability == c.Applicability.REQUIRED.value
+        applicable = await count(model, organization_id, project_id, required)
+
+        async def by_status(*statuses: c.ApprovalStatus) -> int:
+            return await count(
+                model,
+                organization_id,
+                project_id,
+                required,
+                model.status.in_([status.value for status in statuses]),
+            )
+
+        approved = await by_status(c.ApprovalStatus.APPROVED)
+        under_review = await by_status(c.ApprovalStatus.UNDER_REVIEW)
+        pending = await by_status(
+            c.ApprovalStatus.PENDING,
+            c.ApprovalStatus.NOT_STARTED,
+            c.ApprovalStatus.CORRECTION_REQUIRED,
+        )
+        status: s.PageStatus = (
+            "not_started"
+            if applicable == 0
+            else "complete"
+            if approved == applicable
+            else "in_progress"
+        )
+        return s.ApprovalsSummary(
+            status=status,
+            applicable=applicable,
+            approved=approved,
+            under_review=under_review,
+            pending=pending,
+            percent_complete=approved * 100 // applicable if applicable else 0,
+        )

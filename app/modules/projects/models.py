@@ -9,6 +9,7 @@ from sqlalchemy import (
     Date,
     Enum,
     ForeignKey,
+    Integer,
     Numeric,
     String,
     UniqueConstraint,
@@ -18,6 +19,31 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+# What kind of development it is and how it is carried out. The catalogue is code; a CHECK in the
+# database keeps a stray value out (migration 0102).
+PROJECT_TYPES = (
+    "residential_apartments",
+    "residential_villas",
+    "plotted_development",
+    "office_buildings",
+    "retail",
+    "industrial",
+    "infrastructure",
+    "institutional",
+    "mixed_use",
+)
+DEVELOPMENT_MODELS = (
+    "joint_development",
+    "owned_development",
+    "lease",
+    "contract_development",
+)
+MEASUREMENT_SYSTEMS = ("metric", "imperial")
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IS NULL OR {column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
 
 
 class ProjectStatus(StrEnum):
@@ -41,6 +67,21 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("aos_cancellation_charge >= 0", name="aos_cancellation_charge"),
         CheckConstraint("collection_account_no ~ '^[0-9]{6,30}$'", name="collection_account_no"),
         CheckConstraint("collection_ifsc ~ '^[A-Z]{4}0[A-Z0-9]{6}$'", name="collection_ifsc"),
+        UniqueConstraint(
+            "organization_id", "project_number", name="uq_projects_organization_id_project_number"
+        ),
+        CheckConstraint(_in("project_type", PROJECT_TYPES), name="project_type"),
+        CheckConstraint(_in("development_model", DEVELOPMENT_MODELS), name="development_model"),
+        CheckConstraint(_in("measurement_system", MEASUREMENT_SYSTEMS), name="measurement_system"),
+        CheckConstraint("latitude IS NULL OR latitude BETWEEN -90 AND 90", name="latitude"),
+        CheckConstraint("longitude IS NULL OR longitude BETWEEN -180 AND 180", name="longitude"),
+        CheckConstraint(
+            "planned_start_date IS NULL OR planned_completion_date IS NULL "
+            "OR planned_completion_date >= planned_start_date",
+            name="planned_dates",
+        ),
+        CheckConstraint("(logo_key IS NULL) = (logo_content_type IS NULL)", name="logo"),
+        CheckConstraint("(cover_key IS NULL) = (cover_content_type IS NULL)", name="cover"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -67,6 +108,37 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     timezone: Mapped[str] = mapped_column(
         String(50), server_default="Asia/Kolkata", default="Asia/Kolkata"
     )
+    # --- Project foundation: general information (the name, city, address and status above are
+    # part of it too, so nothing is kept twice). Everything here is optional at the database; the
+    # page shows what is still missing.
+    # The number in the project's "PRJ-0001" id: one more than the organization's last.
+    project_number: Mapped[int] = mapped_column(Integer)
+    legal_name: Mapped[str | None] = mapped_column(String(200))
+    company: Mapped[str | None] = mapped_column(String(120))
+    business_unit: Mapped[str | None] = mapped_column(String(120))
+    project_type: Mapped[str | None] = mapped_column(String(30))
+    development_model: Mapped[str | None] = mapped_column(String(30))
+    description: Mapped[str | None] = mapped_column(String(2000))
+    country: Mapped[str | None] = mapped_column(String(80))
+    state: Mapped[str | None] = mapped_column(String(80))
+    district: Mapped[str | None] = mapped_column(String(80))
+    locality: Mapped[str | None] = mapped_column(String(120))
+    pin_code: Mapped[str | None] = mapped_column(String(10))
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))
+    planned_start_date: Mapped[date | None] = mapped_column(Date)
+    planned_completion_date: Mapped[date | None] = mapped_column(Date)
+    actual_start_date: Mapped[date | None] = mapped_column(Date)
+    measurement_system: Mapped[str | None] = mapped_column(String(10))
+    financial_year: Mapped[str | None] = mapped_column(String(7))
+    # The logo and the cover image: one stored file each, named by a key the server makes. The
+    # version only goes up (a removal counts too) so a browser can cache by it.
+    logo_key: Mapped[str | None] = mapped_column(String(200))
+    logo_content_type: Mapped[str | None] = mapped_column(String(20))
+    logo_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    cover_key: Mapped[str | None] = mapped_column(String(200))
+    cover_content_type: Mapped[str | None] = mapped_column(String(20))
+    cover_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     status: Mapped[ProjectStatus] = mapped_column(
         Enum(
             ProjectStatus,
