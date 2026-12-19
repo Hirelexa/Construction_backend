@@ -439,16 +439,8 @@ async def notify_due_reminders(session: AsyncSession) -> dict[str, int]:
     A reminder is written once per person (its dedupe key), so running it again writes nothing.
     """
     made = dict.fromkeys(
-        (
-            "follow_up_due",
-            "site_visit_soon",
-            "hold_expiring",
-            "invoice_overdue",
-            "approval_overdue",
-        ),
-        0,
+        ("follow_up_due", "site_visit_soon", "hold_expiring", "invoice_overdue"), 0
     )
-    made["approval_overdue"] = await escalate_overdue(session)
 
     for follow_up in await _due_rows(session, follow_ups_due):
         made["follow_up_due"] += await notify(
@@ -523,7 +515,9 @@ async def notify_due(settings: Settings) -> str:
     try:
         async with create_session_factory(engine)() as session:
             made = await notify_due_reminders(session)
-        return "Created " + ", ".join(f"{n} {kind}" for kind, n in made.items()) + "."
+            late = await escalate_overdue(session)
+        created = "Created " + ", ".join(f"{n} {kind}" for kind, n in made.items()) + "."
+        return f"{created} Escalated {late} overdue approval(s)."
     finally:
         await engine.dispose()
 
