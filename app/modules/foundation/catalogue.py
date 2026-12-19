@@ -168,6 +168,15 @@ ROOM_SCHEDULES = Register(
     ("name", "floor_finish", "wall_finish"),
     "status",
 )
+UNIT_CONFIGURATIONS = Register(
+    "unit-configurations",
+    "unit configuration",
+    m.UnitConfiguration,
+    s.UnitConfigurationIn,
+    s.UnitConfigurationOut,
+    ("floor_plan_reference", "target_segment", "specification_package"),
+    "status",
+)
 OPENING_SCHEDULES = Register(
     "opening-schedules",
     "opening",
@@ -196,4 +205,5 @@ REGISTERS = (
     BOQ_MAPPINGS,
     ROOM_SCHEDULES,
     OPENING_SCHEDULES,
+    UNIT_CONFIGURATIONS,
 )

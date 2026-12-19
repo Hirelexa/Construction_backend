@@ -19,6 +19,7 @@ from app.modules.inventory.interface import (
     TowerLayout,
     count_unit_types,
     count_units,
+    count_units_of_types,
     tower_exists,
     tower_facts,
     tower_layout,
@@ -150,6 +151,10 @@ class FoundationService:
             organization_id, project_id, data.specification_id
         ):
             raise UnprocessableError("That specification is not part of this project.")
+        if isinstance(data, s.UnitConfigurationIn) and await self.repo.configuration_taken(
+            organization_id, project_id, data.unit_type_id, except_id=row_id
+        ):
+            raise UnprocessableError("That flat type already has a configuration.")
         approval_id = getattr(data, "approval_id", None)
         if approval_id is not None and not await self.repo.approval_exists(
             organization_id, project_id, approval_id
@@ -285,6 +290,10 @@ class FoundationService:
             used = await self.repo.approval_follow_ups(organization_id, project_id, row_id)
             if used:
                 raise ConflictError("This approval still has follow-ups. Remove them first.")
+        if isinstance(row, m.SpecificationItem):
+            used = await self.repo.specification_mappings(organization_id, project_id, row_id)
+            if used:
+                raise ConflictError("This specification still has BOQ mappings. Remove them first.")
         await self.repo.delete(row)
         await self.session.commit()
 
@@ -367,6 +376,10 @@ class FoundationService:
             ),
             deliverables=deliverables,
             approved_deliverables=approved_deliverables,
+            open_deliverables=deliverables - approved_deliverables,
+            streams=await self.repo.distinct_count(
+                deliverable, deliverable.discipline, organization_id, project_id
+            ),
             freezes=freezes,
             approved_freezes=approved_freezes,
             unit_types=await count_unit_types(self.session, organization_id, project_id),
@@ -405,18 +418,31 @@ class FoundationService:
         self, organization_id: uuid.UUID, project_id: uuid.UUID
     ) -> s.SchedulesSummary:
         count, approved = self.repo.count_where, c.AreaStatus.APPROVED.value
-        room, opening = m.RoomSchedule, m.OpeningSchedule
+        room, opening, config = m.RoomSchedule, m.OpeningSchedule, m.UnitConfiguration
         rooms = await count(room, organization_id, project_id)
         approved_rooms = await count(room, organization_id, project_id, room.status == approved)
         openings = await count(opening, organization_id, project_id)
         approved_openings = await count(
             opening, organization_id, project_id, opening.status == approved
         )
+        configurations = await count(config, organization_id, project_id)
+        approved_configurations = await count(
+            config, organization_id, project_id, config.status == approved
+        )
+        approved_types = await self.repo.approved_configuration_types(organization_id, project_id)
         return s.SchedulesSummary(
-            status=self._page_status(rooms + openings, approved_rooms + approved_openings),
+            status=self._page_status(
+                rooms + openings + configurations,
+                approved_rooms + approved_openings + approved_configurations,
+            ),
             unit_types=await count_unit_types(self.session, organization_id, project_id),
-            unit_types_with_rooms=await self.repo.unit_types_with_rooms(
-                organization_id, project_id
+            unit_types_with_rooms=await self.repo.distinct_count(
+                room, room.unit_type_id, organization_id, project_id
+            ),
+            configurations=configurations,
+            approved_configurations=approved_configurations,
+            mapped_flats=await count_units_of_types(
+                self.session, organization_id, project_id, approved_types
             ),
             rooms=rooms,
             approved_rooms=approved_rooms,

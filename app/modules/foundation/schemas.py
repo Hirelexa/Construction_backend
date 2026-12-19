@@ -548,6 +548,8 @@ class BoqMappingIn(RegisterIn):
     material_requirement: Opt160 = None
     uom: Opt20 = None
     procurement_code: Opt60 = None
+    inspection_checklist: Opt200 = None
+    approved_grade: Opt80 = None
     status: c.BoqLinkStatus = c.BoqLinkStatus.PENDING
 
 
@@ -558,6 +560,8 @@ class BoqMappingOut(RegisterOut):
     material_requirement: str | None
     uom: str | None
     procurement_code: str | None
+    inspection_checklist: str | None
+    approved_grade: str | None
     status: c.BoqLinkStatus
 
 
@@ -567,6 +571,8 @@ class RoomScheduleIn(RegisterIn):
     length_m: Metres = None
     width_m: Metres = None
     floor_area_sqm: Annotated[Decimal | None, Field(gt=0, max_digits=8, decimal_places=2)] = None
+    wall_area_sqm: Annotated[Decimal | None, Field(gt=0, max_digits=8, decimal_places=2)] = None
+    ceiling_area_sqm: Annotated[Decimal | None, Field(gt=0, max_digits=8, decimal_places=2)] = None
     floor_finish: Opt80 = None
     wall_finish: Opt80 = None
     ceiling_finish: Opt80 = None
@@ -591,6 +597,8 @@ class RoomScheduleOut(RegisterOut):
     length_m: Decimal | None
     width_m: Decimal | None
     floor_area_sqm: Decimal | None
+    wall_area_sqm: Decimal | None
+    ceiling_area_sqm: Decimal | None
     floor_finish: str | None
     wall_finish: str | None
     ceiling_finish: str | None
@@ -598,6 +606,35 @@ class RoomScheduleOut(RegisterOut):
     windows: str | None
     electrical_points: int | None
     plumbing_fixtures: str | None
+    status: c.AreaStatus
+
+
+class UnitConfigurationIn(RegisterIn):
+    unit_type_id: uuid.UUID
+    built_up_sqft: Annotated[Decimal | None, Field(gt=0, max_digits=10, decimal_places=2)] = None
+    common_area_sqft: Annotated[Decimal | None, Field(ge=0, max_digits=10, decimal_places=2)] = None
+    bathrooms: Annotated[int | None, Field(ge=0, le=20)] = None
+    balconies: Annotated[int | None, Field(ge=0, le=20)] = None
+    parking_entitlement: Opt60 = None
+    floor_plan_reference: Opt120 = None
+    specification_package: Opt60 = None
+    target_segment: Opt120 = None
+    accessibility: OptLong = None
+    status: c.AreaStatus = c.AreaStatus.DRAFT
+
+
+class UnitConfigurationOut(RegisterOut):
+    PREFIX: ClassVar[str] = "UC"
+    unit_type_id: uuid.UUID
+    built_up_sqft: Decimal | None
+    common_area_sqft: Decimal | None
+    bathrooms: int | None
+    balconies: int | None
+    parking_entitlement: str | None
+    floor_plan_reference: str | None
+    specification_package: str | None
+    target_segment: str | None
+    accessibility: str | None
     status: c.AreaStatus
 
 
@@ -703,6 +740,8 @@ class DesignSummary(BaseModel):
     status: PageStatus
     deliverables: int
     approved_deliverables: int
+    open_deliverables: int
+    streams: int  # the disciplines the deliverables belong to
     freezes: int
     approved_freezes: int
     unit_types: int  # the flat types the product mix is made of
@@ -727,6 +766,9 @@ class SchedulesSummary(BaseModel):
     approved_rooms: int
     openings: int
     approved_openings: int
+    configurations: int
+    approved_configurations: int
+    mapped_flats: int  # flats whose flat type has an approved configuration
     flats: int
 
 

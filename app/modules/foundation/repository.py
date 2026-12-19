@@ -218,15 +218,61 @@ class FoundationRepository:
         )
         return found is not None
 
-    async def unit_types_with_rooms(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> int:
-        room = m.RoomSchedule
+    async def distinct_count(
+        self,
+        model: Any,
+        column: Any,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+    ) -> int:
+        """How many different values of a column the project's rows hold."""
         return (
             await self.session.scalar(
-                select(func.count(func.distinct(room.unit_type_id))).where(
-                    *_mine(room, organization_id, project_id)
+                select(func.count(func.distinct(column))).where(
+                    *_mine(model, organization_id, project_id)
                 )
             )
             or 0
+        )
+
+    async def approved_configuration_types(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> list[uuid.UUID]:
+        config = m.UnitConfiguration
+        rows = await self.session.scalars(
+            select(config.unit_type_id).where(
+                *_mine(config, organization_id, project_id),
+                config.status == c.AreaStatus.APPROVED.value,
+            )
+        )
+        return list(rows)
+
+    async def configuration_taken(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        unit_type_id: uuid.UUID,
+        *,
+        except_id: uuid.UUID | None,
+    ) -> bool:
+        config = m.UnitConfiguration
+        found = await self.session.scalar(
+            select(config.id).where(
+                *_mine(config, organization_id, project_id),
+                config.unit_type_id == unit_type_id,
+                config.id != except_id if except_id else true(),
+            )
+        )
+        return found is not None
+
+    async def specification_mappings(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, specification_id: uuid.UUID
+    ) -> int:
+        return await self.count_where(
+            m.BoqMapping,
+            organization_id,
+            project_id,
+            m.BoqMapping.specification_id == specification_id,
         )
 
     async def floor_names(

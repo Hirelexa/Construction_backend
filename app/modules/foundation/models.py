@@ -461,6 +461,8 @@ class BoqMapping(NumberedRow):
     material_requirement: Mapped[str | None] = mapped_column(String(160))
     uom: Mapped[str | None] = mapped_column(String(20))
     procurement_code: Mapped[str | None] = mapped_column(String(60))
+    inspection_checklist: Mapped[str | None] = mapped_column(String(200))
+    approved_grade: Mapped[str | None] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(20))
 
 
@@ -480,6 +482,8 @@ class RoomSchedule(NumberedRow):
         CheckConstraint("length_m IS NULL OR length_m > 0", name="length"),
         CheckConstraint("width_m IS NULL OR width_m > 0", name="width"),
         CheckConstraint("floor_area_sqm IS NULL OR floor_area_sqm > 0", name="area"),
+        CheckConstraint("wall_area_sqm IS NULL OR wall_area_sqm > 0", name="wall_area"),
+        CheckConstraint("ceiling_area_sqm IS NULL OR ceiling_area_sqm > 0", name="ceiling_area"),
         CheckConstraint(
             "electrical_points IS NULL OR electrical_points BETWEEN 0 AND 200",
             name="electrical_points",
@@ -492,6 +496,8 @@ class RoomSchedule(NumberedRow):
     length_m: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
     width_m: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
     floor_area_sqm: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
+    wall_area_sqm: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
+    ceiling_area_sqm: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
     floor_finish: Mapped[str | None] = mapped_column(String(80))
     wall_finish: Mapped[str | None] = mapped_column(String(80))
     ceiling_finish: Mapped[str | None] = mapped_column(String(80))
@@ -536,4 +542,40 @@ class OpeningSchedule(NumberedRow):
     sill_height_mm: Mapped[int | None] = mapped_column(Integer)
     drawing_reference: Mapped[str | None] = mapped_column(String(120))
     applicable_room: Mapped[str | None] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class UnitConfiguration(NumberedRow):
+    """What the design says about one flat type, beyond what its flats already carry: the built-up
+    and common area, bathrooms, balconies, parking entitlement and plan. A flat type has one."""
+
+    __tablename__ = "unit_configuration_rows"
+    __table_args__ = (
+        _project_fk("unit_configuration_rows"),
+        ForeignKeyConstraint(
+            ["unit_type_id", "organization_id"],
+            ["unit_types.id", "unit_types.organization_id"],
+            name="fk_unit_configuration_rows_unit_type_id_unit_types",
+        ),
+        UniqueConstraint(
+            "project_id", "number", name="uq_unit_configuration_rows_project_id_number"
+        ),
+        UniqueConstraint("unit_type_id", name="uq_unit_configuration_rows_unit_type_id"),
+        CheckConstraint("built_up_sqft IS NULL OR built_up_sqft > 0", name="built_up"),
+        CheckConstraint("common_area_sqft IS NULL OR common_area_sqft >= 0", name="common_area"),
+        CheckConstraint("bathrooms IS NULL OR bathrooms BETWEEN 0 AND 20", name="bathrooms"),
+        CheckConstraint("balconies IS NULL OR balconies BETWEEN 0 AND 20", name="balconies"),
+        CheckConstraint(_in("status", c.AreaStatus), name="status"),
+    )
+
+    unit_type_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    built_up_sqft: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    common_area_sqft: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    bathrooms: Mapped[int | None] = mapped_column(SmallInteger)
+    balconies: Mapped[int | None] = mapped_column(SmallInteger)
+    parking_entitlement: Mapped[str | None] = mapped_column(String(60))
+    floor_plan_reference: Mapped[str | None] = mapped_column(String(120))
+    specification_package: Mapped[str | None] = mapped_column(String(60))
+    target_segment: Mapped[str | None] = mapped_column(String(120))
+    accessibility: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20))

@@ -5,6 +5,7 @@ functions and never reach into inventory's models or repository. Nothing here co
 """
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -54,6 +55,29 @@ async def count_unit_types(
             select(func.count())
             .select_from(UnitType)
             .where(UnitType.organization_id == organization_id, UnitType.project_id == project_id)
+        )
+        or 0
+    )
+
+
+async def count_units_of_types(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    unit_type_ids: Sequence[uuid.UUID],
+) -> int:
+    """The flats of the project that are of one of these flat types."""
+    if not unit_type_ids:
+        return 0
+    return (
+        await session.scalar(
+            select(func.count())
+            .select_from(Unit)
+            .where(
+                Unit.organization_id == organization_id,
+                Unit.project_id == project_id,
+                Unit.unit_type_id.in_(unit_type_ids),
+            )
         )
         or 0
     )
@@ -219,6 +243,7 @@ __all__ = [
     "count_towers",
     "count_unit_types",
     "count_units",
+    "count_units_of_types",
     "tower_exists",
     "tower_facts",
     "tower_layout",
