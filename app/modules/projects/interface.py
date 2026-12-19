@@ -7,7 +7,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.projects.models import Project
+from app.modules.projects.models import Project, ProjectStatus
 from app.modules.projects.repository import ProjectRepository
 from app.modules.projects.schemas import GENERAL_REQUIRED
 from app.modules.projects.service import missing_general
@@ -76,13 +76,37 @@ async def general_missing(
     return missing_general(project), len(GENERAL_REQUIRED)
 
 
+async def project_status(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> tuple[str, str] | None:
+    """The project's name and status ("planning", "active", ...); None when it is not the
+    organization's."""
+    project = await ProjectRepository(session).get(organization_id, project_id)
+    return None if project is None else (project.name, project.status)
+
+
+async def activate_project(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> bool:
+    """Move a project that is still being planned to active. Adds the change to the caller's
+    transaction without committing; False when the project is not in planning (or not found)."""
+    project = await ProjectRepository(session).get(organization_id, project_id)
+    if project is None or project.status != ProjectStatus.PLANNING:
+        return False
+    project.status = ProjectStatus.ACTIVE
+    await session.flush()
+    return True
+
+
 __all__ = [
     "BookingTermsSettings",
     "ProjectCallContext",
+    "activate_project",
     "booking_terms_settings",
     "general_missing",
     "project_call_context",
     "project_exists",
+    "project_status",
 ]
 
 

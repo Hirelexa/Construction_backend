@@ -65,8 +65,10 @@ def _add_register_routes(reg: Register) -> None:
             limit=page.limit,
             offset=page.offset,
         )
+        items = [out.model_validate(row) for row in rows]
+        await service.decorate(reg, auth.organization.id, project_id, items)
         return Page[Any](
-            items=[out.model_validate(row) for row in rows],
+            items=items,
             total=total,
             limit=page.limit,
             offset=page.offset,
@@ -75,7 +77,10 @@ def _add_register_routes(reg: Register) -> None:
     async def add_row(
         project_id: uuid.UUID, data: s.RegisterIn, service: ServiceDep, auth: CurrentAuth
     ) -> Any:
-        return out.model_validate(await service.create(reg, auth.organization.id, project_id, data))
+        row = await service.create(reg, auth.organization.id, project_id, data)
+        item = out.model_validate(row)
+        await service.decorate(reg, auth.organization.id, project_id, [item])
+        return item
 
     async def replace_row(
         project_id: uuid.UUID,
@@ -84,9 +89,10 @@ def _add_register_routes(reg: Register) -> None:
         service: ServiceDep,
         auth: CurrentAuth,
     ) -> Any:
-        return out.model_validate(
-            await service.replace(reg, auth.organization.id, project_id, row_id, data)
-        )
+        row = await service.replace(reg, auth.organization.id, project_id, row_id, data)
+        item = out.model_validate(row)
+        await service.decorate(reg, auth.organization.id, project_id, [item])
+        return item
 
     async def remove_row(
         project_id: uuid.UUID, row_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth

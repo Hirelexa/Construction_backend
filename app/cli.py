@@ -92,6 +92,7 @@ from app.modules.notifications.maintenance import purge_old_notifications
 from app.modules.outreach.dispatcher import Dispatcher
 from app.modules.owners.maintenance import purge_deleted, scan_pending
 from app.modules.sales.interface import visits_soon
+from app.modules.workflows.interface import escalate_overdue
 
 DEV_ORGANIZATION = "Demo Constructions"
 DEV_EMAIL = "admin@demo.test"
@@ -438,8 +439,16 @@ async def notify_due_reminders(session: AsyncSession) -> dict[str, int]:
     A reminder is written once per person (its dedupe key), so running it again writes nothing.
     """
     made = dict.fromkeys(
-        ("follow_up_due", "site_visit_soon", "hold_expiring", "invoice_overdue"), 0
+        (
+            "follow_up_due",
+            "site_visit_soon",
+            "hold_expiring",
+            "invoice_overdue",
+            "approval_overdue",
+        ),
+        0,
     )
+    made["approval_overdue"] = await escalate_overdue(session)
 
     for follow_up in await _due_rows(session, follow_ups_due):
         made["follow_up_due"] += await notify(

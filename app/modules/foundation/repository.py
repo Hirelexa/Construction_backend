@@ -281,3 +281,191 @@ class FoundationRepository:
             )
             or 0
         )
+
+    # --- the project team ------------------------------------------------------------------
+
+    async def role_exists(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, role_id: uuid.UUID
+    ) -> bool:
+        return (
+            await self.session.scalar(
+                select(m.TeamRole.id).where(
+                    *_mine(m.TeamRole, organization_id, project_id), m.TeamRole.id == role_id
+                )
+            )
+            is not None
+        )
+
+    async def team_member(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, member_id: uuid.UUID
+    ) -> m.TeamMember | None:
+        return await self.session.scalar(
+            select(m.TeamMember).where(
+                *_mine(m.TeamMember, organization_id, project_id), m.TeamMember.id == member_id
+            )
+        )
+
+    async def value_taken(
+        self,
+        model: type[m.FoundationRow],
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        column: str,
+        value: str,
+        *,
+        except_id: uuid.UUID | None,
+    ) -> bool:
+        """Whether another record of the project already has this text (any letter case)."""
+        target: Any = getattr(model, column)
+        conditions = [
+            *_mine(model, organization_id, project_id),
+            func.lower(target) == value.lower(),
+        ]
+        if except_id is not None:
+            conditions.append(model.id != except_id)
+        return await self.session.scalar(select(model.id).where(*conditions).limit(1)) is not None
+
+    async def member_taken(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        employee_id: uuid.UUID,
+        role_id: uuid.UUID,
+        *,
+        except_id: uuid.UUID | None,
+    ) -> bool:
+        conditions = [
+            *_mine(m.TeamMember, organization_id, project_id),
+            m.TeamMember.employee_id == employee_id,
+            m.TeamMember.role_id == role_id,
+        ]
+        if except_id is not None:
+            conditions.append(m.TeamMember.id != except_id)
+        return (
+            await self.session.scalar(select(m.TeamMember.id).where(*conditions).limit(1))
+            is not None
+        )
+
+    async def role_users(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, role_id: uuid.UUID
+    ) -> int:
+        """How many people and responsibility lines point at the role."""
+        members = await self.count_where(
+            m.TeamMember, organization_id, project_id, m.TeamMember.role_id == role_id
+        )
+        line = m.TeamResponsibility
+        lines = await self.count_where(
+            line,
+            organization_id,
+            project_id,
+            (line.responsible_id == role_id)
+            | (line.accountable_id == role_id)
+            | (line.consulted_id == role_id)
+            | (line.informed_id == role_id),
+        )
+        return members + lines
+
+    async def reporters(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, member_id: uuid.UUID
+    ) -> int:
+        return await self.count_where(
+            m.TeamMember, organization_id, project_id, m.TeamMember.reports_to_id == member_id
+        )
+
+    async def team_roles(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> Sequence[m.TeamRole]:
+        rows = await self.session.scalars(
+            select(m.TeamRole).where(*_mine(m.TeamRole, organization_id, project_id))
+        )
+        return rows.all()
+
+    async def active_by_role(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> dict[uuid.UUID, int]:
+        """The number of active people in each role of the project."""
+        rows = await self.session.execute(
+            select(m.TeamMember.role_id, func.count())
+            .where(
+                *_mine(m.TeamMember, organization_id, project_id),
+                m.TeamMember.status == c.TeamMemberStatus.ACTIVE.value,
+            )
+            .group_by(m.TeamMember.role_id)
+        )
+        return {role_id: total for role_id, total in rows.all()}
+
+    async def members_by_id(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, ids: set[uuid.UUID]
+    ) -> dict[uuid.UUID, m.TeamMember]:
+        if not ids:
+            return {}
+        rows = await self.session.scalars(
+            select(m.TeamMember).where(
+                *_mine(m.TeamMember, organization_id, project_id), m.TeamMember.id.in_(ids)
+            )
+        )
+        return {row.id: row for row in rows}
+
+    async def allocation_totals(
+        self, organization_id: uuid.UUID, employee_ids: set[uuid.UUID]
+    ) -> dict[uuid.UUID, Decimal]:
+        """What each employee is allocated in all, over every project they are active on."""
+        if not employee_ids:
+            return {}
+        rows = await self.session.execute(
+            select(m.TeamMember.employee_id, func.sum(m.TeamMember.allocation_percent))
+            .where(
+                m.TeamMember.organization_id == organization_id,
+                m.TeamMember.status == c.TeamMemberStatus.ACTIVE.value,
+                m.TeamMember.employee_id.in_(employee_ids),
+            )
+            .group_by(m.TeamMember.employee_id)
+        )
+        return {employee_id: Decimal(total) for employee_id, total in rows.all()}
+
+    async def over_allocated(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> int:
+        """The employees of this project who are allocated above 100% across their projects."""
+        member = m.TeamMember
+        active = member.status == c.TeamMemberStatus.ACTIVE.value
+        over = (
+            select(member.employee_id)
+            .where(member.organization_id == organization_id, active)
+            .group_by(member.employee_id)
+            .having(func.sum(member.allocation_percent) > 100)
+        )
+        return (
+            await self.session.scalar(
+                select(func.count(func.distinct(member.employee_id))).where(
+                    *_mine(member, organization_id, project_id),
+                    active,
+                    member.employee_id.in_(over),
+                )
+            )
+            or 0
+        )
+
+    async def responsibility_pairs(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        line = m.TeamResponsibility
+        rows = await self.session.execute(
+            select(line.responsible_id, line.accountable_id).where(
+                *_mine(line, organization_id, project_id)
+            )
+        )
+        return [(responsible, accountable) for responsible, accountable in rows.all()]
+
+    async def active_holders(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, role_ids: set[uuid.UUID]
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """(role, employee) of every active person holding one of the roles."""
+        if not role_ids:
+            return []
+        rows = await self.session.execute(
+            select(m.TeamMember.role_id, m.TeamMember.employee_id).where(
+                *_mine(m.TeamMember, organization_id, project_id),
+                m.TeamMember.status == c.TeamMemberStatus.ACTIVE.value,
+                m.TeamMember.role_id.in_(role_ids),
+            )
+        )
+        return [(role_id, employee_id) for role_id, employee_id in rows.all()]
