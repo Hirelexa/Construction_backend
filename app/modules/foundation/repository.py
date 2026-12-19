@@ -285,6 +285,33 @@ class FoundationRepository:
             m.BoqMapping.specification_id == specification_id,
         )
 
+    async def approved_freeze(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> m.DesignFreeze | None:
+        """An approved design freeze baseline of the project, if there is one."""
+        freeze = m.DesignFreeze
+        return await self.session.scalar(
+            select(freeze)
+            .where(
+                *_mine(freeze, organization_id, project_id),
+                freeze.status == c.AreaStatus.APPROVED.value,
+            )
+            .order_by(freeze.number)
+            .limit(1)
+        )
+
+    async def deliverable_revisions(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, deliverable_id: uuid.UUID
+    ) -> list[m.DeliverableRevision]:
+        rev = m.DeliverableRevision
+        rows = await self.session.scalars(
+            select(rev)
+            .where(*_mine(rev, organization_id, project_id), rev.deliverable_id == deliverable_id)
+            .order_by(rev.created_at.desc(), rev.id)
+            .limit(100)
+        )
+        return list(rows)
+
     async def groups_without_items(
         self, organization_id: uuid.UUID, project_id: uuid.UUID
     ) -> list[str]:

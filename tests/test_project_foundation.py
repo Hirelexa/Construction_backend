@@ -1671,3 +1671,136 @@ async def test_the_coverage_and_the_schedule_check_are_for_managers_and_known_pr
             assert (await call(api, "GET", f"/projects/{pid}/{path}", who)).status_code == 403
         assert (await call(api, "GET", f"/projects/{pid}/{path}", None)).status_code == 401
         assert (await call(api, "GET", f"/projects/{pid}/{path}", BETA)).status_code == 404
+
+
+async def test_an_approved_freeze_locks_what_the_design_has_approved(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    kind = await flat_type(api, pid)
+    base = {"name": "Facade set", "discipline": "Architectural"}
+    approved = await ok(
+        await add(api, pid, "design-deliverables", {**base, "status": "approved"}), 201
+    )
+    draft = await ok(await add(api, pid, "design-deliverables", {**base, "name": "Roof"}), 201)
+    await schedule(api, pid, kind)
+    plan = await ok(
+        await add(
+            api, pid, "unit-configurations",
+            {"unit_type_id": kind["id"], "planned_units": 5, "status": "approved"},
+        ),
+        201,
+    )  # fmt: skip
+
+    # With no approved freeze nothing is locked.
+    path = f"/projects/{pid}/design-deliverables/{approved['id']}"
+    await ok(await call(api, "PUT", path, json={**base, "status": "approved", "revision": "R2"}))
+
+    freeze = await ok(
+        await add(api, pid, "design-freezes", {"name": "GFC freeze", "status": "approved"}), 201
+    )
+    locked = await call(api, "PUT", path, json={**base, "status": "approved", "revision": "R3"})
+    assert locked.status_code == 409
+    assert "frozen" in locked.json()["error"]["message"]
+    assert (await call(api, "DELETE", path)).status_code == 409
+    changed_plan = {"unit_type_id": kind["id"], "planned_units": 9, "status": "approved"}
+    config_path = f"/projects/{pid}/unit-configurations/{plan['id']}"
+    assert (await call(api, "PUT", config_path, json=changed_plan)).status_code == 409
+    # What is not approved, and what the plan leaves unchanged, can still be edited.
+    await ok(
+        await call(
+            api, "PUT", f"/projects/{pid}/design-deliverables/{draft['id']}",
+            json={**base, "name": "Roof", "revision": "R1"},
+        )
+    )  # fmt: skip
+    same_plan = {"unit_type_id": kind["id"], "planned_units": 5, "status": "approved",
+                 "target_segment": "Families"}  # fmt: skip
+    await ok(await call(api, "PUT", config_path, json=same_plan))
+
+    # Reopening the freeze opens the design again.
+    await ok(
+        await call(
+            api, "PUT", f"/projects/{pid}/design-freezes/{freeze['id']}",
+            json={"name": "GFC freeze", "status": "under_review"},
+        )
+    )  # fmt: skip
+    await ok(await call(api, "PUT", path, json={**base, "status": "approved", "revision": "R3"}))
+    await ok(await call(api, "PUT", config_path, json=changed_plan))
+
+
+async def test_a_deliverable_keeps_its_revisions_and_a_link_to_its_document(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    body = {"name": "Facade set", "discipline": "Architectural", "revision": "R1"}
+    made = await ok(
+        await add(
+            api, pid, "design-deliverables", {**body, "document_url": "https://drive.test/a"}
+        ),
+        201,
+    )
+    assert made["document_url"] == "https://drive.test/a"
+    path = f"/projects/{pid}/design-deliverables/{made['id']}"
+    await ok(await call(api, "PUT", path, json={**body, "revision": "R1", "remarks": "same"}))
+    await ok(await call(api, "PUT", path, json={**body, "revision": "R2"}))
+    await ok(await call(api, "PUT", path, json={**body, "revision": "R2", "status": "approved"}))
+    history = await ok(await call(api, "GET", path + "/revisions"))
+    # Opened as R1, then R2, then approved; the edit that changed neither is not a revision.
+    assert [(h["revision"], h["status"]) for h in history] == [
+        ("R2", "approved"),
+        ("R2", "draft"),
+        ("R1", "draft"),
+    ]
+    assert all(h["changed_by_name"] for h in history)
+    assert (
+        await call(api, "GET", f"/projects/{pid}/design-deliverables/{made['id']}/revisions", PM)
+    ).status_code == 403
+    for bad in ("drive.test/a", "javascript:alert(1)"):
+        assert (
+            await add(api, pid, "design-deliverables", {**body, "document_url": bad})
+        ).status_code == 422
+
+
+async def test_the_sales_readiness_lists_what_is_still_open(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    kind = await flat_type(api, pid)
+    tower_body = {
+        "name": "A", "floors": 2, "flats_per_floor": 3, "unit_type_id": kind["id"],
+        "carpet_area": "800.00", "saleable_area": "1000.00", "base_rate": "5000.00",
+    }  # fmt: skip
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/structure/generate", json={"towers": [tower_body]}
+        ),
+        201,
+    )
+    first = await ok(await call(api, "GET", f"/projects/{pid}/sales-readiness"))
+    assert first["ready"] is False
+    passed = {c["key"]: c["passed"] for c in first["checks"]}
+    assert passed["flats"] is True
+    assert passed["plan"] is False
+    assert passed["freeze"] is False
+
+    await schedule(api, pid, kind)
+    await ok(
+        await add(
+            api, pid, "unit-configurations",
+            {"unit_type_id": kind["id"], "planned_units": 6, "status": "approved"},
+        ),
+        201,
+    )  # fmt: skip
+    await ok(
+        await add(
+            api,
+            pid,
+            "design-deliverables",
+            {"name": "Set", "discipline": "MEP", "status": "approved"},
+        ),
+        201,
+    )
+    await ok(await add(api, pid, "design-freezes", {"name": "Freeze", "status": "approved"}), 201)
+    await ok(await add(api, pid, "specification-items", {**SPEC, "status": "approved"}), 201)
+    last = await ok(await call(api, "GET", f"/projects/{pid}/sales-readiness"))
+    assert [c["key"] for c in last["checks"] if not c["passed"]] == []
+    assert last["ready"] is True
+    for who in (PM, VIEWER):
+        assert (await call(api, "GET", f"/projects/{pid}/sales-readiness", who)).status_code == 403
+    assert (await call(api, "GET", f"/projects/{pid}/sales-readiness", BETA)).status_code == 404

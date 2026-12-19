@@ -367,6 +367,9 @@ class DesignDeliverable(NumberedRow):
         UniqueConstraint(
             "project_id", "number", name="uq_design_deliverable_rows_project_id_number"
         ),
+        UniqueConstraint(
+            "id", "organization_id", name="uq_design_deliverable_rows_id_organization_id"
+        ),
         CheckConstraint(_in("status", c.AreaStatus), name="status"),
     )
 
@@ -378,9 +381,32 @@ class DesignDeliverable(NumberedRow):
     target_date: Mapped[date | None] = mapped_column(Date)
     actual_date: Mapped[date | None] = mapped_column(Date)
     drawing_reference: Mapped[str | None] = mapped_column(String(120))
+    document_url: Mapped[str | None] = mapped_column(String(500))
     freeze_baseline: Mapped[str | None] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(20))
     remarks: Mapped[str | None] = mapped_column(Text)
+
+
+class DeliverableRevision(FoundationRow):
+    """One step in the life of a design deliverable: the revision and status it took, and who set
+    them. Written by the service whenever either changes."""
+
+    __tablename__ = "design_deliverable_revisions"
+    __table_args__ = (
+        _project_fk("design_deliverable_revisions"),
+        ForeignKeyConstraint(
+            ["deliverable_id", "organization_id"],
+            ["design_deliverable_rows.id", "design_deliverable_rows.organization_id"],
+            name="fk_design_deliverable_revisions_deliverable_id",
+            ondelete="CASCADE",
+        ),
+    )
+
+    deliverable_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    revision: Mapped[str | None] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20))
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    changed_by_name: Mapped[str | None] = mapped_column(String(120))
 
 
 class DesignFreeze(NumberedRow):

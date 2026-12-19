@@ -75,7 +75,10 @@ def _add_register_routes(reg: Register) -> None:
     async def add_row(
         project_id: uuid.UUID, data: s.RegisterIn, service: ServiceDep, auth: CurrentAuth
     ) -> Any:
-        return out.model_validate(await service.create(reg, auth.organization.id, project_id, data))
+        actor = (auth.user.id, auth.user.name)
+        return out.model_validate(
+            await service.create(reg, auth.organization.id, project_id, data, actor)
+        )
 
     async def replace_row(
         project_id: uuid.UUID,
@@ -85,7 +88,9 @@ def _add_register_routes(reg: Register) -> None:
         auth: CurrentAuth,
     ) -> Any:
         return out.model_validate(
-            await service.replace(reg, auth.organization.id, project_id, row_id, data)
+            await service.replace(
+                reg, auth.organization.id, project_id, row_id, data, (auth.user.id, auth.user.name)
+            )
         )
 
     async def remove_row(
@@ -174,6 +179,29 @@ async def schedule_check(
 ) -> s.ScheduleCheckOut:
     """Each flat type's rooms against its carpet area, and the openings the project needs."""
     return await service.schedule_check(auth.organization.id, project_id)
+
+
+@router.get(
+    "/{project_id}/sales-readiness", response_model=s.SalesReadinessOut, dependencies=[Manager]
+)
+async def sales_readiness(
+    project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> s.SalesReadinessOut:
+    """What still stands between the plan and releasing the flats for sale."""
+    return await service.sales_readiness(auth.organization.id, project_id)
+
+
+@router.get(
+    "/{project_id}/design-deliverables/{row_id}/revisions",
+    response_model=list[s.DeliverableRevisionOut],
+    dependencies=[Manager],
+)
+async def deliverable_revisions(
+    project_id: uuid.UUID, row_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> list[s.DeliverableRevisionOut]:
+    """The revisions and statuses a design deliverable has had, newest first."""
+    rows = await service.deliverable_revisions(auth.organization.id, project_id, row_id)
+    return [s.DeliverableRevisionOut.model_validate(row) for row in rows]
 
 
 @router.get(

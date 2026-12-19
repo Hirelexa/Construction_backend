@@ -31,6 +31,13 @@ Req40 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Req60 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Req120 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Req160 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+OptUrl = Annotated[
+    Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=500, pattern=r"^https?://\S+$")
+    ]
+    | None,
+    BeforeValidator(_blank_is_none),
+]
 Opt60 = Annotated[
     Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] | None,
     BeforeValidator(_blank_is_none),
@@ -461,6 +468,7 @@ class DesignDeliverableIn(RegisterIn):
     target_date: date | None = None
     actual_date: date | None = None
     drawing_reference: Opt120 = None
+    document_url: OptUrl = None
     freeze_baseline: Opt40 = None
     status: c.AreaStatus = c.AreaStatus.DRAFT
     remarks: OptLong = None
@@ -476,9 +484,20 @@ class DesignDeliverableOut(RegisterOut):
     target_date: date | None
     actual_date: date | None
     drawing_reference: str | None
+    document_url: str | None
     freeze_baseline: str | None
     status: c.AreaStatus
     remarks: str | None
+
+
+class DeliverableRevisionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    revision: str | None
+    status: c.AreaStatus
+    changed_by_name: str | None
+    created_at: datetime
 
 
 class DesignFreezeIn(RegisterIn):
@@ -740,6 +759,20 @@ class ScheduleCheckOut(BaseModel):
     openings: list[OpeningTotal]
     total_openings: int
     flats_without_configuration: int
+
+
+class ReadinessCheck(BaseModel):
+    key: str
+    label: str
+    passed: bool
+    detail: str
+
+
+class SalesReadinessOut(BaseModel):
+    """Whether the design is settled enough for the flats to be released for sale."""
+
+    ready: bool
+    checks: list[ReadinessCheck]
 
 
 class OpeningScheduleIn(RegisterIn):

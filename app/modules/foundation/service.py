@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Literal
@@ -13,7 +14,7 @@ from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.foundation import choices as c
 from app.modules.foundation import models as m
 from app.modules.foundation import schemas as s
-from app.modules.foundation.catalogue import Register
+from app.modules.foundation.catalogue import DESIGN_DELIVERABLES, Register
 from app.modules.foundation.repository import FoundationRepository
 from app.modules.inventory.interface import (
     TowerLayout,
@@ -28,6 +29,7 @@ from app.modules.inventory.interface import (
 )
 from app.modules.projects.interface import general_missing, project_exists
 
+type Actor = tuple[uuid.UUID, str]  # who is making a change: their id and name
 NUMBER_ATTEMPTS = 4
 SQFT_PER_SQM = Decimal("10.7639")
 _DONE = (c.ReviewStatus.VERIFIED.value, c.ReviewStatus.APPROVED.value)
@@ -190,6 +192,7 @@ class FoundationService:
         organization_id: uuid.UUID,
         project_id: uuid.UUID,
         data: s.RegisterIn,
+        actor: Actor | None = None,
     ) -> Any:
         await self._check_project(organization_id, project_id)
         await self._check_links(organization_id, project_id, data, row_id=None)
@@ -204,6 +207,9 @@ class FoundationService:
             row = reg.model(organization_id=organization_id, project_id=project_id, **values)
             try:
                 await self.repo.add(row)
+                if isinstance(row, m.DesignDeliverable):
+                    await self.session.flush()
+                    await self._note_revision(row, actor)
                 await self.session.commit()
             except IntegrityError:
                 # Two records added at once can pick the same number: the loser asks again.
@@ -214,6 +220,136 @@ class FoundationService:
             await self.session.refresh(row)
             return row
         raise ConflictError(f"The {reg.label} could not be added. Try again.")
+
+    async def _check_frozen(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        row: m.FoundationRow,
+        data: s.RegisterIn | None,
+    ) -> None:
+        """Once a design freeze baseline is approved, an approved design deliverable cannot be
+        changed or removed, and the plan of an approved unit configuration cannot be changed.
+        Setting the freeze back to draft or under review opens the design again."""
+        locked = (
+            isinstance(row, m.DesignDeliverable) and row.status == c.AreaStatus.APPROVED.value
+        ) or (
+            isinstance(row, m.UnitConfiguration)
+            and row.status == c.AreaStatus.APPROVED.value
+            and (
+                data is None
+                or not isinstance(data, s.UnitConfigurationIn)
+                or (data.planned_units, data.planned_saleable_sqft)
+                != (row.planned_units, row.planned_saleable_sqft)
+            )
+        )
+        if not locked:
+            return
+        freeze = await self.repo.approved_freeze(organization_id, project_id)
+        if freeze is not None:
+            code = f"{s.DesignFreezeOut.PREFIX}-{freeze.number:03d}"
+            raise ConflictError(
+                f"The design is frozen ({code} {freeze.name}). Reopen the freeze baseline "
+                "before changing what has been approved."
+            )
+
+    async def _note_revision(self, row: m.DesignDeliverable, actor: Actor | None) -> None:
+        await self.repo.add(
+            m.DeliverableRevision(
+                organization_id=row.organization_id,
+                project_id=row.project_id,
+                deliverable_id=row.id,
+                revision=row.revision,
+                status=row.status,
+                changed_by=actor[0] if actor else None,
+                changed_by_name=actor[1] if actor else None,
+                # The clock of the server, not of the transaction, so changes made in one
+                # transaction still come out in the order they were made.
+                created_at=datetime.now(UTC),
+            )
+        )
+
+    async def deliverable_revisions(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, deliverable_id: uuid.UUID
+    ) -> Sequence[m.DeliverableRevision]:
+        await self._check_project(organization_id, project_id)
+        await self._row(DESIGN_DELIVERABLES, organization_id, project_id, deliverable_id)
+        return await self.repo.deliverable_revisions(organization_id, project_id, deliverable_id)
+
+    async def sales_readiness(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> s.SalesReadinessOut:
+        """Whether the plan and the design are settled enough to release the flats for sale: what
+        passes and what is still open. It informs; it does not stop a booking."""
+        await self._check_project(organization_id, project_id)
+        mix = await self.product_mix(organization_id, project_id)
+        count, approved = self.repo.count_where, c.AreaStatus.APPROVED.value
+        deliverable, freeze, item = m.DesignDeliverable, m.DesignFreeze, m.SpecificationItem
+        deliverables = await count(deliverable, organization_id, project_id)
+        approved_deliverables = await count(
+            deliverable, organization_id, project_id, deliverable.status == approved
+        )
+        freezes = await count(freeze, organization_id, project_id)
+        approved_freezes = await count(
+            freeze, organization_id, project_id, freeze.status == approved
+        )
+        items = await count(item, organization_id, project_id)
+        approved_items = await count(item, organization_id, project_id, item.status == approved)
+        unplanned = [r.name for r in mix.rows if r.planned_units is None]
+        unapproved = [r.name for r in mix.rows if r.configuration_status != c.AreaStatus.APPROVED]
+        off_plan = [r.name for r in mix.rows if r.variance_units not in (None, 0)]
+
+        def check(key: str, label: str, passed: bool, ok: str, open_: str) -> s.ReadinessCheck:
+            return s.ReadinessCheck(
+                key=key, label=label, passed=passed, detail=ok if passed else open_
+            )
+
+        def names(values: list[str]) -> str:
+            return ", ".join(values)
+
+        checks = [
+            check(
+                "flats", "Flats are set up", mix.total_flats > 0,
+                f"{mix.total_flats} flats.", "No flats are set up yet.",
+            ),
+            check(
+                "plan", "Every flat type has a planned number of flats",
+                not unplanned and bool(mix.rows),
+                "All flat types are planned.", f"No plan for {names(unplanned)}.",
+            ),
+            check(
+                "plan_matches", "The flats set up match the plan", not off_plan and bool(mix.rows),
+                "The flats match the plan.", f"Different from the plan: {names(off_plan)}.",
+            ),
+            check(
+                "configurations", "Every flat type has an approved configuration",
+                not unapproved and bool(mix.rows),
+                "All configurations are approved.", f"Not approved: {names(unapproved)}.",
+            ),
+            check(
+                "deliverables", "Every design deliverable is approved",
+                deliverables > 0 and approved_deliverables == deliverables,
+                f"{approved_deliverables} of {deliverables} approved.",
+                f"{approved_deliverables} of {deliverables} approved."
+                if deliverables
+                else "No deliverables have been added.",
+            ),
+            check(
+                "freeze", "The design freeze is approved",
+                freezes > 0 and approved_freezes == freezes,
+                "The design is frozen.",
+                "No design freeze baseline has been added."
+                if freezes == 0
+                else f"{approved_freezes} of {freezes} baselines approved.",
+            ),
+            check(
+                "specifications", "Every specification is approved",
+                items > 0 and approved_items == items,
+                f"{approved_items} of {items} approved.",
+                f"{approved_items} of {items} approved." if items else "No specifications added.",
+            ),
+        ]  # fmt: skip
+        return s.SalesReadinessOut(ready=all(x.passed for x in checks), checks=checks)
 
     async def generate_floors(
         self, organization_id: uuid.UUID, project_id: uuid.UUID, data: s.FloorGenerateIn
@@ -276,11 +412,16 @@ class FoundationService:
         project_id: uuid.UUID,
         row_id: uuid.UUID,
         data: s.RegisterIn,
+        actor: Actor | None = None,
     ) -> Any:
         row = await self._row(reg, organization_id, project_id, row_id)
         await self._check_links(organization_id, project_id, data, row_id=row_id)
+        await self._check_frozen(organization_id, project_id, row, data)
+        before = (row.revision, row.status) if isinstance(row, m.DesignDeliverable) else None
         for field, value in _plain(data).items():
             setattr(row, field, value)
+        if isinstance(row, m.DesignDeliverable) and before != (row.revision, row.status):
+            await self._note_revision(row, actor)
         await self.session.commit()
         await self.session.refresh(row)
         return row
@@ -293,6 +434,7 @@ class FoundationService:
         row_id: uuid.UUID,
     ) -> None:
         row = await self._row(reg, organization_id, project_id, row_id)
+        await self._check_frozen(organization_id, project_id, row, None)
         if isinstance(row, m.LandParcel):
             used = await self.repo.parcel_users(organization_id, project_id, row_id)
             if used:
