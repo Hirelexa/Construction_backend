@@ -204,6 +204,9 @@ class WorkflowSummary(BaseModel):
     status: PageStatus
     workflows: int
     active_workflows: int
+    draft_workflows: int
+    # The shortest wait before a request is escalated, across the workflows; None with none.
+    escalation_sla_hours: int | None
     required_workflows: int  # one for each kind of request
     # The kinds of request that still have no active workflow with a level.
     missing: list[str]

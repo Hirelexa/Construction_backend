@@ -2,6 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -85,6 +86,14 @@ async def project_status(
     return None if project is None else (project.name, project.status)
 
 
+async def project_created_at(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> datetime | None:
+    """When the project was made; None when it is not the organization's."""
+    project = await ProjectRepository(session).get(organization_id, project_id)
+    return None if project is None else project.created_at
+
+
 async def activate_project(
     session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
 ) -> bool:
@@ -105,6 +114,7 @@ __all__ = [
     "booking_terms_settings",
     "general_missing",
     "project_call_context",
+    "project_created_at",
     "project_exists",
     "project_status",
 ]

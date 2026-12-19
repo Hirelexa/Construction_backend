@@ -15,7 +15,11 @@ from app.core.errors import NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.foundation.interface import foundation_summary
 from app.modules.foundation.schemas import FoundationSummary
-from app.modules.projects.interface import activate_project, project_status
+from app.modules.projects.interface import (
+    activate_project,
+    project_created_at,
+    project_status,
+)
 from app.modules.readiness import choices as c
 from app.modules.readiness import models as m
 from app.modules.readiness import schemas as s
@@ -127,9 +131,15 @@ class ReadinessService:
     async def _gates(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> list[s.GateOut]:
         found = await foundation_summary(self.session, organization_id, project_id)
         states = await self._states(organization_id, project_id)
+        added = sorted(
+            (st for st in states.values() if st.custom), key=lambda st: (st.created_at, st.id)
+        )
+        entries: list[tuple[Gate, m.GateState | None]] = [(g, states.get(g.key)) for g in GATES]
+        for position, st in enumerate(added, start=len(GATES) + 1):
+            gate = Gate(st.gate_key, position, st.title or "Gate", "Unassigned", c.GateKind.MANUAL)
+            entries.append((gate, st))
         out: list[s.GateOut] = []
-        for gate in GATES:
-            state = states.get(gate.key)
+        for gate, state in entries:
             evidence = state.evidence if state else None
             review = False
             if gate.kind == c.GateKind.COMPUTED:
@@ -154,6 +164,8 @@ class ReadinessService:
                     kind=gate.kind,
                     responsible=(state.responsible if state and state.responsible else None)
                     or gate.responsible,
+                    verifier=state.verifier if state else None,
+                    custom=bool(state and state.custom),
                     mandatory=state.mandatory if state else True,
                     status="complete" if cleared else "under_review" if review else "pending",
                     cleared=cleared,
@@ -250,15 +262,88 @@ class ReadinessService:
         project_id: uuid.UUID,
         kind: c.EventKind,
         summary: str,
+        *,
+        decision: str | None = None,
+        status: c.EventStatus | None = None,
+        notes: str | None = None,
+        evidence: str | None = None,
     ) -> m.ActivationEvent:
         return m.ActivationEvent(
             organization_id=auth.organization_id,
             project_id=project_id,
             kind=kind.value,
             summary=summary[:300],
+            decision=decision,
+            status=status.value if status else None,
+            notes=notes,
+            evidence=evidence,
             actor_id=auth.actor_id,
             actor_name=auth.actor_label,
         )
+
+    async def _audit(
+        self,
+        auth: AuthContext,
+        client: ClientInfo,
+        action: str,
+        detail: str,
+        target_type: str,
+        target_id: uuid.UUID | None,
+    ) -> None:
+        await record_audit(
+            self.session,
+            auth,
+            client,
+            category="Organization",
+            action=action,
+            detail=detail,
+            target_type=target_type,
+            target_id=target_id,
+        )
+
+    def _apply(self, state: m.GateState, data: s.GateStateIn) -> None:
+        state.mandatory = data.mandatory
+        state.responsible = data.responsible
+        state.verifier = data.verifier
+        state.due_date = data.due_date
+        state.evidence = data.evidence
+        state.notes = data.notes
+
+    def _attest(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        state: m.GateState,
+        title: str,
+        want: bool,
+    ) -> None:
+        """Attest or withdraw a manual gate, writing the change into the history."""
+        if want and not state.attested:
+            state.attested, state.attested_by_name = True, auth.actor_label
+            state.attested_at = datetime.now(UTC)
+            self.session.add(
+                self._event(
+                    auth,
+                    project_id,
+                    c.EventKind.ATTESTED,
+                    f"{title}: attested",
+                    decision="Attested",
+                    status=c.EventStatus.COMPLETE,
+                    evidence=state.evidence,
+                )
+            )
+        elif not want and state.attested:
+            state.attested, state.attested_by_name, state.attested_at = False, None, None
+            self.session.add(
+                self._event(
+                    auth,
+                    project_id,
+                    c.EventKind.WITHDRAWN,
+                    f"{title}: withdrawn",
+                    decision="Withdrawn",
+                    status=c.EventStatus.PENDING,
+                )
+            )
 
     async def set_gate(
         self,
@@ -269,49 +354,133 @@ class ReadinessService:
         data: s.GateStateIn,
     ) -> s.GateOut:
         org = auth.organization_id
-        gate = BY_KEY.get(key)
-        if gate is None:
-            raise NotFoundError("This gate was not found.")
         await self._status(org, project_id)
-        if data.attested and gate.kind != c.GateKind.MANUAL:
+        state = (await self._states(org, project_id)).get(key)
+        gate = BY_KEY.get(key)
+        if gate is None and not (state and state.custom):
+            raise NotFoundError("This gate was not found.")
+        manual = gate is None or gate.kind == c.GateKind.MANUAL
+        title = gate.title if gate else str((state.title if state else None) or "Gate")
+        if data.attested and not manual:
             raise UnprocessableError("This gate clears itself from the project's records.")
         if data.attested and not data.evidence:
             raise UnprocessableError("Add the evidence before attesting this gate.")
-        state = (await self._states(org, project_id)).get(key)
         if state is None:
             state = m.GateState(organization_id=org, project_id=project_id, gate_key=key)
             self.session.add(state)
-        was = state.attested
-        state.mandatory = data.mandatory
-        state.responsible = data.responsible
-        state.due_date = data.due_date
-        state.evidence = data.evidence
-        state.notes = data.notes
-        if data.attested and not was:
-            state.attested, state.attested_by_name = True, auth.actor_label
-            state.attested_at = datetime.now(UTC)
-            self.session.add(
-                self._event(auth, project_id, c.EventKind.ATTESTED, f"{gate.title}: attested")
-            )
-        elif not data.attested and was:
-            state.attested, state.attested_by_name, state.attested_at = False, None, None
-            self.session.add(
-                self._event(auth, project_id, c.EventKind.WITHDRAWN, f"{gate.title}: withdrawn")
-            )
-        await record_audit(
-            self.session,
-            auth,
-            client,
-            category="Organization",
-            action="Changed readiness gate",
-            detail=gate.title,
-            target_type="readiness_gate",
-            target_id=None,
-        )
+        if gate is None and data.title:
+            state.title = title = data.title
+        self._apply(state, data)
+        self._attest(auth, project_id, state, title, data.attested)
+        await self._audit(auth, client, "Changed readiness gate", title, "readiness_gate", None)
         await self.session.commit()
         return next(g for g in await self._gates(org, project_id) if g.key == key)
 
+    async def create_gate(
+        self,
+        auth: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        data: s.GateCreateIn,
+    ) -> s.GateOut:
+        """Add a gate of the project's own: a manual one, attested with its evidence."""
+        org = auth.organization_id
+        await self._status(org, project_id)
+        if data.attested and not data.evidence:
+            raise UnprocessableError("Add the evidence before attesting this gate.")
+        state = m.GateState(
+            organization_id=org,
+            project_id=project_id,
+            gate_key=f"custom-{uuid.uuid4().hex[:8]}",
+            custom=True,
+            title=data.title,
+        )
+        self.session.add(state)
+        self._apply(state, data)
+        self._attest(auth, project_id, state, data.title, data.attested)
+        await self._audit(auth, client, "Added readiness gate", data.title, "readiness_gate", None)
+        await self.session.commit()
+        return next(g for g in await self._gates(org, project_id) if g.key == state.gate_key)
+
+    async def delete_gate(
+        self, auth: AuthContext, client: ClientInfo, project_id: uuid.UUID, key: str
+    ) -> None:
+        org = auth.organization_id
+        await self._status(org, project_id)
+        state = (await self._states(org, project_id)).get(key)
+        if state is None or not state.custom:
+            raise UnprocessableError(
+                "Only a gate someone added can be removed. Set a built-in gate to not mandatory."
+            )
+        await self._audit(
+            auth, client, "Removed readiness gate", state.title or "Gate", "readiness_gate", None
+        )
+        await self.session.delete(state)
+        await self.session.commit()
+
+    async def assess(
+        self, auth: AuthContext, client: ClientInfo, project_id: uuid.UUID
+    ) -> s.ReadinessOut:
+        """Evaluate the readiness now and write the result into the history."""
+        org = auth.organization_id
+        now = await self.readiness(org, project_id)
+        open_gates = now.mandatory - now.cleared
+        blocked = open_gates > 0
+        self.session.add(
+            self._event(
+                auth,
+                project_id,
+                c.EventKind.ASSESSED,
+                "Readiness assessment",
+                decision=(
+                    f"{_plural(open_gates, 'mandatory gate', 'mandatory gates')} still open"
+                    if blocked
+                    else "Every mandatory gate is clear"
+                ),
+                status=c.EventStatus.BLOCKED if blocked else c.EventStatus.READY,
+            )
+        )
+        await self._audit(
+            auth,
+            client,
+            "Evaluated readiness",
+            f"{now.cleared} of {now.mandatory}",
+            "project",
+            project_id,
+        )
+        await self.session.commit()
+        return now
+
+    async def add_review(
+        self,
+        auth: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        data: s.ReviewIn,
+    ) -> s.EventOut:
+        org = auth.organization_id
+        await self._status(org, project_id)
+        event = self._event(
+            auth,
+            project_id,
+            c.EventKind.REVIEW,
+            data.summary,
+            decision=data.decision,
+            status=data.status,
+            notes=data.notes,
+            evidence=data.evidence,
+        )
+        self.session.add(event)
+        await self._audit(
+            auth, client, "Added activation review", data.summary, "project", project_id
+        )
+        await self.session.commit()
+        await self.session.refresh(event)
+        return s.EventOut.model_validate(event)
+
     async def history(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> list[s.EventOut]:
+        """The project's creation, then every attestation, assessment, review and activation,
+        newest first. The codes (ACTV-001...) count from the oldest."""
         await self._status(organization_id, project_id)
         rows = await self.session.scalars(
             select(m.ActivationEvent)
@@ -319,10 +488,28 @@ class ReadinessService:
                 m.ActivationEvent.organization_id == organization_id,
                 m.ActivationEvent.project_id == project_id,
             )
-            .order_by(m.ActivationEvent.created_at.desc(), m.ActivationEvent.id)
-            .limit(200)
+            .order_by(m.ActivationEvent.created_at, m.ActivationEvent.id)
+            .limit(500)
         )
-        return [s.EventOut.model_validate(r) for r in rows]
+        events = [s.EventOut.model_validate(r) for r in rows]
+        made = await project_created_at(self.session, organization_id, project_id)
+        if made is not None:
+            events.insert(
+                0,
+                s.EventOut(
+                    id=project_id,
+                    kind=c.EventKind.CREATED,
+                    summary="Project created",
+                    decision="Draft project",
+                    status=c.EventStatus.COMPLETE,
+                    actor_name="System",
+                    created_at=made,
+                ),
+            )
+        for number, event in enumerate(events, start=1):
+            event.code = f"ACTV-{number:03d}"
+        events.reverse()
+        return events
 
     async def request_activation(
         self, auth: AuthContext, client: ClientInfo, project_id: uuid.UUID
@@ -342,7 +529,12 @@ class ReadinessService:
         )
         self.session.add(
             self._event(
-                auth, project_id, c.EventKind.REQUESTED, f"Activation requested ({request.code})"
+                auth,
+                project_id,
+                c.EventKind.REQUESTED,
+                f"Activation requested ({request.code})",
+                decision="Sent for approval",
+                status=c.EventStatus.PENDING,
             )
         )
         await self.session.commit()
@@ -365,6 +557,8 @@ class ReadinessService:
                 project_id,
                 c.EventKind.ACTIVATED,
                 f"Project activated ({now.activation.request_code})",
+                decision="Project active",
+                status=c.EventStatus.COMPLETE,
             )
         )
         await record_audit(

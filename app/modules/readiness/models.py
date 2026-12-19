@@ -53,6 +53,10 @@ class GateState(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     gate_key: Mapped[str] = mapped_column(String(30))
+    # A gate someone added (a manual one): it has its own title, the built-in ones do not.
+    custom: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    title: Mapped[str | None] = mapped_column(String(160))
+    verifier: Mapped[str | None] = mapped_column(String(120))
     mandatory: Mapped[bool] = mapped_column(Boolean, server_default="true")
     responsible: Mapped[str | None] = mapped_column(String(120))
     due_date: Mapped[date | None] = mapped_column(Date)
@@ -70,6 +74,7 @@ class ActivationEvent(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         _project_fk("activation_events"),
         CheckConstraint(_in("kind", c.EventKind), name="kind"),
+        CheckConstraint(f"status IS NULL OR {_in('status', c.EventStatus)}", name="status"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -78,6 +83,10 @@ class ActivationEvent(UUIDPrimaryKeyMixin, Base):
     project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     kind: Mapped[str] = mapped_column(String(20))
     summary: Mapped[str] = mapped_column(String(300))
+    decision: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str | None] = mapped_column(String(20))
+    notes: Mapped[str | None] = mapped_column(Text)
+    evidence: Mapped[str | None] = mapped_column(String(300))
     actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     actor_name: Mapped[str] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(

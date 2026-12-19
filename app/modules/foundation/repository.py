@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, or_, select, true
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.foundation import choices as c
@@ -55,6 +55,19 @@ class FoundationRepository:
             )
         if status and reg.status:
             conditions.append(getattr(model, reg.status) == status)
+        elif status in ("assigned", "pending") and model is m.TeamResponsibility:
+            # A line is assigned when an active person holds both its Responsible and its
+            # Accountable role. This is worked out here, not stored, so the filter follows it.
+            def held(role_column: Any) -> ColumnElement[bool]:
+                return exists().where(
+                    m.TeamMember.organization_id == organization_id,
+                    m.TeamMember.project_id == project_id,
+                    m.TeamMember.role_id == role_column,
+                    m.TeamMember.status == c.TeamMemberStatus.ACTIVE.value,
+                )
+
+            covered = and_(held(model.responsible_id), held(model.accountable_id))
+            conditions.append(covered if status == "assigned" else ~covered)
         if parcel_id is not None and hasattr(model, "parcel_id"):
             conditions.append(model.parcel_id == parcel_id)
         total = (

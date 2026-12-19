@@ -800,6 +800,8 @@ class WorkflowService:
             status=status,
             workflows=len(flows),
             active_workflows=sum(1 for w in flows if w.status == "active"),
+            draft_workflows=sum(1 for w in flows if w.status == "draft"),
+            escalation_sla_hours=min((w.sla_hours for w in flows), default=None),
             required_workflows=len(c.SubjectType),
             missing=missing,
             pending_requests=len(pending),

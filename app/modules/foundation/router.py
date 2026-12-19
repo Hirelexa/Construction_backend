@@ -59,7 +59,7 @@ def _audit_for(
             session,
             auth,
             client,
-            category="Project",
+            category="Organization",
             action=action,
             detail=detail,
             target_type="team",

@@ -7,7 +7,7 @@ approved by the people it names, which the service checks.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Path, status
+from fastapi import APIRouter, Path, Response, status
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
@@ -58,6 +58,57 @@ async def put_gate(
     client: ClientDep,
 ) -> s.GateOut:
     return await _service(session).set_gate(auth, client, project_id, key, data)
+
+
+@router.post(
+    "/{project_id}/readiness-gates",
+    response_model=s.GateOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_gate(
+    project_id: uuid.UUID,
+    data: s.GateCreateIn,
+    session: SessionDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> s.GateOut:
+    """Add a gate of the project's own (a manual one)."""
+    return await _service(session).create_gate(auth, client, project_id, data)
+
+
+@router.delete("/{project_id}/readiness-gates/{key}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_gate(
+    project_id: uuid.UUID,
+    key: GateKey,
+    session: SessionDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> Response:
+    await _service(session).delete_gate(auth, client, project_id, key)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{project_id}/readiness-assessment", response_model=s.ReadinessOut)
+async def assess_readiness(
+    project_id: uuid.UUID, session: SessionDep, auth: CurrentAuth, client: ClientDep
+) -> s.ReadinessOut:
+    """Evaluate the readiness now and write the result into the activation history."""
+    return await _service(session).assess(auth, client, project_id)
+
+
+@router.post(
+    "/{project_id}/readiness-reviews",
+    response_model=s.EventOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_review(
+    project_id: uuid.UUID,
+    data: s.ReviewIn,
+    session: SessionDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> s.EventOut:
+    return await _service(session).add_review(auth, client, project_id, data)
 
 
 @router.get("/{project_id}/readiness-history", response_model=list[s.EventOut])
