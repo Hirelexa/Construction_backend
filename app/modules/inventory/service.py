@@ -154,6 +154,15 @@ def _conflict_from(exc: IntegrityError) -> Exception:
     raise exc
 
 
+def _check_design(floors: int, commercial: int, service: int, refuge: int) -> None:
+    """The commercial, service and refuge floors are among the building's floors."""
+    if commercial + service + refuge > floors:
+        raise UnprocessableError(
+            f"The commercial, service and refuge floors ({commercial + service + refuge}) cannot"
+            f" be more than the {floors} floors of the building."
+        )
+
+
 def parking_area_name(tower: str) -> str:
     """The parking area set up with a tower, for example ``A parking``."""
     return f"{tower} parking"
@@ -226,6 +235,7 @@ class InventoryService:
         org = await self._project(ctx, project_id)
         if data.kind != "tower" and data.parking_levels:
             raise UnprocessableError(f"A {data.kind} has no parking of its own.")
+        _check_design(data.floors, data.commercial_floors, data.service_floors, data.refuge_floors)
         tower = Tower(organization_id=org, project_id=project_id, **data.model_dump())
         return await self._save_structure(ctx, client, tower, TowerOut, f"Added tower {data.name}")
 
@@ -243,7 +253,14 @@ class InventoryService:
             raise NotFoundError("Tower not found.")
         if tower.kind != "tower" and data.parking_levels:
             raise UnprocessableError(f"{tower.name} is a {tower.kind}; it has no parking.")
-        for field, value in data.model_dump(exclude_unset=True).items():
+        changes = data.model_dump(exclude_unset=True)
+        _check_design(
+            changes.get("floors", tower.floors),
+            changes.get("commercial_floors", tower.commercial_floors),
+            changes.get("service_floors", tower.service_floors),
+            changes.get("refuge_floors", tower.refuge_floors),
+        )
+        for field, value in changes.items():
             setattr(tower, field, value)
         return await self._save_structure(
             ctx, client, tower, TowerOut, f"Edited tower {tower.name}"

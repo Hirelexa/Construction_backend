@@ -9,6 +9,7 @@ from app.modules.auth import models as auth_models
 from app.modules.automations import models as automations_models
 from app.modules.automations import outbox as automations_outbox
 from app.modules.finance import models as finance_models
+from app.modules.foundation import models as foundation_models
 from app.modules.hrms import billing_models as hrms_billing_models
 from app.modules.hrms import clearance_models as hrms_clearance_models
 from app.modules.hrms import labour_safety_models as hrms_labour_safety_models
@@ -37,6 +38,7 @@ __all__ = [
     "automations_models",
     "automations_outbox",
     "finance_models",
+    "foundation_models",
     "hrms_billing_models",
     "hrms_clearance_models",
     "hrms_labour_safety_models",

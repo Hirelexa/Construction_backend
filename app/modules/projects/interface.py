@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.projects.models import Project
 from app.modules.projects.repository import ProjectRepository
+from app.modules.projects.schemas import GENERAL_REQUIRED
+from app.modules.projects.service import missing_general
 
 
 @dataclass(frozen=True)
@@ -63,10 +65,22 @@ async def booking_terms_settings(
     )
 
 
+async def general_missing(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> tuple[list[str], int] | None:
+    """The General Information fields still empty, and how many the page needs; None when the
+    project is not the organization's."""
+    project = await ProjectRepository(session).get(organization_id, project_id)
+    if project is None:
+        return None
+    return missing_general(project), len(GENERAL_REQUIRED)
+
+
 __all__ = [
     "BookingTermsSettings",
     "ProjectCallContext",
     "booking_terms_settings",
+    "general_missing",
     "project_call_context",
     "project_exists",
 ]
