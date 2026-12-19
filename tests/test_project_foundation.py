@@ -1,0 +1,957 @@
+"""Project foundation: the land, legal and approval registers and the summary of the pages.
+
+Each test runs as the superuser and as a plain role, where row level security really applies.
+"""
+
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from httpx import AsyncClient, Response
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.tenancy import clear_bindings
+from app.modules.auth.service import IdentityService
+from tests import test_inventory_api as inv
+from tests.conftest import AppRole
+from tests.support import GOOD_PASSWORD, SYSTEM
+
+ADMIN, PM, VIEWER, BETA = inv.ADMIN, inv.PM, inv.VIEWER, inv.BETA
+call, ok = inv.call, inv.ok
+
+PARCEL: dict[str, Any] = {
+    "survey_number": "Survey 118/A",
+    "village": "Kokapet",
+    "area_sqm": "8500",
+    "net_developable_sqm": "7350",
+    "acquisition_type": "joint_development",
+    "acquisition_date": "2025-08-10",
+    "acquisition_cost": "45000000",
+    "registration_number": "REG-118-A",
+    "title_status": "verified",
+    "encumbrance_status": "clear",
+    "conversion_status": "approved",
+    "boundary_north": "Internal access road",
+}
+APPROVAL: dict[str, Any] = {
+    "name": "Land-use permission",
+    "authority": "Revenue Department",
+    "category": "land",
+    "applicability": "required",
+    "target_date": "2026-09-10",
+    "status": "approved",
+    "government_fee": "12500.50",
+}
+
+
+@pytest.fixture
+async def world(identity: IdentityService) -> None:
+    acme = await identity.create_organization("Acme Builders", SYSTEM)
+    beta = await identity.create_organization("Beta Builders", SYSTEM)
+    for org, role, email in (
+        (acme, "Administrator", ADMIN),
+        (acme, "Project manager", PM),
+        (acme, "Viewer", VIEWER),
+        (beta, "Administrator", BETA),
+    ):
+        await identity.create_user(
+            org.id, role_name=role, email=email, name=email.split("@")[0].title() + " Person",
+            password=GOOD_PASSWORD, context=SYSTEM,
+        )  # fmt: skip
+
+
+@pytest.fixture(params=["superuser", "restricted"])
+async def api(
+    request: pytest.FixtureRequest,
+    client: AsyncClient,
+    session: AsyncSession,
+    app_role: AppRole,
+    world: None,
+) -> AsyncClient:
+    inv._TOKENS.clear()
+    await clear_bindings(session)
+    if request.param == "restricted":
+        await app_role.on()
+    return client
+
+
+async def new_project(api: AsyncClient, name: str = "Fernet", who: str = ADMIN) -> str:
+    created = await ok(await call(api, "POST", "/projects", who, json={"name": name}), 201)
+    return str(created["id"])
+
+
+async def add(
+    api: AsyncClient, pid: str, path: str, body: dict[str, Any], who: str | None = ADMIN
+) -> Response:
+    return await call(api, "POST", f"/projects/{pid}/{path}", who, json=body)
+
+
+async def parcel(api: AsyncClient, pid: str, **over: Any) -> dict[str, Any]:
+    made: dict[str, Any] = await ok(await add(api, pid, "land-parcels", {**PARCEL, **over}), 201)
+    return made
+
+
+async def approval(api: AsyncClient, pid: str, **over: Any) -> dict[str, Any]:
+    made: dict[str, Any] = await ok(await add(api, pid, "approvals", {**APPROVAL, **over}), 201)
+    return made
+
+
+def owner_body(parcel_id: str, **over: Any) -> dict[str, Any]:
+    return {
+        "parcel_id": parcel_id,
+        "name": "William Parker",
+        "ownership_type": "individual",
+        "share_percent": "60",
+        "settlement_status": "settled",
+        "consideration_type": "area_share",
+        **over,
+    }
+
+
+async def bodies(api: AsyncClient, pid: str) -> dict[str, tuple[dict[str, Any], str | None]]:
+    """A valid body for every register and the code its records start with."""
+    p = await parcel(api, pid)
+    a = await approval(api, pid)
+    t = await tower(api, pid)
+    return {
+        "land-parcels": ({**PARCEL, "survey_number": "Survey 200"}, "LP-002"),
+        "land-owners": (owner_body(p["id"]), "OW-001"),
+        "land-documents": (
+            {"category": "title_deed", "title": "Title deed", "parcel_id": p["id"]},
+            None,
+        ),
+        "legal-records": (
+            {"title": "Title due diligence", "category": "Title verification", "owner": "Sarah"},
+            "LEG-001",
+        ),
+        "legal-risks": (
+            {"title": "Mortgage on parcel", "risk_type": "mortgage", "parcel_id": p["id"]},
+            "RISK-001",
+        ),
+        "legal-obligations": ({"title": "Registered JDA copy"}, "OBL-001"),
+        "approvals": ({**APPROVAL, "name": "Fire safety", "category": "fire_safety"}, "APP-002"),
+        "approval-follow-ups": ({"title": "Reply to query", "approval_id": a["id"]}, "FU-001"),
+        "area-statement": ({"name": "Gross plot area", "proposed_sqm": "18500"}, "AR-001"),
+        "floor-configuration": (
+            {"tower_id": t["id"], "name": "Ground floor", "floor_type": "residential"},
+            "FL-001",
+        ),
+    }
+
+
+REGISTERS = [
+    "land-parcels",
+    "land-owners",
+    "land-documents",
+    "legal-records",
+    "legal-risks",
+    "legal-obligations",
+    "approvals",
+    "approval-follow-ups",
+    "area-statement",
+    "floor-configuration",
+]
+
+
+# --- every register: add, list, replace, remove --------------------------------------------------
+
+
+@pytest.mark.parametrize("path", REGISTERS)
+async def test_a_register_adds_lists_replaces_and_removes(api: AsyncClient, path: str) -> None:
+    pid = await new_project(api)
+    body, code = (await bodies(api, pid))[path]
+    made = await ok(await add(api, pid, path, body), 201)
+    assert made.get("code") == code
+    url = f"/projects/{pid}/{path}"
+    listed = await ok(await call(api, "GET", url))
+    assert made["id"] in {row["id"] for row in listed["items"]}
+    changed = {**body, "title": "Renamed"} if "title" in body else {**body, "name": "Renamed"}
+    if path == "land-parcels":
+        changed = {**body, "village": "Renamed"}
+    replaced = await ok(await call(api, "PUT", f"{url}/{made['id']}", json=changed))
+    assert replaced["id"] == made["id"]
+    assert "Renamed" in replaced.values()
+    assert (await call(api, "DELETE", f"{url}/{made['id']}")).status_code == 204
+    after = await ok(await call(api, "GET", url))
+    assert made["id"] not in {row["id"] for row in after["items"]}
+    assert (await call(api, "DELETE", f"{url}/{made['id']}")).status_code == 404
+
+
+@pytest.mark.parametrize("path", REGISTERS)
+async def test_a_register_is_for_those_who_manage_projects(api: AsyncClient, path: str) -> None:
+    pid = await new_project(api)
+    body, _ = (await bodies(api, pid))[path]
+    url = f"/projects/{pid}/{path}"
+    for who in (PM, VIEWER):
+        assert (await call(api, "GET", url, who)).status_code == 403
+        assert (await add(api, pid, path, body, who)).status_code == 403
+        assert (await call(api, "PUT", f"{url}/{pid}", who, json=body)).status_code == 403
+        assert (await call(api, "DELETE", f"{url}/{pid}", who)).status_code == 403
+    assert (await call(api, "GET", url, None)).status_code == 401
+    # Another organization's project is not found, whoever asks.
+    assert (await call(api, "GET", url, BETA)).status_code == 404
+    assert (await add(api, pid, path, body, BETA)).status_code == 404
+
+
+async def test_records_of_one_project_stay_out_of_another(api: AsyncClient) -> None:
+    first = await new_project(api, "Cedar")
+    second = await new_project(api, "Maple")
+    made = await parcel(api, first)
+    assert (await ok(await call(api, "GET", f"/projects/{second}/land-parcels")))["total"] == 0
+    other = f"/projects/{second}/land-parcels/{made['id']}"
+    assert (await call(api, "PUT", other, json=PARCEL)).status_code == 404
+    assert (await call(api, "DELETE", other)).status_code == 404
+
+
+# --- numbers and money ---------------------------------------------------------------------------
+
+
+async def test_numbers_count_up_in_each_project(api: AsyncClient) -> None:
+    first = await new_project(api, "Cedar")
+    second = await new_project(api, "Maple")
+    codes = [(await parcel(api, first))["code"] for _ in range(3)]
+    assert codes == ["LP-001", "LP-002", "LP-003"]
+    assert (await parcel(api, second))["code"] == "LP-001"
+    middle = (await ok(await call(api, "GET", f"/projects/{first}/land-parcels")))["items"][1]
+    await call(api, "DELETE", f"/projects/{first}/land-parcels/{middle['id']}")
+    assert (await parcel(api, first))["code"] == "LP-004"  # a number is never given twice
+
+
+async def test_money_and_areas_are_exact_text(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    made = await parcel(api, pid, acquisition_cost="45000000.10", area_sqm="8500.55")
+    assert made["acquisition_cost"] == "45000000.10"
+    assert made["area_sqm"] == "8500.55"
+    assert (await approval(api, pid))["government_fee"] == "12500.50"
+
+
+# --- rules ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"area_sqm": "0"},
+        {"area_sqm": "-5"},
+        {"net_developable_sqm": "9000"},
+        {"survey_number": "  "},
+        {"acquisition_type": "gift"},
+        {"title_status": "great"},
+        {"acquisition_cost": "-1"},
+        {"area_sqm": "12.345"},
+        {"surprise": 1},
+    ],
+)
+async def test_a_bad_parcel_is_refused(api: AsyncClient, over: dict[str, Any]) -> None:
+    pid = await new_project(api)
+    response = await add(api, pid, "land-parcels", {**PARCEL, **over})
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+async def test_a_parcel_needs_its_area_and_kind_but_little_else(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    minimal = {"survey_number": "S-1", "area_sqm": "100", "acquisition_type": "purchase"}
+    made = await ok(await add(api, pid, "land-parcels", minimal), 201)
+    assert made["title_status"] == "pending"
+    assert made["village"] is None
+    assert (await add(api, pid, "land-parcels", {"survey_number": "S-2"})).status_code == 422
+
+
+async def test_owners_cannot_hold_more_than_the_whole_parcel(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    p = await parcel(api, pid)
+    first = await ok(await add(api, pid, "land-owners", owner_body(p["id"])), 201)
+    second = await ok(
+        await add(api, pid, "land-owners", owner_body(p["id"], name="Olivia", share_percent="40")),
+        201,
+    )
+    refused = await add(
+        api, pid, "land-owners", owner_body(p["id"], name="Third", share_percent="1")
+    )
+    assert refused.status_code == 422
+    assert "100%" in refused.json()["error"]["message"]
+    url = f"/projects/{pid}/land-owners/{first['id']}"
+    # The owner's own share does not count against itself when the record is replaced.
+    same = owner_body(p["id"], share_percent="60", contact="Ravi")
+    assert (await call(api, "PUT", url, json=same)).status_code == 200
+    more = owner_body(p["id"], share_percent="61")
+    assert (await call(api, "PUT", url, json=more)).status_code == 422
+    assert (
+        await call(api, "DELETE", f"/projects/{pid}/land-owners/{second['id']}")
+    ).status_code == 204
+    assert (await call(api, "PUT", url, json=more)).status_code == 200
+
+
+@pytest.mark.parametrize("share", ["0", "-1", "100.01", "abc"])
+async def test_an_owner_share_is_a_percentage(api: AsyncClient, share: str) -> None:
+    pid = await new_project(api)
+    p = await parcel(api, pid)
+    response = await add(api, pid, "land-owners", owner_body(p["id"], share_percent=share))
+    assert response.status_code == 422
+
+
+async def test_a_record_cannot_point_at_another_projects_parcel_or_approval(
+    api: AsyncClient,
+) -> None:
+    first = await new_project(api, "Cedar")
+    second = await new_project(api, "Maple")
+    p = await parcel(api, first)
+    a = await approval(api, first)
+    for path, body in (
+        ("land-owners", owner_body(p["id"])),
+        ("land-documents", {"category": "survey_plan", "title": "Plan", "parcel_id": p["id"]}),
+        ("legal-risks", {"title": "Case", "risk_type": "litigation", "parcel_id": p["id"]}),
+        ("approval-follow-ups", {"title": "Chase", "approval_id": a["id"]}),
+    ):
+        response = await add(api, second, path, body)
+        assert response.status_code == 422, path
+        assert "not part of this project" in response.json()["error"]["message"]
+    nothing = "00000000-0000-0000-0000-000000000000"
+    assert (await add(api, first, "land-owners", owner_body(nothing))).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        (
+            "land-documents",
+            {
+                "category": "title_deed",
+                "title": "Deed",
+                "effective_date": "2026-05-01",
+                "expiry_date": "2026-01-01",
+            },
+        ),
+        (
+            "legal-records",
+            {
+                "title": "Opinion",
+                "category": "Counsel",
+                "effective_date": "2026-05-01",
+                "expiry_date": "2026-01-01",
+            },
+        ),
+        ("approvals", {**APPROVAL, "approval_date": "2026-05-01", "expiry_date": "2026-01-01"}),
+        ("approvals", {**APPROVAL, "government_fee": "-1"}),
+        ("approvals", {**APPROVAL, "category": "zoning"}),
+        ("legal-risks", {"title": "Case", "risk_type": "litigation", "risk_level": "extreme"}),
+        ("legal-obligations", {"title": "X", "priority": "urgent"}),
+        ("legal-records", {"title": "X", "category": "Y", "confidentiality": "secret"}),
+    ],
+)
+async def test_other_bad_records_are_refused(
+    api: AsyncClient, path: str, body: dict[str, Any]
+) -> None:
+    pid = await new_project(api)
+    assert (await add(api, pid, path, body)).status_code == 422
+
+
+async def test_a_parcel_or_approval_in_use_cannot_be_removed(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    p = await parcel(api, pid)
+    a = await approval(api, pid)
+    owner = await ok(await add(api, pid, "land-owners", owner_body(p["id"])), 201)
+    follow = await ok(
+        await add(api, pid, "approval-follow-ups", {"title": "Chase", "approval_id": a["id"]}), 201
+    )
+    parcel_url = f"/projects/{pid}/land-parcels/{p['id']}"
+    approval_url = f"/projects/{pid}/approvals/{a['id']}"
+    assert (await call(api, "DELETE", parcel_url)).status_code == 409
+    assert (await call(api, "DELETE", approval_url)).status_code == 409
+    await call(api, "DELETE", f"/projects/{pid}/land-owners/{owner['id']}")
+    await call(api, "DELETE", f"/projects/{pid}/approval-follow-ups/{follow['id']}")
+    assert (await call(api, "DELETE", parcel_url)).status_code == 204
+    assert (await call(api, "DELETE", approval_url)).status_code == 204
+
+
+# --- search, filter, paging ----------------------------------------------------------------------
+
+
+async def test_a_register_is_searched_filtered_and_paged(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    await parcel(api, pid, survey_number="Survey 118/A", village="Kokapet")
+    await parcel(
+        api, pid, survey_number="Survey 119/B", village="Gachibowli", title_status="pending"
+    )
+    await parcel(api, pid, survey_number="Plot 50%", village="Kokapet", title_status="pending")
+    url = f"/projects/{pid}/land-parcels"
+
+    everything = await ok(await call(api, "GET", url))
+    assert everything["total"] == 3
+    assert [row["code"] for row in everything["items"]] == ["LP-001", "LP-002", "LP-003"]
+    assert (await ok(await call(api, "GET", f"{url}?q=kokapet")))["total"] == 2
+    assert (await ok(await call(api, "GET", f"{url}?q=119")))["total"] == 1
+    assert (await ok(await call(api, "GET", f"{url}?status=pending")))["total"] == 2
+    assert (await ok(await call(api, "GET", f"{url}?status=pending&q=gachi")))["total"] == 1
+    assert (await ok(await call(api, "GET", f"{url}?q=%25")))["total"] == 1  # a real "%"
+    assert (await ok(await call(api, "GET", f"{url}?q=nothing")))["total"] == 0
+    page = await ok(await call(api, "GET", f"{url}?limit=2&offset=2"))
+    assert (page["total"], [r["code"] for r in page["items"]]) == (3, ["LP-003"])
+    assert (await call(api, "GET", f"{url}?limit=101")).status_code == 422
+
+
+async def test_documents_and_owners_can_be_listed_for_one_parcel(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    one = await parcel(api, pid)
+    two = await parcel(api, pid, survey_number="Survey 2")
+    await ok(await add(api, pid, "land-owners", owner_body(one["id"])), 201)
+    await ok(await add(api, pid, "land-owners", owner_body(two["id"], name="Other")), 201)
+    listed = await ok(await call(api, "GET", f"/projects/{pid}/land-owners?parcel_id={one['id']}"))
+    assert [row["name"] for row in listed["items"]] == ["William Parker"]
+
+
+# --- land allocation and the summary -------------------------------------------------------------
+
+
+async def test_the_landowner_share_is_set_and_changed(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/land-allocation"
+    assert await ok(await call(api, "GET", url)) is None
+    assert (await ok(await call(api, "PUT", url, json={"landowner_share_percent": "40"})))[
+        "landowner_share_percent"
+    ] == "40.00"
+    assert (await ok(await call(api, "PUT", url, json={"landowner_share_percent": "35.5"})))[
+        "landowner_share_percent"
+    ] == "35.50"
+    assert (await ok(await call(api, "GET", url)))["landowner_share_percent"] == "35.50"
+    for bad in ("101", "-1", "x"):
+        assert (
+            await call(api, "PUT", url, json={"landowner_share_percent": bad})
+        ).status_code == 422
+    for who in (PM, VIEWER):
+        assert (await call(api, "GET", url, who)).status_code == 403
+        assert (
+            await call(api, "PUT", url, who, json={"landowner_share_percent": "1"})
+        ).status_code == 403
+    assert (await call(api, "GET", url, BETA)).status_code == 404
+
+
+async def test_a_new_project_has_nothing_started(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    summary = await ok(await call(api, "GET", f"/projects/{pid}/foundation-summary"))
+    assert summary["general"]["status"] == "not_started"
+    assert summary["land"]["status"] == "not_started"
+    assert summary["legal"]["status"] == "not_started"
+    assert summary["approvals"]["status"] == "not_started"
+    assert summary["land"]["parcels"] == 0
+    assert summary["land"]["landowner_units"] is None
+    assert summary["approvals"]["percent_complete"] == 0
+
+
+async def test_the_land_page_status_follows_titles_and_shares(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/foundation-summary"
+    p = await parcel(api, pid, title_status="under_review")
+    land = (await ok(await call(api, "GET", url)))["land"]
+    assert (land["status"], land["parcels"], land["unreconciled_parcels"]) == ("in_progress", 1, 1)
+    assert land["total_area_sqm"] == "8500.00"
+    assert land["developable_sqm"] == "7350.00"
+    await ok(await add(api, pid, "land-owners", owner_body(p["id"], share_percent="60")), 201)
+    second = await ok(
+        await add(api, pid, "land-owners", owner_body(p["id"], name="Olivia", share_percent="40")),
+        201,
+    )
+    land = (await ok(await call(api, "GET", url)))["land"]
+    assert (land["owners"], land["ownership_groups"], land["unreconciled_parcels"]) == (2, 1, 0)
+    assert land["status"] == "in_progress"  # the title is still under review
+    verify = {**PARCEL, "title_status": "verified"}
+    await ok(await call(api, "PUT", f"/projects/{pid}/land-parcels/{p['id']}", json=verify))
+    assert (await ok(await call(api, "GET", url)))["land"]["status"] == "complete"
+    await call(api, "DELETE", f"/projects/{pid}/land-owners/{second['id']}")
+    assert (await ok(await call(api, "GET", url)))["land"]["status"] == "in_progress"
+
+
+async def test_the_legal_page_counts_records_and_open_cases(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/foundation-summary"
+    for title, status in (
+        ("One", "verified"),
+        ("Two", "approved"),
+        ("Three", "under_review"),
+        ("Four", "correction_required"),
+        ("Five", "pending"),
+    ):
+        await ok(
+            await add(
+                api, pid, "legal-records", {"title": title, "category": "X", "status": status}
+            ),
+            201,
+        )
+    legal = (await ok(await call(api, "GET", url)))["legal"]
+    assert legal == {
+        "status": "in_progress",
+        "records": 5,
+        "verified": 2,
+        "under_review": 1,
+        "open_observations": 1,
+        "open_risks": 0,
+    }
+    await ok(
+        await add(
+            api, pid, "legal-risks", {"title": "Case", "risk_type": "litigation", "status": "open"}
+        ),
+        201,
+    )
+    assert (await ok(await call(api, "GET", url)))["legal"]["open_risks"] == 1
+
+
+async def test_the_legal_page_is_complete_when_all_records_are_cleared(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/foundation-summary"
+    record = {"title": "Opinion", "category": "Counsel", "status": "verified"}
+    await ok(await add(api, pid, "legal-records", record), 201)
+    risk = await ok(
+        await add(api, pid, "legal-risks", {"title": "Case", "risk_type": "litigation"}), 201
+    )
+    assert (await ok(await call(api, "GET", url)))["legal"]["status"] == "in_progress"
+    closed = {"title": "Case", "risk_type": "litigation", "status": "resolved"}
+    await ok(await call(api, "PUT", f"/projects/{pid}/legal-risks/{risk['id']}", json=closed))
+    assert (await ok(await call(api, "GET", url)))["legal"]["status"] == "complete"
+
+
+async def test_the_approvals_page_counts_only_what_is_required(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/foundation-summary"
+    for name, status, applicability in (
+        ("A", "approved", "required"),
+        ("B", "approved", "required"),
+        ("C", "approved", "required"),
+        ("D", "approved", "required"),
+        ("E", "under_review", "required"),
+        ("F", "pending", "required"),
+        ("G", "not_started", "under_assessment"),
+        ("H", "pending", "not_required"),
+    ):
+        await approval(api, pid, name=name, status=status, applicability=applicability)
+    summary = (await ok(await call(api, "GET", url)))["approvals"]
+    assert summary == {
+        "status": "in_progress",
+        "applicable": 6,
+        "approved": 4,
+        "under_review": 1,
+        "pending": 1,
+        "percent_complete": 66,
+    }
+
+
+async def test_the_approvals_page_is_complete_when_all_required_are_approved(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    first = await approval(api, pid, name="A")
+    await approval(api, pid, name="B", applicability="under_assessment", status="not_started")
+    summary = (await ok(await call(api, "GET", f"/projects/{pid}/foundation-summary")))["approvals"]
+    assert (summary["status"], summary["percent_complete"]) == ("complete", 100)
+    pending = {**APPROVAL, "status": "pending"}
+    await ok(await call(api, "PUT", f"/projects/{pid}/approvals/{first['id']}", json=pending))
+    summary = (await ok(await call(api, "GET", f"/projects/{pid}/foundation-summary")))["approvals"]
+    assert summary["status"] == "in_progress"
+
+
+async def test_the_general_page_status_reaches_the_summary(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    summary = (await ok(await call(api, "GET", f"/projects/{pid}/foundation-summary")))["general"]
+    assert summary["status"] == "not_started"
+    assert "legal_name" in summary["missing"]
+    await ok(await call(api, "PATCH", f"/projects/{pid}/general", json={"company": "Bonsai"}))
+    summary = (await ok(await call(api, "GET", f"/projects/{pid}/foundation-summary")))["general"]
+    assert summary["status"] == "in_progress"
+    assert "company" not in summary["missing"]
+
+
+async def test_the_summary_is_for_managers_and_unknown_projects_are_not_found(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/foundation-summary"
+    for who in (PM, VIEWER):
+        assert (await call(api, "GET", url, who)).status_code == 403
+    assert (await call(api, "GET", url, BETA)).status_code == 404
+    missing = "/projects/00000000-0000-0000-0000-000000000000/foundation-summary"
+    assert (await call(api, "GET", missing)).status_code == 404
+
+
+# --- Area & Building Configuration: the design on a tower and the area statement ---------------
+
+DESIGN: dict[str, Any] = {
+    "name": "Tower A",
+    "floors": 10,
+    "phase": "Phase 1",
+    "podium_levels": 1,
+    "commercial_floors": 1,
+    "service_floors": 1,
+    "refuge_floors": 1,
+    "floor_height_m": "3.15",
+    "building_height_m": "35",
+    "structural_system": "rcc",
+    "lift_configuration": "2 passenger + 1 service",
+    "construction_sequence": 1,
+    "design_status": "approved",
+}
+
+
+async def tower(api: AsyncClient, pid: str, **over: Any) -> dict[str, Any]:
+    made: dict[str, Any] = await ok(
+        await call(api, "POST", f"/projects/{pid}/towers", json={**DESIGN, **over}), 201
+    )
+    return made
+
+
+async def test_a_tower_keeps_its_design_and_the_structure_shows_it(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    made = await tower(api, pid)
+    assert made["phase"] == "Phase 1"
+    assert made["structural_system"] == "rcc"
+    assert Decimal(made["floor_height_m"]) == Decimal("3.15")
+    assert made["design_status"] == "approved"
+    structure = await ok(await call(api, "GET", f"/projects/{pid}/structure"))
+    assert structure["towers"][0]["lift_configuration"] == "2 passenger + 1 service"
+
+
+async def test_a_plain_tower_starts_as_a_draft_with_no_design(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    made = await ok(
+        await call(api, "POST", f"/projects/{pid}/towers", json={"name": "B", "floors": 5}), 201
+    )
+    assert made["design_status"] == "draft"
+    assert made["phase"] is None
+    assert made["floor_height_m"] is None
+    assert made["podium_levels"] == 0
+    assert made["refuge_floors"] == 0
+
+
+async def test_the_design_of_a_tower_can_be_changed_and_cleared(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    made = await tower(api, pid)
+    url = f"/projects/{pid}/towers/{made['id']}"
+    changed = await ok(
+        await call(api, "PATCH", url, json={"phase": None, "design_status": "draft", "floors": 12})
+    )
+    assert changed["phase"] is None
+    assert changed["design_status"] == "draft"
+    assert changed["floors"] == 12
+    assert changed["structural_system"] == "rcc"  # not named, so not touched
+    refused = await call(api, "PATCH", url, json={"design_status": None})
+    assert refused.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"structural_system": "wood"},
+        {"design_status": "final"},
+        {"floor_height_m": "0"},
+        {"building_height_m": "-3"},
+        {"podium_levels": 21},
+        {"construction_sequence": 0},
+        {"phase": "   "},
+        {"unknown": 1},
+    ],
+)
+async def test_a_tower_design_is_checked(api: AsyncClient, bad: dict[str, Any]) -> None:
+    pid = await new_project(api)
+    refused = await call(api, "POST", f"/projects/{pid}/towers", json={**DESIGN, **bad})
+    assert refused.status_code == 422
+
+
+async def test_special_floors_cannot_be_more_than_the_floors(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    refused = await call(
+        api,
+        "POST",
+        f"/projects/{pid}/towers",
+        json={
+            **DESIGN,
+            "floors": 2,
+            "commercial_floors": 1,
+            "service_floors": 1,
+            "refuge_floors": 1,
+        },
+    )
+    assert refused.status_code == 422
+    assert "cannot be more than" in refused.text
+    made = await tower(api, pid)
+    # The check uses the stored figures too: fewer floors than the special ones already there.
+    again = await call(api, "PATCH", f"/projects/{pid}/towers/{made['id']}", json={"floors": 2})
+    assert again.status_code == 422
+
+
+async def test_the_design_of_a_tower_is_for_those_who_manage_inventory(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    made = await tower(api, pid)
+    url = f"/projects/{pid}/towers/{made['id']}"
+    assert (await call(api, "PATCH", url, VIEWER, json={"phase": "Phase 2"})).status_code == 403
+    assert (await call(api, "PATCH", url, BETA, json={"phase": "Phase 2"})).status_code == 404
+
+
+async def test_the_area_statement_works_out_the_variance(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/area-statement"
+    line = await ok(
+        await call(
+            api, "POST", url,
+            json={"name": "Proposed FAR", "approved_sqm": "48200", "proposed_sqm": "48450.50"},
+        ),
+        201,
+    )  # fmt: skip
+    assert Decimal(line["variance_sqm"]) == Decimal("250.50")
+    open_line = await ok(
+        await call(api, "POST", url, json={"name": "Landscape", "proposed_sqm": "3500"}), 201
+    )
+    assert open_line["approved_sqm"] is None
+    assert open_line["variance_sqm"] is None
+    assert open_line["status"] == "draft"
+    assert open_line["code"] == "AR-002"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"proposed_sqm": "-1"},
+        {"approved_sqm": "-1"},
+        {"status": "final"},
+        {"name": " "},
+        {"proposed_sqm": "abc"},
+    ],
+)
+async def test_an_area_line_is_checked(api: AsyncClient, bad: dict[str, Any]) -> None:
+    pid = await new_project(api)
+    body = {"name": "Gross plot area", "proposed_sqm": "100", **bad}
+    refused = await call(api, "POST", f"/projects/{pid}/area-statement", json=body)
+    assert refused.status_code == 422
+
+
+async def test_the_area_page_follows_the_towers_and_the_statement(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/foundation-summary"
+    start = (await ok(await call(api, "GET", url)))["area"]
+    assert start["status"] == "not_started"
+    assert start["towers"] == 0
+    assert start["statement_rows"] == 0
+
+    await parcel(api, pid)  # 8500 sq m of land
+    draft = await tower(api, pid, name="A", design_status="draft")
+    await tower(api, pid, name="B")
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/towers",
+            json={"name": "Club", "floors": 2, "kind": "clubhouse"},
+        ),
+        201,
+    )  # fmt: skip
+    mid = (await ok(await call(api, "GET", url)))["area"]
+    assert mid["status"] == "in_progress"
+    assert (mid["towers"], mid["approved_towers"], mid["floors"]) == (2, 1, 20)
+    assert Decimal(mid["land_area_sqm"]) == Decimal("8500")
+
+    await call(
+        api, "PATCH", f"/projects/{pid}/towers/{draft['id']}", json={"design_status": "approved"}
+    )
+    row = await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/area-statement",
+            json={"name": "Gross plot area", "proposed_sqm": "18500", "status": "under_review"},
+        ),
+        201,
+    )  # fmt: skip
+    still = (await ok(await call(api, "GET", url)))["area"]
+    assert still["status"] == "in_progress"
+    assert (still["statement_rows"], still["approved_rows"]) == (1, 0)
+
+    changed = {"name": "Gross plot area", "proposed_sqm": "18500", "status": "approved"}
+    await ok(await call(api, "PUT", f"/projects/{pid}/area-statement/{row['id']}", json=changed))
+    unfloored = (await ok(await call(api, "GET", url)))["area"]
+    assert unfloored["status"] == "in_progress"  # the floors are not set up yet
+    assert unfloored["approved_rows"] == 1
+
+    floor = await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/floor-configuration",
+            json={"tower_id": draft["id"], "name": "Ground floor", "floor_type": "parking",
+                  "area_sqm": "1680", "status": "approved"},
+        ),
+        201,
+    )  # fmt: skip
+    assert (await ok(await call(api, "GET", url)))["area"]["status"] == "complete"
+    await ok(
+        await call(
+            api, "PUT", f"/projects/{pid}/floor-configuration/{floor['id']}",
+            json={"tower_id": draft["id"], "name": "Ground floor", "floor_type": "parking",
+                  "area_sqm": "1680", "status": "under_review"},
+        )
+    )  # fmt: skip
+    assert (await ok(await call(api, "GET", url)))["area"]["status"] == "in_progress"
+
+
+# --- floor configuration -------------------------------------------------------------------------
+
+
+def floor(tower_id: str, **over: Any) -> dict[str, Any]:
+    return {"tower_id": tower_id, "name": "Ground floor", "floor_type": "residential", **over}
+
+
+async def test_a_floor_keeps_its_use_area_height_and_flats(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    a = await tower(api, pid)
+    made = await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/floor-configuration",
+            json=floor(a["id"], area_sqm="1680.50", height_m="3.15", unit_count=8,
+                       drawing_reference="DWG-A-01"),
+        ),
+        201,
+    )  # fmt: skip
+    assert made["code"] == "FL-001"
+    assert made["tower_id"] == a["id"]
+    assert made["area_sqm"] == "1680.50"
+    assert made["height_m"] == "3.15"
+    assert made["unit_count"] == 8
+    assert made["status"] == "draft"
+    blank = await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/floor-configuration",
+            json=floor(a["id"], name="First floor", area_sqm=None, unit_count=None),
+        ),
+        201,
+    )  # fmt: skip
+    assert blank["area_sqm"] is None
+    assert blank["unit_count"] is None
+
+
+async def test_a_floor_belongs_to_a_building_of_the_same_project(api: AsyncClient) -> None:
+    pid = await new_project(api, "Cedar")
+    other = await new_project(api, "Maple")
+    theirs = await tower(api, other)
+    url = f"/projects/{pid}/floor-configuration"
+    refused = await call(api, "POST", url, json=floor(theirs["id"]))
+    assert refused.status_code == 422
+    assert "not part of this project" in refused.text
+    unknown = await call(api, "POST", url, json=floor("00000000-0000-4000-8000-000000000000"))
+    assert unknown.status_code == 422
+
+
+async def test_a_building_has_each_floor_once(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    a = await tower(api, pid)
+    b = await tower(api, pid, name="Tower B")
+    url = f"/projects/{pid}/floor-configuration"
+    first = await ok(await call(api, "POST", url, json=floor(a["id"])), 201)
+    again = await call(api, "POST", url, json=floor(a["id"], name="ground FLOOR"))
+    assert again.status_code == 422
+    assert "already has a floor called" in again.text
+    await ok(await call(api, "POST", url, json=floor(b["id"])), 201)  # another building: fine
+    second = await ok(await call(api, "POST", url, json=floor(a["id"], name="First floor")), 201)
+    clash = await call(api, "PUT", f"{url}/{second['id']}", json=floor(a["id"]))
+    assert clash.status_code == 422
+    # Saving a floor under its own name is not a clash.
+    await ok(await call(api, "PUT", f"{url}/{first['id']}", json=floor(a["id"], unit_count=6)))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"floor_type": "attic"},
+        {"name": " "},
+        {"area_sqm": "0"},
+        {"area_sqm": "12.345"},
+        {"height_m": "0"},
+        {"height_m": "31"},
+        {"unit_count": -1},
+        {"unit_count": 501},
+        {"unit_count": "many"},
+        {"status": "frozen"},
+        {"surprise": 1},
+    ],
+)
+async def test_a_floor_is_checked(api: AsyncClient, bad: dict[str, Any]) -> None:
+    pid = await new_project(api)
+    a = await tower(api, pid)
+    refused = await call(
+        api, "POST", f"/projects/{pid}/floor-configuration", json=floor(a["id"], **bad)
+    )
+    assert refused.status_code == 422
+
+
+async def test_the_area_page_counts_residential_floors_and_built_up_area(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/foundation-summary"
+    empty = (await ok(await call(api, "GET", url)))["area"]
+    assert empty["residential_floors"] == 0
+    assert Decimal(empty["built_up_sqm"]) == 0
+    assert (empty["floor_rows"], empty["approved_floor_rows"]) == (0, 0)
+
+    a = await tower(
+        api, pid
+    )  # 10 floors less podium, commercial, service and refuge: 6 residential
+    await tower(api, pid, name="Tower B", floors=8)  # 4 residential
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/towers",
+            json={"name": "Club", "floors": 2, "kind": "clubhouse"},
+        ),
+        201,
+    )  # fmt: skip
+    for name, area, status in (("G", "1680.50", "approved"), ("1", "1680.50", "draft")):
+        await ok(
+            await call(
+                api, "POST", f"/projects/{pid}/floor-configuration",
+                json=floor(a["id"], name=name, area_sqm=area, status=status),
+            ),
+            201,
+        )  # fmt: skip
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/floor-configuration",
+            json=floor(a["id"], name="Terrace"),
+        ),
+        201,
+    )  # fmt: skip
+    area = (await ok(await call(api, "GET", url)))["area"]
+    assert area["residential_floors"] == 10  # the clubhouse is not counted
+    assert Decimal(area["built_up_sqm"]) == Decimal("3361.00")
+    assert (area["floor_rows"], area["approved_floor_rows"]) == (3, 1)
+
+
+async def test_the_area_page_reads_the_gross_plot_area_and_the_building_approvals(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/foundation-summary"
+    none = (await ok(await call(api, "GET", url)))["area"]
+    assert none["gross_plot_sqm"] is None
+    assert (none["building_approvals"], none["building_approvals_approved"]) == (0, 0)
+
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/area-statement",
+            json={"name": "Net developable area", "proposed_sqm": "16200"},
+        ),
+        201,
+    )  # fmt: skip
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/area-statement",
+            json={"name": " gross PLOT area ", "proposed_sqm": "18500"},
+        ),
+        201,
+    )  # fmt: skip
+    for name, category, applicability, status in (
+        ("Building plan sanction", "building", "required", "approved"),
+        ("Commencement certificate", "building", "required", "pending"),
+        ("Optional building permit", "building", "not_required", "approved"),
+        ("Fire NOC", "fire_safety", "required", "approved"),
+    ):
+        await ok(
+            await call(
+                api, "POST", f"/projects/{pid}/approvals",
+                json={**APPROVAL, "name": name, "category": category,
+                      "applicability": applicability, "status": status},
+            ),
+            201,
+        )  # fmt: skip
+    area = (await ok(await call(api, "GET", url)))["area"]
+    assert Decimal(area["gross_plot_sqm"]) == Decimal("18500")
+    assert (area["building_approvals"], area["building_approvals_approved"]) == (2, 1)

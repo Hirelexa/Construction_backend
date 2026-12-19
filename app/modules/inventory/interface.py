@@ -66,7 +66,76 @@ async def count_parking_slots(
     )
 
 
-__all__ = ["count_parking_slots", "count_towers", "count_units"]
+@dataclass(frozen=True)
+class TowerFacts:
+    towers: int  # buildings of kind tower (a clubhouse has no design to approve)
+    approved: int
+    floors: int  # the floors of those towers, added up
+    residential_floors: int  # those floors less podium, commercial, service and refuge floors
+
+
+async def tower_facts(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> TowerFacts:
+    """How many towers the project has, how many have an approved design, and their floors."""
+    towers, approved, floors, residential = (
+        await session.execute(
+            select(
+                func.count(),
+                func.count().filter(Tower.design_status == "approved"),
+                func.coalesce(func.sum(Tower.floors), 0),
+                func.coalesce(
+                    func.sum(
+                        func.greatest(
+                            Tower.floors
+                            - Tower.podium_levels
+                            - Tower.commercial_floors
+                            - Tower.service_floors
+                            - Tower.refuge_floors,
+                            0,
+                        )
+                    ),
+                    0,
+                ),
+            ).where(
+                Tower.organization_id == organization_id,
+                Tower.project_id == project_id,
+                Tower.kind == "tower",
+            )
+        )
+    ).one()
+    return TowerFacts(
+        towers=towers,
+        approved=approved,
+        floors=int(floors),
+        residential_floors=int(residential),
+    )
+
+
+async def tower_exists(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID
+) -> bool:
+    """Whether the building belongs to this project (a floor can only be set up for one of them)."""
+    return (
+        await session.scalar(
+            select(Tower.id).where(
+                Tower.organization_id == organization_id,
+                Tower.project_id == project_id,
+                Tower.id == tower_id,
+            )
+        )
+        is not None
+    )
+
+
+__all__ = [
+    "TowerFacts",
+    "count_parking_slots",
+    "count_towers",
+    "count_units",
+    "tower_exists",
+    "tower_facts",
+]
 
 
 @dataclass(frozen=True)

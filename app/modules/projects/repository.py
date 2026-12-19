@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 from sqlalchemy import Uuid, column, func, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.modules.projects.models import Project, ProjectMembership
 
@@ -49,6 +50,28 @@ class ProjectRepository:
             select(Project).where(Project.organization_id == organization_id, Project.code == code)
         )
         return result.scalar_one_or_none()
+
+    async def next_number(self, organization_id: uuid.UUID) -> int:
+        """The number for the organization's next project: one more than the highest so far."""
+        highest = await self.session.scalar(
+            select(func.max(Project.project_number)).where(
+                Project.organization_id == organization_id
+            )
+        )
+        return (highest or 0) + 1
+
+    async def distinct_values(
+        self, organization_id: uuid.UUID, column: InstrumentedAttribute[str | None]
+    ) -> list[str]:
+        """The values of a text column already used by the organization's projects, A to Z."""
+        result = await self.session.scalars(
+            select(column)
+            .where(Project.organization_id == organization_id, column.is_not(None))
+            .distinct()
+            .order_by(column)
+            .limit(200)
+        )
+        return [value for value in result.all() if value]
 
     async def codes_like(self, organization_id: uuid.UUID, base: str) -> set[str]:
         """The codes in use that are ``base`` or ``base-<more>`` (``base`` holds no LIKE marks)."""
