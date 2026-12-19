@@ -37,6 +37,7 @@ from app.modules.outreach.router import router as outreach_router
 from app.modules.owners.router import router as owners_router
 from app.modules.partners.portal_router import router as partner_portal_router
 from app.modules.partners.router import router as partners_router
+from app.modules.planning.router import router as planning_router
 from app.modules.preferences.router import router as preferences_router
 from app.modules.projects.router import router as projects_router
 from app.modules.sales.router import router as sales_router
@@ -52,6 +53,7 @@ api_router.include_router(access_router)
 api_router.include_router(projects_router)
 api_router.include_router(foundation_router)
 api_router.include_router(inventory_router)
+api_router.include_router(planning_router)
 api_router.include_router(finance_router)
 api_router.include_router(lead_sources_router)
 api_router.include_router(org_leads_router)

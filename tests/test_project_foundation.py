@@ -203,6 +203,182 @@ async def test_records_of_one_project_stay_out_of_another(api: AsyncClient) -> N
     assert (await call(api, "DELETE", other)).status_code == 404
 
 
+async def test_planning_cost_codes_seed_and_summary(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    defaults = await ok(await call(api, "GET", f"/projects/{pid}/feasibility-scenarios/defaults"))
+    assert Decimal(defaults["saleable_area_sqft"]) == 0
+    cost_code = await ok(
+        await add(
+            api,
+            pid,
+            "cost-codes",
+            {"code": "TEST01", "name": "Temporary works", "cost_type": "direct"},
+        ),
+        201,
+    )
+    seeded = await ok(await call(api, "POST", f"/projects/{pid}/cost-codes/seed-standard"))
+    assert seeded["created"] > 0
+    repeated = await ok(await call(api, "POST", f"/projects/{pid}/cost-codes/seed-standard"))
+    listed = (await ok(await call(api, "GET", f"/projects/{pid}/cost-codes?limit=100")))["items"]
+    order = [(row["sort_order"], row["code"]) for row in listed]
+    assert order == sorted(order)
+    assert repeated["created"] == 0
+    assert repeated["skipped"] == seeded["created"]
+
+    package = await ok(
+        await add(
+            api,
+            pid,
+            "wbs-packages",
+            {"wbs_code": "1", "name": "Site preparation", "cost_code_id": cost_code["id"]},
+        ),
+        201,
+    )
+    assert package["cost_code_id"] == cost_code["id"]
+    wbs = f"/projects/{pid}/wbs-packages"
+    assert (await ok(await call(api, "GET", f"{wbs}?status=draft")))["total"] == 1
+    assert (await ok(await call(api, "GET", f"{wbs}?status=approved")))["total"] == 0
+    await ok(
+        await add(
+            api,
+            pid,
+            "schedule-activities",
+            {
+                "name": "Prepare the site",
+                "wbs_package_id": package["id"],
+                "planned_start": "2026-01-01",
+                "planned_finish": "2026-01-02",
+                "duration_days": 2,
+            },
+        ),
+        201,
+    )
+    baseline = await ok(
+        await call(
+            api,
+            "POST",
+            f"/projects/{pid}/schedule-baselines",
+            json={"version": "V1.0"},
+        ),
+        201,
+    )
+    baseline = await ok(
+        await call(api, "POST", f"/projects/{pid}/schedule-baselines/{baseline['id']}/submit")
+    )
+    assert baseline["status"] == "awaiting_approval"
+    approved = await ok(
+        await call(api, "POST", f"/projects/{pid}/schedule-baselines/{baseline['id']}/approve")
+    )
+    assert approved["status"] == "approved"
+    assert len(approved["snapshot"]["activities"]) == 1
+    commercial_rule = await ok(
+        await add(
+            api,
+            pid,
+            "commercial-rules",
+            {
+                "base_rate_per_sqft": "5000.00",
+                "components": [
+                    {
+                        "code": "GST",
+                        "label": "GST",
+                        "calc_type": "percent",
+                        "rate_or_amount": "5.00",
+                        "tax_applicability": "taxable",
+                    }
+                ],
+            },
+        ),
+        201,
+    )
+    assert commercial_rule["components"][0]["number"] == 1
+    summary = await ok(await call(api, "GET", f"/projects/{pid}/planning-summary"))
+    assert summary["construction_planning"]["records"] == 2
+    assert summary["construction_planning"]["status"] == "complete"
+    assert summary["construction_planning"]["kpis"]["activities"] == 1
+    assert summary["cost_codes_finance"]["records"] >= seeded["created"] + 1
+    assert summary["cost_codes_finance"]["kpis"]["cost_codes"] == seeded["created"] + 1
+    assert summary["property_inventory"]["status"] == "not_started"
+    assert summary["commercial_mortgage"]["status"] == "in_progress"
+    assert summary["commercial_mortgage"]["kpis"]["charge_types"] == 1
+
+
+async def test_mortgage_partial_release_updates_unit_flags(api: AsyncClient) -> None:
+    site = await inv.build_site(api, code="mortgage")
+    unit_ids = [site.units["A-0101"], site.units["A-0102"]]
+    mortgage = await ok(
+        await add(
+            api,
+            site.project,
+            "mortgages",
+            {
+                "purpose": "Construction finance",
+                "lender": "Example Bank",
+                "unit_ids": unit_ids,
+                "release_condition": "Repayment of the associated loan",
+                "status": "active",
+            },
+        ),
+        201,
+    )
+    assert set(mortgage["unit_ids"]) == set(unit_ids)
+    assert mortgage["unit_scope"] == "Tower A \u2022 2 units"
+    summary = await ok(await call(api, "GET", site.path("/planning-summary")))
+    assert summary["property_inventory"]["status"] != "not_started"
+    assert summary["property_inventory"]["kpis"]["mortgaged_units"] == 2
+    assert summary["commercial_mortgage"]["kpis"]["mortgage_blocks"] == 2
+    for unit_id in unit_ids:
+        detail = await ok(await call(api, "GET", site.path(f"/units/{unit_id}")))
+        assert detail["is_mortgaged"] is True
+        assert detail["inventory_number"] > 0
+        assert detail["mortgage_state"] == "mortgaged"
+
+    filtered = await ok(await call(api, "GET", site.path("/units?mortgage_state=mortgaged")))
+    assert set(unit_ids) <= {row["id"] for row in filtered["items"]}
+
+    released = await ok(
+        await call(
+            api,
+            "POST",
+            site.path(f"/mortgages/{mortgage['id']}/release"),
+            json={"release_date": "2026-06-01", "unit_ids": [unit_ids[0]]},
+        )
+    )
+    assert released["unit_ids"] == [unit_ids[1]]
+    first = await ok(await call(api, "GET", site.path(f"/units/{unit_ids[0]}")))
+    second = await ok(await call(api, "GET", site.path(f"/units/{unit_ids[1]}")))
+    assert first["is_mortgaged"] is False
+    assert second["is_mortgaged"] is True
+
+
+async def test_ownership_allocation_counts_its_units(api: AsyncClient) -> None:
+    site = await inv.build_site(api, code="owners")
+    body = {"name": "Landowner share", "owner_type": "landowner", "share_percent": "40.00"}
+    landowner = await ok(await add(api, site.project, "ownership-allocations", body), 201)
+    assert landowner["unit_count"] == 0
+    await ok(
+        await call(
+            api,
+            "PATCH",
+            site.path(f"/units/{site.units['A-0101']}/details"),
+            json={"allocation": "landowner"},
+        )
+    )
+    listed = await ok(await call(api, "GET", site.path("/ownership-allocations")))
+    assert listed["items"][0]["unit_count"] == 1  # no unit links yet: counted by allocation
+    unit = await ok(await call(api, "GET", site.path(f"/units/{site.units['A-0102']}")))
+    await ok(
+        await call(
+            api,
+            "PATCH",
+            site.path(f"/units/{unit['id']}"),
+            json={"ownership_allocation_id": landowner["id"], "version": unit["version"]},
+        )
+    )
+    listed = await ok(await call(api, "GET", site.path("/ownership-allocations")))
+    assert listed["items"][0]["unit_count"] == 1  # now only the linked unit
+
+
 # --- numbers and money ---------------------------------------------------------------------------
 
 

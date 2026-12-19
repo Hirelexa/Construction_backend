@@ -140,8 +140,11 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("walls_area >= 0", name="walls_area"),
         CheckConstraint("common_area >= 0", name="common_area"),
         CheckConstraint("land_share >= 0", name="land_share"),
-        CheckConstraint("allocation IN ('landowner', 'developer')", name="allocation"),
+        CheckConstraint("allocation IN ('landowner', 'developer', 'other')", name="allocation"),
         UniqueConstraint("project_id", "number", name="uq_units_project_id_number"),
+        UniqueConstraint(
+            "project_id", "inventory_number", name="uq_units_project_id_inventory_number"
+        ),
         UniqueConstraint("tower_id", "floor", "position", name="uq_units_tower_id_floor_position"),
         UniqueConstraint("id", "organization_id", name="uq_units_id_organization_id"),
         # Lets a booking prove that its unit is in the same project as the booking.
@@ -161,8 +164,20 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             ["unit_types.id", "unit_types.organization_id"],
             name="fk_units_unit_type_id_unit_types",
         ),
+        ForeignKeyConstraint(
+            ["generation_batch_id", "organization_id"],
+            ["inventory_batches.id", "inventory_batches.organization_id"],
+            name="fk_units_generation_batch_id_inventory_batches",
+            ondelete="SET NULL (generation_batch_id)",
+        ),
+        ForeignKeyConstraint(
+            ["ownership_allocation_id", "organization_id"],
+            ["ownership_allocations.id", "ownership_allocations.organization_id"],
+            name="fk_units_ownership_allocation_id_ownership_allocations",
+        ),
         Index("ix_units_project_status", "project_id", "status"),
         Index("ix_units_project_type", "project_id", "unit_type_id"),
+        Index("ix_units_project_allocation", "project_id", "allocation"),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -208,6 +223,10 @@ class Unit(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     walls_area: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     common_area: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     land_share: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    inventory_number: Mapped[int] = mapped_column(Integer)
+    plan_reference: Mapped[str | None] = mapped_column(String(60))
+    generation_batch_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    ownership_allocation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     # Whose share the flat is under the development agreement: the landowners' or the developer's.
     allocation: Mapped[str | None] = mapped_column(String(12))
     north: Mapped[str | None] = mapped_column(String(60))
@@ -464,11 +483,33 @@ class PriceConfiguration(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class PriceComponent(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "price_components"
-    __table_args__ = (Index("ix_price_components_config", "config_id"),)
+    __table_args__ = (
+        Index("ix_price_components_config", "config_id"),
+        UniqueConstraint("config_id", "number", name="uq_price_components_config_number"),
+        CheckConstraint(
+            "tax_applicability IS NULL OR tax_applicability IN "
+            "('taxable', 'exempt', 'under_assessment')",
+            name="tax_applicability",
+        ),
+        CheckConstraint(
+            "status IN ('draft', 'under_review', 'approved')",
+            name="status",
+        ),
+    )
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True
+    )
     config_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("price_configurations.id", ondelete="CASCADE"), nullable=False
     )
+    number: Mapped[int | None] = mapped_column(Integer)
+    applies_to: Mapped[str | None] = mapped_column(String(120))
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    tax_applicability: Mapped[str | None] = mapped_column(String(30))
+    approval_reference: Mapped[str | None] = mapped_column(String(80))
+    remarks: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft")
     code: Mapped[str] = mapped_column(String(40), nullable=False)
     label: Mapped[str] = mapped_column(String(120), nullable=False)
     calc_type: Mapped[str] = mapped_column(String(30), server_default="flat", default="flat")
@@ -505,6 +546,9 @@ class ConstructionMilestone(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "status IN (" + ", ".join(f"'{s}'" for s in MILESTONE_STATUSES) + ")", name="status"
         ),
         CheckConstraint("(status = 'completed') = (completed_at IS NOT NULL)", name="completed"),
+        UniqueConstraint(
+            "id", "organization_id", name="uq_construction_milestones_id_organization_id"
+        ),
         CheckConstraint(
             "trigger_type IN (" + ", ".join(f"'{t}'" for t in MILESTONE_TRIGGER_TYPES) + ")",
             name="trigger_type",

@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,6 +83,7 @@ from app.modules.inventory.schemas import (
     UnitTypeUpdate,
     UnitUpdate,
 )
+from app.modules.planning.models import OwnershipAllocation
 
 MAX_BULK = 1000
 EXPORT_MAX_ROWS = 50_000
@@ -716,6 +718,7 @@ class InventoryService:
         tower_id: uuid.UUID | None,
         type_id: uuid.UUID | None,
         floor: int | None,
+        ownership_allocation_id: uuid.UUID | None = None,
     ) -> None:
         if tower_id is not None:
             tower = await self.repo.get_tower(org, project_id, tower_id)
@@ -727,13 +730,35 @@ class InventoryService:
                 raise UnprocessableError(f"Tower {tower.name} has {tower.floors} floors.")
         if type_id is not None and await self.repo.get_unit_type(org, project_id, type_id) is None:
             raise UnprocessableError("Unknown unit type.")
+        if ownership_allocation_id is not None:
+            allocation = await self.session.scalar(
+                select(OwnershipAllocation).where(
+                    OwnershipAllocation.id == ownership_allocation_id,
+                    OwnershipAllocation.organization_id == org,
+                    OwnershipAllocation.project_id == project_id,
+                )
+            )
+            if allocation is None:
+                raise UnprocessableError("Unknown ownership allocation.")
 
     async def create_unit(
         self, ctx: AuthContext, project_id: uuid.UUID, data: UnitCreate, client: ClientInfo
     ) -> UnitDetail:
         org = await self._project(ctx, project_id)
-        await self._check_refs(org, project_id, data.tower_id, data.unit_type_id, data.floor)
-        unit = Unit(organization_id=org, project_id=project_id, **data.model_dump())
+        await self._check_refs(
+            org,
+            project_id,
+            data.tower_id,
+            data.unit_type_id,
+            data.floor,
+            data.ownership_allocation_id,
+        )
+        unit = Unit(
+            organization_id=org,
+            project_id=project_id,
+            inventory_number=await self.repo.next_inventory_number(org, project_id),
+            **data.model_dump(),
+        )
         try:
             await self.repo.add(unit)
             await self._audit(ctx, client, "Added unit", unit.number, unit.id)
@@ -763,7 +788,12 @@ class InventoryService:
         if saleable < carpet:
             raise UnprocessableError("The saleable area cannot be smaller than the carpet area.")
         await self._check_refs(
-            org, project_id, values.get("tower_id"), values.get("unit_type_id"), values.get("floor")
+            org,
+            project_id,
+            values.get("tower_id"),
+            values.get("unit_type_id"),
+            values.get("floor"),
+            values.get("ownership_allocation_id"),
         )
         money = (
             "base_rate",
@@ -805,6 +835,8 @@ class InventoryService:
         """Labels, flags, deposits, side dimensions and the associate: allowed on a booked flat."""
         org = await self._project(ctx, project_id)
         values = data.model_dump(exclude_unset=True)
+        if "is_mortgaged" in values:
+            raise UnprocessableError("Mortgage status is managed by the mortgage register.")
         associate = values.get("associate_id")
         if associate is not None and not await self.repo.active_user(org, associate):
             raise UnprocessableError("The associate is not an active user.")
@@ -1298,6 +1330,7 @@ class InventoryService:
         if create_missing:
             await self._create_missing(org, project_id, rows, towers, types, said, dry_run)
         existing = await self.repo.units_by_number(org, project_id, [r.number for _, r in rows])
+        next_inventory_number = await self.repo.next_inventory_number(org, project_id)
         seen_numbers: dict[str, int] = {}
         seen_places: dict[tuple[str, int, int], int] = {}
         created = updated = unchanged = 0
@@ -1356,9 +1389,14 @@ class InventoryService:
                 if not dry_run:
                     self.session.add(
                         Unit(
-                            organization_id=org, project_id=project_id, number=row.number, **values
+                            organization_id=org,
+                            project_id=project_id,
+                            number=row.number,
+                            inventory_number=next_inventory_number,
+                            **values,
                         )
                     )
+                next_inventory_number += 1
             elif unit.status in FROZEN:
                 skipped.append(
                     ImportIssue(
