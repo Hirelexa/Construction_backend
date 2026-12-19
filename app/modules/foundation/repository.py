@@ -187,6 +187,48 @@ class FoundationRepository:
         )
         return found is not None
 
+    async def room_name_taken(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        unit_type_id: uuid.UUID,
+        name: str,
+        *,
+        except_id: uuid.UUID | None,
+    ) -> bool:
+        room = m.RoomSchedule
+        found = await self.session.scalar(
+            select(room.id).where(
+                *_mine(room, organization_id, project_id),
+                room.unit_type_id == unit_type_id,
+                func.lower(room.name) == name.lower(),
+                room.id != except_id if except_id else true(),
+            )
+        )
+        return found is not None
+
+    async def specification_exists(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, specification_id: uuid.UUID
+    ) -> bool:
+        item = m.SpecificationItem
+        found = await self.session.scalar(
+            select(item.id).where(
+                *_mine(item, organization_id, project_id), item.id == specification_id
+            )
+        )
+        return found is not None
+
+    async def unit_types_with_rooms(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> int:
+        room = m.RoomSchedule
+        return (
+            await self.session.scalar(
+                select(func.count(func.distinct(room.unit_type_id))).where(
+                    *_mine(room, organization_id, project_id)
+                )
+            )
+            or 0
+        )
+
     async def floor_names(
         self, organization_id: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID
     ) -> set[str]:

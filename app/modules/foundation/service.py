@@ -17,10 +17,12 @@ from app.modules.foundation.catalogue import Register
 from app.modules.foundation.repository import FoundationRepository
 from app.modules.inventory.interface import (
     TowerLayout,
+    count_unit_types,
     count_units,
     tower_exists,
     tower_facts,
     tower_layout,
+    unit_type_exists,
 )
 from app.modules.projects.interface import general_missing, project_exists
 
@@ -135,6 +137,19 @@ class FoundationService:
             organization_id, project_id, data.tower_id, data.name, except_id=row_id
         ):
             raise UnprocessableError(f"That building already has a floor called {data.name}.")
+        unit_type_id = getattr(data, "unit_type_id", None)
+        if unit_type_id is not None and not await unit_type_exists(
+            self.session, organization_id, project_id, unit_type_id
+        ):
+            raise UnprocessableError("That flat type is not part of this project.")
+        if isinstance(data, s.RoomScheduleIn) and await self.repo.room_name_taken(
+            organization_id, project_id, data.unit_type_id, data.name, except_id=row_id
+        ):
+            raise UnprocessableError(f"That flat type already has a room called {data.name}.")
+        if isinstance(data, s.BoqMappingIn) and not await self.repo.specification_exists(
+            organization_id, project_id, data.specification_id
+        ):
+            raise UnprocessableError("That specification is not part of this project.")
         approval_id = getattr(data, "approval_id", None)
         if approval_id is not None and not await self.repo.approval_exists(
             organization_id, project_id, approval_id
@@ -325,6 +340,89 @@ class FoundationService:
             legal=await self._legal(organization_id, project_id),
             approvals=await self._approvals(organization_id, project_id),
             area=await self._area(organization_id, project_id),
+            design=await self._design(organization_id, project_id),
+            specifications=await self._specifications(organization_id, project_id),
+            schedules=await self._schedules(organization_id, project_id),
+        )
+
+    @staticmethod
+    def _page_status(rows: int, approved: int) -> s.PageStatus:
+        """Nothing entered yet, everything approved, or somewhere in between."""
+        return "not_started" if rows == 0 else "complete" if approved == rows else "in_progress"
+
+    async def _design(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> s.DesignSummary:
+        count, approved = self.repo.count_where, c.AreaStatus.APPROVED.value
+        deliverable, freeze = m.DesignDeliverable, m.DesignFreeze
+        deliverables = await count(deliverable, organization_id, project_id)
+        approved_deliverables = await count(
+            deliverable, organization_id, project_id, deliverable.status == approved
+        )
+        freezes = await count(freeze, organization_id, project_id)
+        approved_freezes = await count(
+            freeze, organization_id, project_id, freeze.status == approved
+        )
+        return s.DesignSummary(
+            status=self._page_status(
+                deliverables + freezes, approved_deliverables + approved_freezes
+            ),
+            deliverables=deliverables,
+            approved_deliverables=approved_deliverables,
+            freezes=freezes,
+            approved_freezes=approved_freezes,
+            unit_types=await count_unit_types(self.session, organization_id, project_id),
+            flats=await count_units(self.session, organization_id, project_id),
+        )
+
+    async def _specifications(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> s.SpecificationsSummary:
+        count, approved = self.repo.count_where, c.AreaStatus.APPROVED.value
+        item, mapping = m.SpecificationItem, m.BoqMapping
+        items = await count(item, organization_id, project_id)
+        approved_items = await count(item, organization_id, project_id, item.status == approved)
+        in_review = await count(
+            item,
+            organization_id,
+            project_id,
+            item.status == c.AreaStatus.UNDER_REVIEW.value,
+        )
+        return s.SpecificationsSummary(
+            status=self._page_status(items, approved_items),
+            groups=await count(m.SpecificationGroup, organization_id, project_id),
+            items=items,
+            approved_items=approved_items,
+            items_for_review=in_review,
+            mappings=await count(mapping, organization_id, project_id),
+            linked_mappings=await count(
+                mapping,
+                organization_id,
+                project_id,
+                mapping.status == c.BoqLinkStatus.LINKED.value,
+            ),
+        )
+
+    async def _schedules(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> s.SchedulesSummary:
+        count, approved = self.repo.count_where, c.AreaStatus.APPROVED.value
+        room, opening = m.RoomSchedule, m.OpeningSchedule
+        rooms = await count(room, organization_id, project_id)
+        approved_rooms = await count(room, organization_id, project_id, room.status == approved)
+        openings = await count(opening, organization_id, project_id)
+        approved_openings = await count(
+            opening, organization_id, project_id, opening.status == approved
+        )
+        return s.SchedulesSummary(
+            status=self._page_status(rooms + openings, approved_rooms + approved_openings),
+            unit_types=await count_unit_types(self.session, organization_id, project_id),
+            unit_types_with_rooms=await self.repo.unit_types_with_rooms(
+                organization_id, project_id
+            ),
+            rooms=rooms,
+            approved_rooms=approved_rooms,
+            openings=openings,
+            approved_openings=approved_openings,
+            flats=await count_units(self.session, organization_id, project_id),
         )
 
     async def _area(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> s.AreaSummary:

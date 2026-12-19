@@ -45,6 +45,39 @@ async def count_units(
     )
 
 
+async def count_unit_types(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> int:
+    """The flat types (2 BHK, 3 BHK ...) the project has."""
+    return (
+        await session.scalar(
+            select(func.count())
+            .select_from(UnitType)
+            .where(UnitType.organization_id == organization_id, UnitType.project_id == project_id)
+        )
+        or 0
+    )
+
+
+async def unit_type_exists(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    unit_type_id: uuid.UUID,
+) -> bool:
+    """Whether the flat type belongs to this project (a room or an opening can only use its own)."""
+    return (
+        await session.scalar(
+            select(UnitType.id).where(
+                UnitType.organization_id == organization_id,
+                UnitType.project_id == project_id,
+                UnitType.id == unit_type_id,
+            )
+        )
+        is not None
+    )
+
+
 async def count_parking_slots(
     session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
 ) -> int:
@@ -184,10 +217,12 @@ __all__ = [
     "TowerLayout",
     "count_parking_slots",
     "count_towers",
+    "count_unit_types",
     "count_units",
     "tower_exists",
     "tower_facts",
     "tower_layout",
+    "unit_type_exists",
 ]
 
 
