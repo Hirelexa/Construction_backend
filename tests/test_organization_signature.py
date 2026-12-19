@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests import finance_support as fx
 from tests.conftest import AppRole
-from tests.finance_support import ACCOUNTS, ADMIN, BETA, SALES, build, call, ok
+from tests.finance_support import ACCOUNTS, ADMIN, BETA, PM, SALES, build, call, ok
 from tests.test_organization_logo import PNG, padded, png, stored
 
 world = fx.world
@@ -113,6 +113,22 @@ async def test_only_administrators_change_it_and_finance_reads_it(
         assert (await call(api, "DELETE", SIGNATURE, who)).status_code == 403
     assert (await ok(await call(api, "GET", document, ACCOUNTS)))["name"] == "Ravi Kumar"
     assert (await call(api, "GET", document, SALES)).status_code == 403
+
+    # Managing roles is not enough: only the Administrator role itself.
+    created = await call(
+        api, "POST", "/admin/roles", ADMIN,
+        json={"name": "Role editor", "permissions": ["roles:manage", "dashboard:view"]},
+    )  # fmt: skip
+    assert created.status_code == 201, created.text
+    members = (await ok(await call(api, "GET", "/admin/users?limit=100", ADMIN)))["items"]
+    pm_id = next(m["id"] for m in members if m["email"] == PM)
+    moved = await call(
+        api, "PATCH", f"/admin/users/{pm_id}", ADMIN, json={"role_id": created.json()["id"]}
+    )
+    assert moved.status_code == 200, moved.text
+    assert (await put(api, who=PM)).status_code == 403
+    assert (await call(api, "GET", SIGNATURE, PM)).status_code == 403
+    assert (await call(api, "DELETE", SIGNATURE, PM)).status_code == 403
 
     # Another organization sees neither the signature nor the project.
     assert await ok(await call(api, "GET", SIGNATURE, BETA)) is None

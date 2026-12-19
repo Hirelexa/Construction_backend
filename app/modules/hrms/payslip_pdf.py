@@ -14,6 +14,17 @@ from app.core.pdf import PAGE_H, PAGE_W, Document, Picture
 
 _LEFT, _RIGHT, _MIDDLE = 48.0, PAGE_W - 48, 308.0
 _SOFT = 0.45
+# Every signature is drawn to fit this box, the size it has on a demand letter (140 by 40 pixels).
+_SIGN_W, _SIGN_H = 105.0, 30.0
+
+
+@dataclass(frozen=True)
+class Signatory:
+    """Who signs the payslip, with the picture of their signature."""
+
+    picture: Picture
+    name: str
+    title: str | None
 
 
 @dataclass(frozen=True)
@@ -92,8 +103,20 @@ def _table_section(
     return y
 
 
-def payslip_pdf(d: PayslipDocument, logo: Picture | None) -> bytes:
-    """Render one payslip as an A4 PDF byte string."""
+def _signature(doc: Document, y: float, signatory: Signatory) -> None:
+    """The signature from ``y`` down, then who signed, both against the right margin."""
+    pic = signatory.picture
+    width = pic.width * min(_SIGN_W / pic.width, _SIGN_H / pic.height)
+    doc.image(pic, _RIGHT - width, y, width=_SIGN_W, height=_SIGN_H)
+    who = f"{signatory.name}, {signatory.title}" if signatory.title else signatory.name
+    who = who if len(who) <= 100 else f"{who[:97]}..."
+    doc.text(_RIGHT, y + _SIGN_H + 11, who, size=9, align="right")
+
+
+def payslip_pdf(
+    d: PayslipDocument, logo: Picture | None, signatory: Signatory | None = None
+) -> bytes:
+    """Render one payslip as an A4 PDF byte string. Without a signatory there is room to sign."""
     doc = Document()
 
     y = 44.0
@@ -202,9 +225,11 @@ def payslip_pdf(d: PayslipDocument, logo: Picture | None) -> bytes:
     doc.text(_LEFT, y, "Net pay (Gross earnings - Total deductions)", size=10.5, bold=True)
     doc.text(_RIGHT, y, inr(d.net_pay), size=11, bold=True, align="right")
 
-    y = max(y + 44, PAGE_H - 96)
+    y = max(y + 30, PAGE_H - 110)
     company = d.company if len(d.company) <= 60 else f"{d.company[:57]}..."
-    doc.text(_LEFT, y + 36, "This is a computer-generated payslip.", size=8.5, grey=_SOFT)
+    doc.text(_LEFT, y + 62, "This is a computer-generated payslip.", size=8.5, grey=_SOFT)
     doc.text(_RIGHT, y, f"For {company}", size=9, grey=_SOFT, align="right")
-    doc.text(_RIGHT, y + 36, "Authorised signatory", bold=True, align="right")
+    if signatory is not None:
+        _signature(doc, y + 7, signatory)
+    doc.text(_RIGHT, y + 62, "Authorised signatory", bold=True, align="right")
     return doc.render()

@@ -5,17 +5,19 @@ import re
 import zipfile
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.core.pdf import picture
-from app.modules.hrms.payslip_pdf import PayslipDocument, payslip_pdf
+from app.modules.hrms.payslip_pdf import PayslipDocument, Signatory, payslip_pdf
 from tests.support import GOOD_PASSWORD
 from tests.test_hrms_ops_api import BASE, create_project, sign_in
 from tests.test_hrms_ops_api import client as hrms_client
-from tests.test_organization_logo import PNG
+from tests.test_organization_logo import PNG, png, stored
 
 client = hrms_client
 
@@ -77,6 +79,17 @@ def test_payslip_pdf_layout_with_and_without_logo() -> None:
     pdf_branded = payslip_pdf(doc, logo)
     _check_pdf(pdf_branded)
     assert logo.data in pdf_branded
+
+    # The signature is fitted to its box against the right margin, above who signed.
+    sign = picture(png(400, 100), "image/png")
+    assert sign is not None
+    pdf_signed = payslip_pdf(doc, logo, Signatory(sign, "Ravi Kumar", "Director"))
+    _check_pdf(pdf_signed)
+    assert b"q 105.00 0 0 26.25 442.00 " in pdf_signed
+    assert b"(Ravi Kumar, Director)" in pdf_signed
+    assert b"Authorised signatory" in pdf_signed
+    long = payslip_pdf(doc, None, Signatory(sign, "R" * 120, None))
+    assert b"(" + b"R" * 97 + b"...)" in long
 
 
 async def _invite_and_accept(
@@ -278,3 +291,90 @@ async def test_enriched_payslips_and_pdf_zip_downloads(
         await client.get(f"{BASE}/payroll/runs/{run_id}/payslips/{my_slip['id']}/pdf")
     ).status_code == 404
     assert (await client.get(f"{BASE}/payroll/runs/{run_id}/payslips/zip")).status_code == 404
+
+
+async def test_payslips_carry_the_signature(
+    client: AsyncClient, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    app = client._transport.app  # type: ignore[attr-defined]
+    assert isinstance(app, FastAPI)
+    app.state.settings = app.state.settings.model_copy(update={"storage_dir": str(tmp_path)})
+    admin = dict(client.headers)
+
+    employee, employee_token = await _invite_and_accept(
+        client,
+        full_name="Mahesh P",
+        email="mahesh@acme.test",
+        role_name="Employee",
+        designation="Project Engineer",
+        caplog=caplog,
+    )
+    structure = await client.post(
+        f"{BASE}/payroll/structures",
+        json={
+            "employee_id": employee["id"],
+            "employee_code": employee["employee_code"],
+            "employee_name": employee["full_name"],
+            "basic_pay": "30000.00",
+            "effective_from": "2026-11-01",
+        },
+    )
+    assert structure.status_code == 201, structure.text
+    run = await client.post(f"{BASE}/payroll/runs", json={"pay_month": "2026-11-01"})
+    assert run.status_code == 201, run.text
+    run_url = f"{BASE}/payroll/runs/{run.json()['id']}"
+    slip_id = (await client.get(f"{run_url}/payslips")).json()["items"][0]["id"]
+    who = b"(Ravi Kumar, Director)"
+
+    async def pdf(url: str, **params: str) -> bytes:
+        response = await client.get(url, params=params)
+        assert response.status_code == 200, response.text
+        _check_pdf(response.content)
+        return response.content
+
+    async def zipped(**params: str) -> bytes:
+        response = await client.get(f"{run_url}/payslips/zip", params=params)
+        assert response.status_code == 200, response.text
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            return archive.read(archive.namelist()[0])
+
+    # No signature yet: the payslip is still made.
+    assert (await client.get(f"{BASE}/payroll/signatory")).json() is None
+    assert who not in await pdf(f"{run_url}/payslips/{slip_id}/pdf")
+
+    saved = await client.put(
+        "/api/v1/organization/signature",
+        data={"name": "Ravi Kumar", "title": "Director"},
+        files={"file": ("sign.png", PNG, "image/png")},
+    )
+    assert saved.status_code == 204, saved.text
+    signatory = await client.get(f"{BASE}/payroll/signatory")
+    assert signatory.json() == {"name": "Ravi Kumar", "title": "Director"}
+
+    # A draft is signed too, unless asked not to be.
+    assert who in await pdf(f"{run_url}/payslips/{slip_id}/pdf")
+    assert who in await zipped()
+    assert who not in await pdf(f"{run_url}/payslips/{slip_id}/pdf", signed="false")
+    assert who not in await zipped(signed="false")
+
+    assert (await client.patch(run_url, json={"status": "approved"})).status_code == 200
+    assert who in await pdf(f"{run_url}/payslips/{slip_id}/pdf")
+    assert who in await zipped()
+    assert who not in await pdf(f"{run_url}/payslips/{slip_id}/pdf", signed="false")
+    assert who not in await zipped(signed="false")
+
+    # The employee's own copy is signed, but who signs is only told to payroll.
+    client.headers.update({"Authorization": f"Bearer {employee_token}"})
+    assert who in await pdf(f"{BASE}/me/payslips/{slip_id}/pdf")
+    assert (await client.get(f"{BASE}/payroll/signatory")).status_code == 403
+
+    # Another organization does not see it.
+    client.headers.update(admin)
+    client.headers.update(await sign_in(client, "admin@beta.test"))
+    assert (await client.get(f"{BASE}/payroll/signatory")).json() is None
+
+    # The file is gone: the payslip is made without it.
+    client.headers.update(admin)
+    for path in stored(tmp_path):
+        path.unlink()
+    assert who not in await pdf(f"{run_url}/payslips/{slip_id}/pdf")
