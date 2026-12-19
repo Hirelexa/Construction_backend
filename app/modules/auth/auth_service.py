@@ -64,13 +64,16 @@ class AuthContext:
 
     user: User
     organization: Organization
+    organization_id: uuid.UUID
+    actor_id: uuid.UUID
+    actor_label: str
     permissions: frozenset[str]
     session_id: uuid.UUID
     account: Account | None = None
 
     def audit(self, *, ip: str | None = None, request_id: str | None = None) -> AuditContext:
         return AuditContext(
-            actor_label=self.user.name, actor_id=self.user.id, ip=ip, request_id=request_id
+            actor_label=self.actor_label, actor_id=self.actor_id, ip=ip, request_id=request_id
         )
 
 
@@ -358,6 +361,9 @@ class AuthService:
         return AuthContext(
             user=user,
             organization=organization,
+            organization_id=organization.id,
+            actor_id=user.id,
+            actor_label=user.name,
             permissions=resolve_permissions(user.role) if user.role is not None else frozenset(),
             session_id=claims.session_id,
             account=account,
@@ -426,6 +432,9 @@ class AuthService:
             context=AuthContext(
                 user=user,
                 organization=organization,
+                organization_id=organization.id,
+                actor_id=user.id,
+                actor_label=user.name,
                 permissions=resolve_permissions(user.role)
                 if user.role is not None
                 else frozenset(),

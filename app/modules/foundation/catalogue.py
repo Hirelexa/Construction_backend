@@ -114,6 +114,35 @@ FLOOR_CONFIGURATION = Register(
     "status",
 )
 
+TEAM_ROLES = Register(
+    "team-roles",
+    "team role",
+    m.TeamRole,
+    s.TeamRoleIn,
+    s.TeamRoleOut,
+    ("name", "department"),
+    None,
+    numbered=False,
+)
+TEAM_MEMBERS = Register(
+    "team-members",
+    "team member",
+    m.TeamMember,
+    s.TeamMemberIn,
+    s.TeamMemberOut,
+    ("access_scope", "responsibilities"),
+    "status",
+)
+TEAM_RESPONSIBILITIES = Register(
+    "team-responsibilities",
+    "responsibility",
+    m.TeamResponsibility,
+    s.TeamResponsibilityIn,
+    s.TeamResponsibilityOut,
+    ("process", "area"),
+    None,
+)
+
 REGISTERS = (
     PARCELS,
     OWNERS,
@@ -125,4 +154,7 @@ REGISTERS = (
     FOLLOW_UPS,
     AREA_STATEMENT,
     FLOOR_CONFIGURATION,
+    TEAM_ROLES,
+    TEAM_MEMBERS,
+    TEAM_RESPONSIBILITIES,
 )

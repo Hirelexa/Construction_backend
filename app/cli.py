@@ -92,6 +92,7 @@ from app.modules.notifications.maintenance import purge_old_notifications
 from app.modules.outreach.dispatcher import Dispatcher
 from app.modules.owners.maintenance import purge_deleted, scan_pending
 from app.modules.sales.interface import visits_soon
+from app.modules.workflows.interface import escalate_overdue
 
 DEV_ORGANIZATION = "Demo Constructions"
 DEV_EMAIL = "admin@demo.test"
@@ -514,7 +515,9 @@ async def notify_due(settings: Settings) -> str:
     try:
         async with create_session_factory(engine)() as session:
             made = await notify_due_reminders(session)
-        return "Created " + ", ".join(f"{n} {kind}" for kind, n in made.items()) + "."
+            late = await escalate_overdue(session)
+        created = "Created " + ", ".join(f"{n} {kind}" for kind, n in made.items()) + "."
+        return f"{created} Escalated {late} overdue approval(s)."
     finally:
         await engine.dispose()
 

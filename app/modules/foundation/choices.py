@@ -152,3 +152,8 @@ class FloorType(StrEnum):
     REFUGE = "refuge"
     AMENITY = "amenity"
     TERRACE = "terrace"
+
+
+class TeamMemberStatus(StrEnum):
+    ACTIVE = "active"
+    INACTIVE = "inactive"
