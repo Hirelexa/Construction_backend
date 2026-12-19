@@ -1,7 +1,7 @@
 """Business rules and transaction boundaries (commit happens here, once per use case)."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
@@ -25,7 +25,21 @@ from app.modules.inventory.interface import count_units, tower_exists, tower_fac
 from app.modules.projects.interface import general_missing, project_exists
 
 NUMBER_ATTEMPTS = 4
+
+# Called before a change is committed: (what happened, which record, its id).
+AuditHook = Callable[[str, str, uuid.UUID], Awaitable[None]]
 _DONE = (c.ReviewStatus.VERIFIED.value, c.ReviewStatus.APPROVED.value)
+
+
+def _describe(row: Any) -> str:
+    """What a record is called in the audit log."""
+    if isinstance(row, m.TeamRole):
+        return str(row.name)
+    if isinstance(row, m.TeamResponsibility):
+        return str(row.process)
+    if isinstance(row, m.TeamMember):
+        return f"TM-{row.number:03d}"
+    return ""
 
 
 def _plain(data: s.RegisterIn) -> dict[str, Any]:
@@ -198,6 +212,7 @@ class FoundationService:
         organization_id: uuid.UUID,
         project_id: uuid.UUID,
         data: s.RegisterIn,
+        audit: AuditHook | None = None,
     ) -> Any:
         await self._check_project(organization_id, project_id)
         await self._check_links(organization_id, project_id, data, row_id=None)
@@ -212,6 +227,8 @@ class FoundationService:
             row = reg.model(organization_id=organization_id, project_id=project_id, **values)
             try:
                 await self.repo.add(row)
+                if audit is not None:
+                    await audit(f"Added {reg.label}", _describe(row), row.id)
                 await self.session.commit()
             except IntegrityError:
                 # Two records added at once can pick the same number: the loser asks again.
@@ -230,11 +247,14 @@ class FoundationService:
         project_id: uuid.UUID,
         row_id: uuid.UUID,
         data: s.RegisterIn,
+        audit: AuditHook | None = None,
     ) -> Any:
         row = await self._row(reg, organization_id, project_id, row_id)
         await self._check_links(organization_id, project_id, data, row_id=row_id)
         for field, value in _plain(data).items():
             setattr(row, field, value)
+        if audit is not None:
+            await audit(f"Changed {reg.label}", _describe(row), row.id)
         await self.session.commit()
         await self.session.refresh(row)
         return row
@@ -245,6 +265,7 @@ class FoundationService:
         organization_id: uuid.UUID,
         project_id: uuid.UUID,
         row_id: uuid.UUID,
+        audit: AuditHook | None = None,
     ) -> None:
         row = await self._row(reg, organization_id, project_id, row_id)
         if isinstance(row, m.LandParcel):
@@ -267,6 +288,8 @@ class FoundationService:
             organization_id, project_id, row_id
         ):
             raise ConflictError("Some people report to this person. Change that first.")
+        if audit is not None:
+            await audit(f"Removed {reg.label}", _describe(row), row.id)
         await self.repo.delete(row)
         await self.session.commit()
 

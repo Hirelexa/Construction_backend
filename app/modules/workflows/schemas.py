@@ -105,6 +105,7 @@ class LevelIn(Input):
     name: Req80
     approver_role_id: uuid.UUID
     alternate_role_id: uuid.UUID | None = None
+    alternate_employee_id: uuid.UUID | None = None
     condition: Opt200 = None
     escalation_hours: Annotated[int, Field(ge=1, le=720)] | None = None
     comment_required: bool = False
@@ -119,6 +120,7 @@ class LevelOut(BaseModel):
     name: str
     approver_role_id: uuid.UUID
     alternate_role_id: uuid.UUID | None
+    alternate_employee_id: uuid.UUID | None
     condition: str | None
     escalation_hours: int | None
     comment_required: bool

@@ -103,6 +103,11 @@ class ApprovalLevel(_Row):
         ),
         _role_fk("approval_levels", "approver_role_id"),
         _role_fk("approval_levels", "alternate_role_id"),
+        ForeignKeyConstraint(
+            ["alternate_employee_id", "organization_id"],
+            ["employees.id", "employees.organization_id"],
+            name="fk_approval_levels_alternate_employee_id_employees",
+        ),
         UniqueConstraint("workflow_id", "level_order", name="uq_approval_levels_workflow_order"),
         CheckConstraint("level_order BETWEEN 1 AND 20", name="level_order"),
         CheckConstraint(
@@ -112,6 +117,9 @@ class ApprovalLevel(_Row):
         CheckConstraint(
             "alternate_role_id IS NULL OR alternate_role_id <> approver_role_id", name="alternate"
         ),
+        CheckConstraint(
+            "alternate_role_id IS NULL OR alternate_employee_id IS NULL", name="alternate_one"
+        ),
     )
 
     workflow_id: Mapped[uuid.UUID] = mapped_column(Uuid)
@@ -119,6 +127,7 @@ class ApprovalLevel(_Row):
     name: Mapped[str] = mapped_column(String(80))
     approver_role_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     alternate_role_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    alternate_employee_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     condition: Mapped[str | None] = mapped_column(String(200))
     escalation_hours: Mapped[int | None] = mapped_column(Integer)
     comment_required: Mapped[bool] = mapped_column(Boolean, server_default="false")

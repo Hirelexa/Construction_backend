@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.foundation.interface import team_role_exists, team_role_names, team_role_users
+from app.modules.hrms.interface import employee_briefs, employee_user_ids
 from app.modules.notifications.interface import notify
 from app.modules.projects.interface import project_exists
 from app.modules.workflows import choices as c
@@ -246,6 +247,11 @@ class WorkflowService:
     ) -> list[s.LevelOut]:
         workflows = {w.id: w for w in await self.repo.workflows(organization_id, project_id)}
         names = await team_role_names(self.session, organization_id, project_id)
+        people = await employee_briefs(
+            self.session,
+            organization_id,
+            {r.alternate_employee_id for r in rows if r.alternate_employee_id},
+        )
         outs: list[s.LevelOut] = []
         for row in rows:
             out = s.LevelOut.model_validate(row)
@@ -257,6 +263,8 @@ class WorkflowService:
             out.approver_name = names.get(row.approver_role_id)
             if row.alternate_role_id:
                 out.alternate_name = names.get(row.alternate_role_id)
+            elif row.alternate_employee_id and row.alternate_employee_id in people:
+                out.alternate_name = people[row.alternate_employee_id].name
             outs.append(out)
         return outs
 
@@ -310,10 +318,28 @@ class WorkflowService:
                 raise UnprocessableError("A role you chose is not part of this project's team.")
         if data.alternate_role_id == data.approver_role_id:
             raise UnprocessableError("The alternate approver must be a different role.")
+        if data.alternate_employee_id is not None:
+            await self._check_alternate_person(organization_id, data)
         if await self.repo.level_taken(
             data.workflow_id, data.level_order, except_id=row.id if row else None
         ):
             raise UnprocessableError(f"This workflow already has a level {data.level_order}.")
+
+    async def _check_alternate_person(self, organization_id: uuid.UUID, data: s.LevelIn) -> None:
+        """A named alternate must be a current employee with a login, and replaces the alternate
+        role rather than adding to it."""
+        employee_id = data.alternate_employee_id
+        if employee_id is None:
+            return
+        if data.alternate_role_id is not None:
+            raise UnprocessableError("Choose an alternate role or a person, not both.")
+        person = (await employee_briefs(self.session, organization_id, {employee_id})).get(
+            employee_id
+        )
+        if person is None or not person.active:
+            raise UnprocessableError("That employee was not found, or has left.")
+        if employee_id not in await employee_user_ids(self.session, organization_id, {employee_id}):
+            raise UnprocessableError(f"{person.name} has no login, so cannot approve requests.")
 
     async def create_level(
         self,
@@ -412,6 +438,13 @@ class WorkflowService:
                 if level.alternate_role_id:
                     roles.add(level.alternate_role_id)
         users = await team_role_users(self.session, organization_id, project_id, roles)
+        alternates = {
+            lv.alternate_employee_id
+            for lv in levels.values()
+            if lv.alternate_employee_id is not None
+        }
+        alternate_names = await employee_briefs(self.session, organization_id, alternates)
+        alternate_logins = await employee_user_ids(self.session, organization_id, alternates)
         now = _now()
         outs: list[s.RequestOut] = []
         for row in rows:
@@ -428,6 +461,12 @@ class WorkflowService:
                 eligible: set[uuid.UUID] = set()
                 for role_id in held:
                     eligible |= users.get(role_id, set())
+                person = level.alternate_employee_id
+                if person is not None:
+                    if person in alternate_names:
+                        out.approvers.append(alternate_names[person].name)
+                    if person in alternate_logins:
+                        eligible.add(alternate_logins[person])
                 out.can_decide = user_id in eligible and user_id != row.submitted_by
                 out.overdue = row.due_at is not None and row.due_at < now
             mine = row.submitted_by == user_id
@@ -482,7 +521,13 @@ class WorkflowService:
         if level.alternate_role_id:
             held.add(level.alternate_role_id)
         users = await team_role_users(self.session, organization_id, project_id, held)
-        return set().union(*users.values()) if users else set()
+        found: set[uuid.UUID] = set().union(*users.values()) if users else set()
+        if level.alternate_employee_id is not None:
+            logins = await employee_user_ids(
+                self.session, organization_id, {level.alternate_employee_id}
+            )
+            found |= set(logins.values())
+        return found
 
     def _action(
         self,
