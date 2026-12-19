@@ -171,6 +171,38 @@ class TowerOut(BaseModel):
     lift_configuration: str | None
     construction_sequence: int | None
     design_status: str
+    site_x_m: Decimal | None
+    site_y_m: Decimal | None
+    site_rotation: int
+
+
+class TowerPlace(Strict):
+    """Where one building stands on the site plan. No coordinates put it back to the automatic
+    placement."""
+
+    tower_id: uuid.UUID
+    x_m: Annotated[Decimal, Field(ge=-2000, le=2000, max_digits=7, decimal_places=2)] | None = None
+    y_m: Annotated[Decimal, Field(ge=-2000, le=2000, max_digits=7, decimal_places=2)] | None = None
+    rotation: Literal[0, 90, 180, 270] = 0
+
+    @model_validator(mode="after")
+    def _both_or_neither(self) -> Self:
+        if (self.x_m is None) != (self.y_m is None):
+            raise ValueError("Give both coordinates of a building, or neither")
+        return self
+
+
+class SiteLayoutSet(Strict):
+    """The site plan of the project: where its buildings stand, all saved together."""
+
+    towers: Annotated[list[TowerPlace], Field(min_length=1, max_length=200)]
+
+    @model_validator(mode="after")
+    def _once_each(self) -> Self:
+        ids = [t.tower_id for t in self.towers]
+        if len(set(ids)) != len(ids):
+            raise ValueError("A building appears more than once")
+        return self
 
 
 class UnitTypeOut(BaseModel):

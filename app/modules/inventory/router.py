@@ -51,6 +51,7 @@ from app.modules.inventory.schemas import (
     ParkingSlotDetails,
     ParkingSlotOut,
     ParkingSlotUpdate,
+    SiteLayoutSet,
     StatsOut,
     StructureGenerate,
     StructureGenerated,
@@ -456,6 +457,18 @@ async def create_tower(
     client: ClientDep,
 ) -> TowerOut:
     return await service.create_tower(auth, project_id, data, client)
+
+
+@router.put("/towers/layout", response_model=list[TowerOut], dependencies=[Manager])
+async def set_site_layout(
+    project_id: uuid.UUID,
+    data: SiteLayoutSet,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> list[TowerOut]:
+    """Where the buildings stand on the site plan, saved together."""
+    return await service.set_site_layout(auth, project_id, data, client)
 
 
 @router.put(

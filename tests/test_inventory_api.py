@@ -1665,3 +1665,75 @@ async def test_a_broken_parameter_file_says_where(
 async def test_another_organizations_flat_has_no_floor_plan(api: AsyncClient, site: Site) -> None:
     response = await call(api, "GET", site.path(f"/units/{site.units['A-0101']}/floor-plan"), BETA)
     assert response.status_code == 404
+
+
+async def test_the_buildings_are_placed_on_the_site_plan_all_together(
+    api: AsyncClient, site: Site
+) -> None:
+    a, b = site.towers["A"], site.towers["B"]
+    plan = {
+        "towers": [
+            {"tower_id": a, "x_m": "12.50", "y_m": "-30", "rotation": 90},
+            {"tower_id": b, "x_m": "-40", "y_m": "15.25"},
+        ]
+    }
+    placed = {
+        t["name"]: t
+        for t in await ok(await call(api, "PUT", site.path("/towers/layout"), json=plan))
+    }
+    assert (placed["A"]["site_x_m"], placed["A"]["site_y_m"], placed["A"]["site_rotation"]) == (
+        "12.50", "-30.00", 90,
+    )  # fmt: skip
+    assert (placed["B"]["site_x_m"], placed["B"]["site_rotation"]) == ("-40.00", 0)
+    structure = await ok(await call(api, "GET", site.path("/structure")))
+    assert {t["name"]: t["site_x_m"] for t in structure["towers"]} == {"A": "12.50", "B": "-40.00"}
+
+    # A building given no coordinates goes back to the automatic placement, and loses its turn.
+    reset = {"towers": [{"tower_id": a, "rotation": 180}]}
+    again = {
+        t["name"]: t
+        for t in await ok(await call(api, "PUT", site.path("/towers/layout"), json=reset))
+    }
+    assert (again["A"]["site_x_m"], again["A"]["site_y_m"], again["A"]["site_rotation"]) == (
+        None, None, 0,
+    )  # fmt: skip
+    assert again["B"]["site_x_m"] == "-40.00"  # not named, so left where it was
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"x_m": "10"},
+        {"y_m": "10"},
+        {"x_m": "2001", "y_m": "0"},
+        {"x_m": "0", "y_m": "-2001"},
+        {"x_m": "0", "y_m": "0", "rotation": 45},
+        {"x_m": "0.123", "y_m": "0"},
+    ],
+)
+async def test_a_site_position_is_checked(
+    api: AsyncClient, site: Site, bad: dict[str, Any]
+) -> None:
+    body = {"towers": [{"tower_id": site.towers["A"], **bad}]}
+    assert (await call(api, "PUT", site.path("/towers/layout"), json=body)).status_code == 422
+
+
+async def test_the_site_plan_only_takes_the_buildings_of_the_project_once_each(
+    api: AsyncClient, site: Site
+) -> None:
+    a = site.towers["A"]
+    here = {"x_m": "1", "y_m": "1"}
+    for towers in (
+        [{"tower_id": a, **here}, {"tower_id": a, **here}],
+        [{"tower_id": str(uuid.uuid4()), **here}],
+        [],
+    ):
+        response = await call(api, "PUT", site.path("/towers/layout"), json={"towers": towers})
+        assert response.status_code == 422
+    one = {"towers": [{"tower_id": a, **here}]}
+    for who in (SALES, VIEWER):
+        assert (
+            await call(api, "PUT", site.path("/towers/layout"), who, json=one)
+        ).status_code == 403
+    assert (await call(api, "PUT", site.path("/towers/layout"), None, json=one)).status_code == 401
+    assert (await call(api, "PUT", site.path("/towers/layout"), BETA, json=one)).status_code == 404

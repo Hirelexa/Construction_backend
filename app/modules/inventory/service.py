@@ -61,6 +61,7 @@ from app.modules.inventory.schemas import (
     ParkingSlotOut,
     ParkingSlotUpdate,
     PriceBreakup,
+    SiteLayoutSet,
     SkippedUnit,
     StatRow,
     StatsOut,
@@ -265,6 +266,31 @@ class InventoryService:
         return await self._save_structure(
             ctx, client, tower, TowerOut, f"Edited tower {tower.name}"
         )
+
+    async def set_site_layout(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        data: SiteLayoutSet,
+        client: ClientInfo,
+    ) -> list[TowerOut]:
+        """Save where the buildings of the project stand on the site plan, all in one go. Every
+        building must be one of this project's; one given no coordinates goes back to the 3D
+        view's own placement."""
+        org = await self._project(ctx, project_id)
+        towers = {t.id: t for t in await self.repo.towers(org, project_id)}
+        for place in data.towers:
+            if place.tower_id not in towers:
+                raise UnprocessableError("A building in the layout is not part of this project.")
+        for place in data.towers:
+            tower = towers[place.tower_id]
+            cents = Decimal("0.01")
+            tower.site_x_m = None if place.x_m is None else place.x_m.quantize(cents)
+            tower.site_y_m = None if place.y_m is None else place.y_m.quantize(cents)
+            tower.site_rotation = place.rotation if place.x_m is not None else 0
+        await self._audit(ctx, client, "Arranged the buildings on the site plan")
+        await self.session.commit()
+        return [TowerOut.model_validate(t) for t in towers.values()]
 
     async def set_tower_parking(
         self,

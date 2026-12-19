@@ -61,6 +61,13 @@ class Tower(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="design_floors",
         ),
         CheckConstraint("floor_height_m > 0 AND building_height_m > 0", name="design_heights"),
+        CheckConstraint(
+            "(site_x_m IS NULL) = (site_y_m IS NULL) AND "
+            "(site_x_m IS NULL OR (site_x_m BETWEEN -2000 AND 2000 "
+            "AND site_y_m BETWEEN -2000 AND 2000))",
+            name="site_position",
+        ),
+        CheckConstraint("site_rotation IN (0, 90, 180, 270)", name="site_rotation"),
         UniqueConstraint("project_id", "name", name="uq_towers_project_id_name"),
         UniqueConstraint("id", "organization_id", name="uq_towers_id_organization_id"),
         ForeignKeyConstraint(
@@ -92,6 +99,11 @@ class Tower(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     lift_configuration: Mapped[str | None] = mapped_column(String(80))
     construction_sequence: Mapped[int | None] = mapped_column(SmallInteger)
     design_status: Mapped[str] = mapped_column(String(20), server_default="draft", default="draft")
+    # Where the building stands on the site plan, in metres from the middle of the site, and which
+    # way it is turned. Both coordinates or neither: with none, the 3D view places it itself.
+    site_x_m: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
+    site_y_m: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
+    site_rotation: Mapped[int] = mapped_column(SmallInteger, server_default="0", default=0)
 
 
 class UnitType(UUIDPrimaryKeyMixin, TimestampMixin, Base):
