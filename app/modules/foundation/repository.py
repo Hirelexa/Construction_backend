@@ -187,6 +187,18 @@ class FoundationRepository:
         )
         return found is not None
 
+    async def floor_names(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID
+    ) -> set[str]:
+        """The names (lower case) of the floors already set up for a building."""
+        floor = m.FloorConfiguration
+        rows = await self.session.scalars(
+            select(floor.name).where(
+                *_mine(floor, organization_id, project_id), floor.tower_id == tower_id
+            )
+        )
+        return {name.lower() for name in rows}
+
     async def gross_plot_sqm(
         self, organization_id: uuid.UUID, project_id: uuid.UUID
     ) -> Decimal | None:

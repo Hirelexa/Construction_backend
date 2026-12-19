@@ -133,6 +133,19 @@ for _register in REGISTERS:
     _add_register_routes(_register)
 
 
+@router.post(
+    "/{project_id}/floor-configuration/generate",
+    response_model=s.FloorGenerateOut,
+    dependencies=[Manager],
+    responses={409: {"model": ErrorResponse}},
+)
+async def generate_floors(
+    project_id: uuid.UUID, data: s.FloorGenerateIn, service: ServiceDep, auth: CurrentAuth
+) -> s.FloorGenerateOut:
+    """Create a record for each floor of a building from its design; floors already there stay."""
+    return await service.generate_floors(auth.organization.id, project_id, data)
+
+
 @router.get(
     "/{project_id}/land-allocation",
     response_model=s.LandAllocationOut | None,

@@ -955,3 +955,138 @@ async def test_the_area_page_reads_the_gross_plot_area_and_the_building_approval
     area = (await ok(await call(api, "GET", url)))["area"]
     assert Decimal(area["gross_plot_sqm"]) == Decimal("18500")
     assert (area["building_approvals"], area["building_approvals_approved"]) == (2, 1)
+
+
+# --- Floor configuration: the floors of a building from its design --------------------------------
+
+
+async def generate_floors(
+    api: AsyncClient, pid: str, tower_id: str, who: str | None = ADMIN
+) -> Response:
+    return await call(
+        api, "POST", f"/projects/{pid}/floor-configuration/generate", who,
+        json={"tower_id": tower_id},
+    )  # fmt: skip
+
+
+async def test_the_floors_of_a_building_are_made_from_its_design(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    a = await tower(api, pid)
+    made = await ok(await generate_floors(api, pid, a["id"]))
+    assert (made["created"], made["skipped"]) == (10, 0)
+    rows = made["rows"]
+    assert [r["name"] for r in rows] == [f"Floor {n}" for n in range(1, 11)]
+    assert [r["code"] for r in rows] == [f"FL-{n:03d}" for n in range(1, 11)]
+    types = [r["floor_type"] for r in rows]
+    # One podium and one commercial floor at the base, one service floor on top, one refuge floor
+    # in between, and the rest residential.
+    assert types[0] == "podium"
+    assert types[1] == "commercial"
+    assert types[9] == "service"
+    assert types.count("refuge") == 1
+    assert types.count("residential") == 6
+    # The height of a floor is the one set for the tower; nothing is invented for the rest.
+    assert {r["height_m"] for r in rows} == {"3.15"}
+    assert {r["status"] for r in rows} == {"draft"}
+    assert all(r["area_sqm"] is None and r["drawing_reference"] is None for r in rows)
+    # No flats are set up yet, so a floor's flats are not known.
+    assert all(r["unit_count"] is None for r in rows)
+    listed = await ok(await call(api, "GET", f"/projects/{pid}/floor-configuration?limit=100"))
+    assert listed["total"] == 10
+
+
+async def test_making_the_floors_again_leaves_the_ones_already_there(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    a = await tower(api, pid, floors=4, podium_levels=0, commercial_floors=0, refuge_floors=0)
+    url = f"/projects/{pid}/floor-configuration"
+    first = await ok(await generate_floors(api, pid, a["id"]))
+    assert first["created"] == 4
+    row = first["rows"][1]
+    await ok(
+        await call(
+            api, "PUT", f"{url}/{row['id']}",
+            json=floor(a["id"], name="Floor 2", floor_type="amenity", area_sqm="900.00",
+                       status="approved"),
+        )
+    )  # fmt: skip
+    # A floor that was removed comes back; the others are not touched, and nothing is doubled.
+    removed = first["rows"][3]
+    assert (await call(api, "DELETE", f"{url}/{removed['id']}")).status_code == 204
+    again = await ok(await generate_floors(api, pid, a["id"]))
+    assert (again["created"], again["skipped"]) == (1, 3)
+    assert again["rows"][0]["name"] == "Floor 4"
+    kept = await ok(await call(api, "GET", f"{url}?limit=100"))
+    assert kept["total"] == 4
+    second = next(r for r in kept["items"] if r["name"] == "Floor 2")
+    assert second["floor_type"] == "amenity"
+    assert second["area_sqm"] == "900.00"
+    assert second["status"] == "approved"
+
+
+async def test_a_floor_takes_the_height_of_the_building_when_none_is_set(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    a = await tower(api, pid, floors=10, floor_height_m=None, building_height_m="32")
+    made = await ok(await generate_floors(api, pid, a["id"]))
+    assert {r["height_m"] for r in made["rows"]} == {"3.20"}
+    plain = await tower(api, pid, name="Tower B", floor_height_m=None, building_height_m=None)
+    blank = await ok(await generate_floors(api, pid, plain["id"]))
+    assert {r["height_m"] for r in blank["rows"]} == {None}
+
+
+async def test_a_clubhouse_gets_amenity_floors(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    club = await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/towers",
+            json={"name": "Club", "floors": 3, "kind": "clubhouse"},
+        ),
+        201,
+    )  # fmt: skip
+    made = await ok(await generate_floors(api, pid, club["id"]))
+    assert [r["floor_type"] for r in made["rows"]] == ["amenity"] * 3
+
+
+async def test_the_floors_of_a_building_know_the_flats_on_each(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    kind = await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/unit-types", json={"name": "2 BHK", "bedrooms": 2}
+        ),
+        201,
+    )
+    tower_body = {
+        "name": "A", "floors": 3, "flats_per_floor": 2, "unit_type_id": kind["id"],
+        "carpet_area": "800.00", "saleable_area": "1000.00", "base_rate": "5000.00",
+    }  # fmt: skip
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/structure/generate", json={"towers": [tower_body]}
+        ),
+        201,
+    )
+    structure = await ok(await call(api, "GET", f"/projects/{pid}/structure"))
+    made = await ok(await generate_floors(api, pid, structure["towers"][0]["id"]))
+    assert [r["unit_count"] for r in made["rows"]] == [2, 2, 2]
+
+
+async def test_floors_are_only_made_for_a_building_of_the_project(api: AsyncClient) -> None:
+    pid = await new_project(api, "Cedar")
+    other = await new_project(api, "Maple")
+    theirs = await tower(api, other)
+    refused = await generate_floors(api, pid, theirs["id"])
+    assert refused.status_code == 422
+    assert "not part of this project" in refused.text
+    unknown = await generate_floors(api, pid, "00000000-0000-4000-8000-000000000000")
+    assert unknown.status_code == 422
+    nothing = await ok(await call(api, "GET", f"/projects/{other}/floor-configuration"))
+    assert nothing["total"] == 0
+
+
+async def test_making_the_floors_is_for_those_who_manage_projects(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    a = await tower(api, pid)
+    for who in (PM, VIEWER):
+        assert (await generate_floors(api, pid, a["id"], who)).status_code == 403
+    assert (await generate_floors(api, pid, a["id"], None)).status_code == 401

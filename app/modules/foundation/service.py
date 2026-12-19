@@ -15,11 +15,49 @@ from app.modules.foundation import models as m
 from app.modules.foundation import schemas as s
 from app.modules.foundation.catalogue import Register
 from app.modules.foundation.repository import FoundationRepository
-from app.modules.inventory.interface import count_units, tower_exists, tower_facts
+from app.modules.inventory.interface import (
+    TowerLayout,
+    count_units,
+    tower_exists,
+    tower_facts,
+    tower_layout,
+)
 from app.modules.projects.interface import general_missing, project_exists
 
 NUMBER_ATTEMPTS = 4
 _DONE = (c.ReviewStatus.VERIFIED.value, c.ReviewStatus.APPROVED.value)
+
+
+def floor_types(layout: TowerLayout) -> list[c.FloorType]:
+    """The use of each floor of a building, from the lowest up, as its design counts them: podium
+    and commercial floors at the base, service floors at the top, refuge floors spread evenly
+    through what is left, the rest residential. A clubhouse or other building is all amenity."""
+    n = layout.floors
+    if layout.kind != "tower":
+        return [c.FloorType.AMENITY] * n
+    kinds = [c.FloorType.RESIDENTIAL] * n
+    bottom = 0
+    for count, kind in (
+        (layout.podium_levels, c.FloorType.PODIUM),
+        (layout.commercial_floors, c.FloorType.COMMERCIAL),
+    ):
+        for _ in range(count):
+            if bottom < n:
+                kinds[bottom] = kind
+                bottom += 1
+    top = n - 1
+    for _ in range(layout.service_floors):
+        if top >= bottom:
+            kinds[top] = c.FloorType.SERVICE
+            top -= 1
+    free = list(range(bottom, top + 1))
+    if layout.refuge_floors >= len(free):
+        for i in free:
+            kinds[i] = c.FloorType.REFUGE
+    else:
+        for k in range(1, layout.refuge_floors + 1):
+            kinds[free[(k * len(free)) // (layout.refuge_floors + 1)]] = c.FloorType.REFUGE
+    return kinds
 
 
 def _plain(data: s.RegisterIn) -> dict[str, Any]:
@@ -143,6 +181,60 @@ class FoundationService:
             await self.session.refresh(row)
             return row
         raise ConflictError(f"The {reg.label} could not be added. Try again.")
+
+    async def generate_floors(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, data: s.FloorGenerateIn
+    ) -> s.FloorGenerateOut:
+        """Give a building a record for each of its floors from its design: the use, the height and
+        the flats on it. A floor that already has a record (by name) is left exactly as it is."""
+        await self._check_project(organization_id, project_id)
+        layout = await tower_layout(self.session, organization_id, project_id, data.tower_id)
+        if layout is None:
+            raise UnprocessableError("That building is not part of this project.")
+        height = layout.floor_height_m
+        if height is None and layout.building_height_m is not None and layout.floors > 0:
+            height = (layout.building_height_m / layout.floors).quantize(Decimal("0.01"))
+        if height is not None and not (Decimal(0) < height <= Decimal(30)):
+            height = None
+        taken = await self.repo.floor_names(organization_id, project_id, data.tower_id)
+        rows: list[m.FloorConfiguration] = []
+        skipped = 0
+        for floor, kind in enumerate(floor_types(layout), start=1):
+            name = f"Floor {floor}"
+            if name.lower() in taken:
+                skipped += 1
+                continue
+            rows.append(
+                m.FloorConfiguration(
+                    organization_id=organization_id,
+                    project_id=project_id,
+                    number=await self.repo.next_number(
+                        m.FloorConfiguration, organization_id, project_id
+                    ),
+                    tower_id=data.tower_id,
+                    name=name,
+                    floor_type=kind.value,
+                    height_m=height,
+                    # Flats are only counted once some are set up; before that it is not known.
+                    unit_count=(
+                        layout.flats_by_floor.get(floor, 0) if layout.flats_by_floor else None
+                    ),
+                    status=c.AreaStatus.DRAFT.value,
+                )
+            )
+            await self.repo.add(rows[-1])
+        try:
+            await self.session.commit()
+        except IntegrityError as error:
+            await self.session.rollback()
+            raise ConflictError("The floors could not be created. Try again.") from error
+        for row in rows:
+            await self.session.refresh(row)
+        return s.FloorGenerateOut(
+            created=len(rows),
+            skipped=skipped,
+            rows=[s.FloorConfigurationOut.model_validate(row) for row in rows],
+        )
 
     async def replace(
         self,

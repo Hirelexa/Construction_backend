@@ -422,6 +422,18 @@ class FloorConfigurationOut(RegisterOut):
     remarks: str | None
 
 
+class FloorGenerateIn(RegisterIn):
+    tower_id: uuid.UUID
+
+
+class FloorGenerateOut(BaseModel):
+    """The floors a building was given from its design, and how many were already there."""
+
+    created: int
+    skipped: int
+    rows: list[FloorConfigurationOut]
+
+
 # --- Summary: the cards at the top of each page and the dot beside each page ---------------------
 
 PageStatus = Literal["not_started", "in_progress", "complete"]

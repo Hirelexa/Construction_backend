@@ -7,6 +7,7 @@ functions and never reach into inventory's models or repository. Nothing here co
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -128,13 +129,65 @@ async def tower_exists(
     )
 
 
+@dataclass(frozen=True)
+class TowerLayout:
+    """What a building is made of, for setting up the record of each of its floors."""
+
+    kind: str
+    floors: int
+    podium_levels: int
+    commercial_floors: int
+    service_floors: int
+    refuge_floors: int
+    floor_height_m: Decimal | None
+    building_height_m: Decimal | None
+    flats_by_floor: dict[int, int]  # floor number -> flats on it (empty before any are set up)
+
+
+async def tower_layout(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID
+) -> TowerLayout | None:
+    """The design of one building of the project and the flats on each of its floors."""
+    tower = await session.scalar(
+        select(Tower).where(
+            Tower.organization_id == organization_id,
+            Tower.project_id == project_id,
+            Tower.id == tower_id,
+        )
+    )
+    if tower is None:
+        return None
+    rows = await session.execute(
+        select(Unit.floor, func.count())
+        .where(
+            Unit.organization_id == organization_id,
+            Unit.project_id == project_id,
+            Unit.tower_id == tower_id,
+        )
+        .group_by(Unit.floor)
+    )
+    return TowerLayout(
+        kind=tower.kind,
+        floors=tower.floors,
+        podium_levels=tower.podium_levels,
+        commercial_floors=tower.commercial_floors,
+        service_floors=tower.service_floors,
+        refuge_floors=tower.refuge_floors,
+        floor_height_m=tower.floor_height_m,
+        building_height_m=tower.building_height_m,
+        flats_by_floor={int(floor): int(n) for floor, n in rows.all()},
+    )
+
+
 __all__ = [
     "TowerFacts",
+    "TowerLayout",
     "count_parking_slots",
     "count_towers",
     "count_units",
     "tower_exists",
     "tower_facts",
+    "tower_layout",
 ]
 
 
