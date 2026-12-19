@@ -293,7 +293,7 @@ async def test_enriched_payslips_and_pdf_zip_downloads(
     assert (await client.get(f"{BASE}/payroll/runs/{run_id}/payslips/zip")).status_code == 404
 
 
-async def test_payslips_carry_the_signature_once_the_run_is_approved(
+async def test_payslips_carry_the_signature(
     client: AsyncClient, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     app = client._transport.app  # type: ignore[attr-defined]
@@ -351,9 +351,11 @@ async def test_payslips_carry_the_signature_once_the_run_is_approved(
     signatory = await client.get(f"{BASE}/payroll/signatory")
     assert signatory.json() == {"name": "Ravi Kumar", "title": "Director"}
 
-    # A draft can still be recalculated, so it is never signed.
-    assert who not in await pdf(f"{run_url}/payslips/{slip_id}/pdf", signed="true")
-    assert who not in await zipped()
+    # A draft is signed too, unless asked not to be.
+    assert who in await pdf(f"{run_url}/payslips/{slip_id}/pdf")
+    assert who in await zipped()
+    assert who not in await pdf(f"{run_url}/payslips/{slip_id}/pdf", signed="false")
+    assert who not in await zipped(signed="false")
 
     assert (await client.patch(run_url, json={"status": "approved"})).status_code == 200
     assert who in await pdf(f"{run_url}/payslips/{slip_id}/pdf")

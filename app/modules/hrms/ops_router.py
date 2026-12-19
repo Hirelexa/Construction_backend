@@ -540,7 +540,7 @@ def get_logo_storage(settings: SettingsDep) -> FileStorage:
 
 
 LogoStorageDep = Annotated[FileStorage, Depends(get_logo_storage)]
-Signed = Annotated[bool, Query(description="Print the organization's signature. Never on a draft.")]
+Signed = Annotated[bool, Query(description="Print the organization's signature.")]
 
 
 @ops_router.get(

@@ -733,8 +733,6 @@ class HrmsOpsService:
         logo: Picture | None,
         signatory: Signatory | None,
     ) -> tuple[str, bytes]:
-        if slip.pay_run_status not in ("approved", "paid"):
-            signatory = None  # a draft can still be recalculated, so nobody has signed it
         doc = PayslipDocument(
             company=company_name,
             employee_code=slip.employee_code,
