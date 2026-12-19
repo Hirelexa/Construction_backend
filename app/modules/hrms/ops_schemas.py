@@ -400,6 +400,15 @@ class PayRunRead(BaseModel):
     created_at: datetime
 
 
+class PayslipSignatoryRead(BaseModel):
+    """Who the payslips are signed by. The signature itself is only printed on the PDF."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    title: str | None
+
+
 class PayslipRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

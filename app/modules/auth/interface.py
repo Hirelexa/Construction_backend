@@ -22,7 +22,7 @@ from app.modules.auth.models import (
 )
 from app.modules.auth.modules import module_of_permissions
 from app.modules.auth.organization_logo import OrganizationLogoService
-from app.modules.auth.organization_signature import OrganizationSignatureService
+from app.modules.auth.organization_signature import OrganizationSignatureService, Signature
 from app.modules.auth.permissions import is_valid_permission
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas import SignatureOut as SignatureOut
@@ -183,3 +183,15 @@ async def organization_signature(
     """The authorised signatory's signature, for printing on a document. None when there is none."""
     found = await OrganizationSignatureService(session, storage).get(organization_id)
     return SignatureOut.model_validate(found) if found else None
+
+
+async def organization_signature_file(
+    session: AsyncSession, storage: FileStorage, organization_id: uuid.UUID
+) -> Signature | None:
+    """The same signature with the picture's own bytes, for a PDF made on the server. None also when
+    it cannot be read: a document is never refused for its signature."""
+    try:
+        return await OrganizationSignatureService(session, storage).get(organization_id)
+    except Exception:
+        logger.warning("The signature could not be read for a document", exc_info=True)
+        return None
