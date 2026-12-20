@@ -56,6 +56,14 @@ PackageCode = Annotated[
 
 
 BuildingKind = Literal["tower", "clubhouse", "other"]
+StructuralSystem = Literal["rcc", "steel", "other"]
+DesignStatus = Literal["draft", "approved"]
+Phase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+LiftConfiguration = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
+]
+FloorCount = Annotated[int, Field(ge=0, le=200)]
+Height = Annotated[Decimal, Field(gt=0, max_digits=6, decimal_places=2)]
 
 
 class TowerCreate(Strict):
@@ -64,14 +72,45 @@ class TowerCreate(Strict):
     kind: BuildingKind = "tower"
     parking_levels: ParkingLevels = 0
     sort_order: Annotated[int, Field(ge=0, le=1000)] = 0
+    phase: Phase | None = None
+    podium_levels: Annotated[int, Field(ge=0, le=20)] = 0
+    commercial_floors: FloorCount = 0
+    service_floors: Annotated[int, Field(ge=0, le=50)] = 0
+    refuge_floors: Annotated[int, Field(ge=0, le=50)] = 0
+    floor_height_m: Height | None = None
+    building_height_m: Height | None = None
+    structural_system: StructuralSystem | None = None
+    lift_configuration: LiftConfiguration | None = None
+    construction_sequence: Annotated[int, Field(ge=1, le=100)] | None = None
+    design_status: DesignStatus = "draft"
 
 
 class TowerUpdate(Strict):
-    nullable_fields: ClassVar[frozenset[str]] = frozenset()
+    nullable_fields: ClassVar[frozenset[str]] = frozenset(
+        {
+            "phase",
+            "floor_height_m",
+            "building_height_m",
+            "structural_system",
+            "lift_configuration",
+            "construction_sequence",
+        }
+    )
     name: Name40 | None = None
     floors: Annotated[int, Field(ge=1, le=200)] | None = None
     parking_levels: ParkingLevels | None = None
     sort_order: Annotated[int, Field(ge=0, le=1000)] | None = None
+    phase: Phase | None = None
+    podium_levels: Annotated[int, Field(ge=0, le=20)] | None = None
+    commercial_floors: FloorCount | None = None
+    service_floors: Annotated[int, Field(ge=0, le=50)] | None = None
+    refuge_floors: Annotated[int, Field(ge=0, le=50)] | None = None
+    floor_height_m: Height | None = None
+    building_height_m: Height | None = None
+    structural_system: StructuralSystem | None = None
+    lift_configuration: LiftConfiguration | None = None
+    construction_sequence: Annotated[int, Field(ge=1, le=100)] | None = None
+    design_status: DesignStatus | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -121,6 +160,17 @@ class TowerOut(BaseModel):
     kind: str
     parking_levels: int
     sort_order: int
+    phase: str | None
+    podium_levels: int
+    commercial_floors: int
+    service_floors: int
+    refuge_floors: int
+    floor_height_m: Decimal | None
+    building_height_m: Decimal | None
+    structural_system: str | None
+    lift_configuration: str | None
+    construction_sequence: int | None
+    design_status: str
 
 
 class UnitTypeOut(BaseModel):

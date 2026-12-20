@@ -3,7 +3,8 @@ are in ``organization_logo`` and ``organization_signature``.
 
 GET is open to every signed-in user of the organization; changing or removing the logo needs
 ``roles:manage`` (Administrators). Support sets a logo through ``/internal/v1`` instead. Everything
-about the signature needs ``roles:manage``; finance reads it through its own route.
+about the signature needs the Administrator role itself; finance and payroll read it through their
+own routes.
 """
 
 from typing import Annotated, Any
@@ -12,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, Response, UploadFile
 from pydantic import StringConstraints
 
 from app.api.deps import SessionDep
-from app.core.errors import ErrorResponse
+from app.core.errors import ErrorResponse, ForbiddenError
 from app.core.files import FileStorage
 from app.core.storage import document_storage
 from app.modules.auth.auth_service import AuthContext
@@ -33,6 +34,16 @@ router = APIRouter(
 )
 
 ManageLogo: Any = require_permission("roles:manage")
+
+
+async def _administrator(context: CurrentAuth) -> AuthContext:
+    """Only the Administrator role (the system role) sets, reads or removes the signature."""
+    if context.user.role is None or not context.user.role.is_system:
+        raise ForbiddenError("Only an Administrator can manage the signature.")
+    return context
+
+
+ManageSignature: Any = Depends(_administrator)
 UPLOAD_ERRORS: dict[int | str, dict[str, Any]] = {
     403: {"model": ErrorResponse},
     413: {"model": ErrorResponse},
@@ -168,7 +179,7 @@ async def delete_logo(
     "/signature", response_model=SignatureOut | None, responses={403: {"model": ErrorResponse}}
 )
 async def get_signature(
-    context: Annotated[AuthContext, ManageLogo], service: SignatureServiceDep
+    context: Annotated[AuthContext, ManageSignature], service: SignatureServiceDep
 ) -> SignatureOut | None:
     """The authorised signatory's signature, or null when there is none."""
     found = await service.get(context.organization.id)
@@ -177,7 +188,7 @@ async def get_signature(
 
 @router.put("/signature", status_code=status.HTTP_204_NO_CONTENT, responses=UPLOAD_ERRORS)
 async def put_signature(
-    context: Annotated[AuthContext, ManageLogo],
+    context: Annotated[AuthContext, ManageSignature],
     service: SignatureServiceDep,
     client: ClientDep,
     name: Annotated[SignatoryName, Form()],
@@ -199,7 +210,9 @@ async def put_signature(
     "/signature", status_code=status.HTTP_204_NO_CONTENT, responses={403: {"model": ErrorResponse}}
 )
 async def delete_signature(
-    context: Annotated[AuthContext, ManageLogo], service: SignatureServiceDep, client: ClientDep
+    context: Annotated[AuthContext, ManageSignature],
+    service: SignatureServiceDep,
+    client: ClientDep,
 ) -> None:
     """Remove the signature. Safe to call when there is none."""
     await service.remove(

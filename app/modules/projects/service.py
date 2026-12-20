@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.models import Role, User
 from app.modules.auth.permissions import ALL_PERMISSIONS
 from app.modules.projects.models import (
@@ -19,7 +19,13 @@ from app.modules.projects.models import (
     ProjectRolePermission,
 )
 from app.modules.projects.repository import ProjectRepository
-from app.modules.projects.schemas import ProjectCreate, ProjectUpdate
+from app.modules.projects.schemas import (
+    GENERAL_REQUIRED,
+    GeneralInfoUpdate,
+    GeneralOptions,
+    ProjectCreate,
+    ProjectUpdate,
+)
 
 MIN_CODE = 2
 MAX_CODE = 40
@@ -76,7 +82,12 @@ class ProjectService:
         if await self.repo.get_by_code(organization_id, code):
             raise _code_taken(code)
         try:
-            project = Project(organization_id=organization_id, code=code, **values)
+            project = Project(
+                organization_id=organization_id,
+                code=code,
+                project_number=await self.repo.next_number(organization_id),
+                **values,
+            )
             await self.repo.add(project)
             roles = (
                 await self.session.scalars(
@@ -196,6 +207,33 @@ class ProjectService:
         await self.session.commit()
         return project
 
+    async def general_options(self, organization_id: uuid.UUID) -> GeneralOptions:
+        return GeneralOptions(
+            companies=await self.repo.distinct_values(organization_id, Project.company),
+            business_units=await self.repo.distinct_values(organization_id, Project.business_unit),
+        )
+
+    async def update_general(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, data: GeneralInfoUpdate
+    ) -> Project:
+        """Save the General Information page. The dates are checked against what is already
+        stored, because a request may send only one of them."""
+        project = await self.get(organization_id, project_id)
+        changes = data.model_dump(exclude_unset=True)
+        start = changes.get("planned_start_date", project.planned_start_date)
+        end = changes.get("planned_completion_date", project.planned_completion_date)
+        if start is not None and end is not None and end < start:
+            raise UnprocessableError(
+                "The planned completion date cannot be before the planned start date."
+            )
+        if project.status == "archived" and "status" in changes:
+            raise ConflictError("An archived project's status cannot be changed here.")
+        for field, value in changes.items():
+            setattr(project, field, value)
+        await self.session.commit()
+        await self.session.refresh(project)  # the saved form of every value, as a later read has it
+        return project
+
     async def delete(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> None:
         project = await self.get(organization_id, project_id)
         if await self.repo.has_data(organization_id, project_id):
@@ -206,6 +244,11 @@ class ProjectService:
         except IntegrityError as exc:  # a table the check does not list still points at it
             await self.session.rollback()
             raise _has_data() from exc
+
+
+def missing_general(project: Project) -> list[str]:
+    """The fields marked * on the General Information page that are still empty."""
+    return [field for field in GENERAL_REQUIRED if not getattr(project, field)]
 
 
 def code_from_name(name: str) -> str:

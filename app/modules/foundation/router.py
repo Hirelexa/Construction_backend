@@ -1,0 +1,172 @@
+"""HTTP only: the Project foundation registers of a project (land, legal, approvals).
+
+Reading and changing both need ``roles:manage``, like the foundation's General Information page:
+these are the project's legal and land records, for the people who manage projects. The registers
+share one set of routes, built from the catalogue: list (with search, a status filter and paging),
+add, replace and remove.
+"""
+
+import uuid
+from typing import Annotated, Any, cast
+
+from fastapi import APIRouter, Depends, Query, Response, status
+
+from app.api.deps import SessionDep
+from app.core.errors import ErrorResponse
+from app.core.pagination import Page, PageQuery
+from app.modules.auth.dependencies import CurrentAuth, require_permission
+from app.modules.foundation import schemas as s
+from app.modules.foundation.catalogue import REGISTERS, Register
+from app.modules.foundation.service import FoundationService
+
+router = APIRouter(
+    prefix="/projects",
+    tags=["foundation"],
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+    },
+)
+Manager = require_permission("roles:manage")
+
+
+def get_service(session: SessionDep) -> FoundationService:
+    return FoundationService(session)
+
+
+ServiceDep = Annotated[FoundationService, Depends(get_service)]
+Search = Annotated[str | None, Query(max_length=100)]
+StatusFilter = Annotated[str | None, Query(max_length=30)]
+
+
+def _add_register_routes(reg: Register) -> None:
+    out = reg.data_out
+    base = f"/{{project_id}}/{reg.path}"
+    conflict: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
+
+    async def list_rows(
+        project_id: uuid.UUID,
+        page: PageQuery,
+        service: ServiceDep,
+        auth: CurrentAuth,
+        q: Search = None,
+        status: StatusFilter = None,
+        parcel_id: uuid.UUID | None = None,
+    ) -> Page[Any]:
+        rows, total = await service.list(
+            reg,
+            auth.organization.id,
+            project_id,
+            text=q,
+            status=status,
+            parcel_id=parcel_id,
+            limit=page.limit,
+            offset=page.offset,
+        )
+        return Page[Any](
+            items=[out.model_validate(row) for row in rows],
+            total=total,
+            limit=page.limit,
+            offset=page.offset,
+        )
+
+    async def add_row(
+        project_id: uuid.UUID, data: s.RegisterIn, service: ServiceDep, auth: CurrentAuth
+    ) -> Any:
+        return out.model_validate(await service.create(reg, auth.organization.id, project_id, data))
+
+    async def replace_row(
+        project_id: uuid.UUID,
+        row_id: uuid.UUID,
+        data: s.RegisterIn,
+        service: ServiceDep,
+        auth: CurrentAuth,
+    ) -> Any:
+        return out.model_validate(
+            await service.replace(reg, auth.organization.id, project_id, row_id, data)
+        )
+
+    async def remove_row(
+        project_id: uuid.UUID, row_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+    ) -> Response:
+        await service.delete(reg, auth.organization.id, project_id, row_id)
+        return Response(status_code=status_code_no_content)
+
+    # The body of an add and of a replace is this register's input shape.
+    add_row.__annotations__["data"] = reg.data_in
+    replace_row.__annotations__["data"] = reg.data_in
+    status_code_no_content = status.HTTP_204_NO_CONTENT
+
+    page_of_rows = cast(Any, Page)[out]
+    router.add_api_route(
+        base, list_rows, methods=["GET"], response_model=page_of_rows, dependencies=[Manager]
+    )
+    router.add_api_route(
+        base,
+        add_row,
+        methods=["POST"],
+        response_model=out,
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Manager],
+        responses=conflict,
+    )
+    router.add_api_route(
+        base + "/{row_id}",
+        replace_row,
+        methods=["PUT"],
+        response_model=out,
+        dependencies=[Manager],
+    )
+    router.add_api_route(
+        base + "/{row_id}",
+        remove_row,
+        methods=["DELETE"],
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Manager],
+        responses=conflict,
+    )
+
+
+for _register in REGISTERS:
+    _add_register_routes(_register)
+
+
+@router.get(
+    "/{project_id}/land-allocation",
+    response_model=s.LandAllocationOut | None,
+    dependencies=[Manager],
+)
+async def get_land_allocation(
+    project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> s.LandAllocationOut | None:
+    """The share of the flats that goes to the landowners, or null before it is set."""
+    row = await service.allocation(auth.organization.id, project_id)
+    return s.LandAllocationOut.model_validate(row) if row else None
+
+
+@router.put(
+    "/{project_id}/land-allocation",
+    response_model=s.LandAllocationOut,
+    dependencies=[Manager],
+    responses={409: {"model": ErrorResponse}},
+)
+async def put_land_allocation(
+    project_id: uuid.UUID, data: s.LandAllocationIn, service: ServiceDep, auth: CurrentAuth
+) -> s.LandAllocationOut:
+    return s.LandAllocationOut.model_validate(
+        await service.set_allocation(auth.organization.id, project_id, data)
+    )
+
+
+@router.get(
+    "/{project_id}/foundation-summary",
+    response_model=s.FoundationSummary,
+    dependencies=[Manager],
+)
+async def get_foundation_summary(
+    project_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> s.FoundationSummary:
+    """The figures at the top of each foundation page and the status dot beside each page."""
+    return await service.summary(auth.organization.id, project_id)
