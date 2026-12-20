@@ -31,6 +31,13 @@ Req40 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Req60 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Req120 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Req160 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+OptUrl = Annotated[
+    Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=500, pattern=r"^https?://\S+$")
+    ]
+    | None,
+    BeforeValidator(_blank_is_none),
+]
 Opt60 = Annotated[
     Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] | None,
     BeforeValidator(_blank_is_none),
@@ -422,6 +429,397 @@ class FloorConfigurationOut(RegisterOut):
     remarks: str | None
 
 
+class FloorGenerateIn(RegisterIn):
+    tower_id: uuid.UUID
+
+
+class FloorGenerateOut(BaseModel):
+    """The floors a building was given from its design, and how many were already there."""
+
+    created: int
+    skipped: int
+    rows: list[FloorConfigurationOut]
+
+
+# --- Design & Product Planning, Technical Specifications, Unit & Opening Schedules ----------------
+
+Opt20 = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=20)] | None,
+    BeforeValidator(_blank_is_none),
+]
+Opt40 = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None,
+    BeforeValidator(_blank_is_none),
+]
+Opt80 = Annotated[
+    Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] | None,
+    BeforeValidator(_blank_is_none),
+]
+Req80 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Metres = Annotated[Decimal | None, Field(gt=0, le=100, max_digits=6, decimal_places=2)]
+
+
+class DesignDeliverableIn(RegisterIn):
+    tower_id: uuid.UUID | None = None
+    name: Req120
+    discipline: Req60
+    revision: Opt20 = None
+    consultant: Opt120 = None
+    target_date: date | None = None
+    actual_date: date | None = None
+    drawing_reference: Opt120 = None
+    document_url: OptUrl = None
+    freeze_baseline: Opt40 = None
+    status: c.AreaStatus = c.AreaStatus.DRAFT
+    remarks: OptLong = None
+
+
+class DesignDeliverableOut(RegisterOut):
+    PREFIX: ClassVar[str] = "DES"
+    tower_id: uuid.UUID | None
+    name: str
+    discipline: str
+    revision: str | None
+    consultant: str | None
+    target_date: date | None
+    actual_date: date | None
+    drawing_reference: str | None
+    document_url: str | None
+    freeze_baseline: str | None
+    status: c.AreaStatus
+    remarks: str | None
+
+
+class DeliverableRevisionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    revision: str | None
+    status: c.AreaStatus
+    changed_by_name: str | None
+    created_at: datetime
+
+
+class DesignFreezeIn(RegisterIn):
+    name: Req120
+    scope: Opt160 = None
+    approver: Opt120 = None
+    target_date: date | None = None
+    revision: Opt20 = None
+    impact_assessment: OptLong = None
+    status: c.AreaStatus = c.AreaStatus.DRAFT
+
+
+class DesignFreezeOut(RegisterOut):
+    PREFIX: ClassVar[str] = "DF"
+    name: str
+    scope: str | None
+    approver: str | None
+    target_date: date | None
+    revision: str | None
+    impact_assessment: str | None
+    status: c.AreaStatus
+
+
+class SpecificationGroupIn(RegisterIn):
+    name: Req120
+    default_uom: Opt20 = None
+    description: OptLong = None
+
+
+class SpecificationGroupOut(RegisterOut):
+    PREFIX: ClassVar[str] = "SG"
+    name: str
+    default_uom: str | None
+    description: str | None
+
+
+class SpecificationItemIn(RegisterIn):
+    name: Req120
+    spec_group: Req80
+    grade_material: Opt120 = None
+    revision: Opt20 = None
+    standard: Opt120 = None
+    approved_brands: Opt200 = None
+    uom: Opt20 = None
+    boq_reference: Opt60 = None
+    description: OptLong = None
+    inspection_criteria: OptLong = None
+    status: c.AreaStatus = c.AreaStatus.DRAFT
+
+
+class SpecificationItemOut(RegisterOut):
+    PREFIX: ClassVar[str] = "SPC"
+    name: str
+    spec_group: str
+    grade_material: str | None
+    revision: str | None
+    standard: str | None
+    approved_brands: str | None
+    uom: str | None
+    boq_reference: str | None
+    description: str | None
+    inspection_criteria: str | None
+    status: c.AreaStatus
+
+
+class BoqMappingIn(RegisterIn):
+    specification_id: uuid.UUID
+    boq_reference: Req60
+    material_requirement: Opt160 = None
+    uom: Opt20 = None
+    procurement_code: Opt60 = None
+    inspection_checklist: Opt200 = None
+    approved_grade: Opt80 = None
+    status: c.BoqLinkStatus = c.BoqLinkStatus.PENDING
+
+
+class BoqMappingOut(RegisterOut):
+    PREFIX: ClassVar[str] = "BOQ"
+    specification_id: uuid.UUID
+    boq_reference: str
+    material_requirement: str | None
+    uom: str | None
+    procurement_code: str | None
+    inspection_checklist: str | None
+    approved_grade: str | None
+    status: c.BoqLinkStatus
+
+
+class RoomScheduleIn(RegisterIn):
+    unit_type_id: uuid.UUID
+    name: Req80
+    length_m: Metres = None
+    width_m: Metres = None
+    floor_area_sqm: Annotated[Decimal | None, Field(gt=0, max_digits=8, decimal_places=2)] = None
+    wall_area_sqm: Annotated[Decimal | None, Field(gt=0, max_digits=8, decimal_places=2)] = None
+    ceiling_area_sqm: Annotated[Decimal | None, Field(gt=0, max_digits=8, decimal_places=2)] = None
+    floor_finish: Opt80 = None
+    wall_finish: Opt80 = None
+    ceiling_finish: Opt80 = None
+    doors: Opt80 = None
+    windows: Opt80 = None
+    electrical_points: Annotated[int | None, Field(ge=0, le=200)] = None
+    plumbing_fixtures: Opt120 = None
+    status: c.AreaStatus = c.AreaStatus.DRAFT
+
+    @model_validator(mode="after")
+    def _area_from_size(self) -> Self:
+        """A room with a length and a width but no area gets length x width."""
+        if self.floor_area_sqm is None and self.length_m and self.width_m:
+            self.floor_area_sqm = (self.length_m * self.width_m).quantize(Decimal("0.01"))
+        return self
+
+
+class RoomScheduleOut(RegisterOut):
+    PREFIX: ClassVar[str] = "RM"
+    unit_type_id: uuid.UUID
+    name: str
+    length_m: Decimal | None
+    width_m: Decimal | None
+    floor_area_sqm: Decimal | None
+    wall_area_sqm: Decimal | None
+    ceiling_area_sqm: Decimal | None
+    floor_finish: str | None
+    wall_finish: str | None
+    ceiling_finish: str | None
+    doors: str | None
+    windows: str | None
+    electrical_points: int | None
+    plumbing_fixtures: str | None
+    status: c.AreaStatus
+
+
+class UnitConfigurationIn(RegisterIn):
+    unit_type_id: uuid.UUID
+    planned_units: Annotated[int | None, Field(ge=0, le=100000)] = None
+    planned_saleable_sqft: Annotated[
+        Decimal | None, Field(ge=0, max_digits=12, decimal_places=2)
+    ] = None
+    built_up_sqft: Annotated[Decimal | None, Field(gt=0, max_digits=10, decimal_places=2)] = None
+    common_area_sqft: Annotated[Decimal | None, Field(ge=0, max_digits=10, decimal_places=2)] = None
+    bathrooms: Annotated[int | None, Field(ge=0, le=20)] = None
+    balconies: Annotated[int | None, Field(ge=0, le=20)] = None
+    parking_entitlement: Opt60 = None
+    floor_plan_reference: Opt120 = None
+    specification_package: Opt60 = None
+    target_segment: Opt120 = None
+    accessibility: OptLong = None
+    status: c.AreaStatus = c.AreaStatus.DRAFT
+
+
+class UnitConfigurationOut(RegisterOut):
+    PREFIX: ClassVar[str] = "UC"
+    unit_type_id: uuid.UUID
+    planned_units: int | None
+    planned_saleable_sqft: Decimal | None
+    built_up_sqft: Decimal | None
+    common_area_sqft: Decimal | None
+    bathrooms: int | None
+    balconies: int | None
+    parking_entitlement: str | None
+    floor_plan_reference: str | None
+    specification_package: str | None
+    target_segment: str | None
+    accessibility: str | None
+    status: c.AreaStatus
+
+
+class ProductMixRow(BaseModel):
+    """One flat type: what the flats of the project hold, and what the design planned for it."""
+
+    unit_type_id: uuid.UUID
+    name: str
+    bedrooms: int | None
+    flats: int
+    open_flats: int
+    min_saleable_sqft: Decimal | None
+    max_saleable_sqft: Decimal | None
+    avg_saleable_sqft: Decimal | None
+    total_saleable_sqft: Decimal
+    avg_carpet_sqft: Decimal | None
+    avg_balcony_sqft: Decimal | None
+    avg_common_sqft: Decimal | None
+    corner_flats: int
+    ready_flats: int
+    mortgaged_flats: int
+    landowner_flats: int
+    developer_flats: int
+    planned_units: int | None
+    planned_saleable_sqft: Decimal | None
+    variance_units: int | None  # the flats there are, less the flats planned
+    configuration_id: uuid.UUID | None
+    configuration_code: str | None
+    configuration_status: c.AreaStatus | None
+    target_segment: str | None
+    specification_package: str | None
+
+
+class ProductMixOut(BaseModel):
+    rows: list[ProductMixRow]
+    total_flats: int
+    total_open_flats: int
+    total_saleable_sqft: Decimal
+    total_planned_units: int | None  # null when no flat type has a plan
+
+
+class SpecPackageRow(BaseModel):
+    """A flat type with the specification package its configuration names."""
+
+    unit_type_id: uuid.UUID
+    name: str
+    flats: int
+    specification_package: str | None
+    configuration_status: c.AreaStatus | None
+
+
+class SpecGap(BaseModel):
+    code: str
+    name: str
+    spec_group: str
+
+
+class SpecificationCoverageOut(BaseModel):
+    """What is still missing from the specifications, worked out from what is recorded."""
+
+    groups: int
+    groups_without_items: list[str]
+    items: int
+    items_without_mapping: int
+    unmapped_items: list[SpecGap]  # the first few of them
+    mappings_without_grade: int
+    packages: list[SpecPackageRow]
+    flats_without_package: int
+
+
+class ScheduleTypeRow(BaseModel):
+    unit_type_id: uuid.UUID
+    name: str
+    flats: int
+    planned_units: int | None
+    configuration_status: c.AreaStatus | None
+    rooms: int
+    rooms_sqft: Decimal | None
+    avg_carpet_sqft: Decimal | None
+    # How the rooms add up against the carpet area of the flats: there are none, no flat gives a
+    # carpet area, they fit, they exceed it, or they fall far short of it.
+    room_check: Literal["no_rooms", "no_carpet", "ok", "over", "short"]
+    openings: int
+    ready: bool  # it has rooms and openings, so its configuration can be approved
+
+
+class OpeningTotal(BaseModel):
+    opening_type: c.OpeningType
+    kinds: int
+    quantity: int
+
+
+class ScheduleCheckOut(BaseModel):
+    rows: list[ScheduleTypeRow]
+    openings: list[OpeningTotal]
+    total_openings: int
+    flats_without_configuration: int
+
+
+class ReadinessCheck(BaseModel):
+    key: str
+    label: str
+    passed: bool
+    detail: str
+
+
+class SalesReadinessOut(BaseModel):
+    """Whether the design is settled enough for the flats to be released for sale."""
+
+    ready: bool
+    checks: list[ReadinessCheck]
+    #: True when the project holds the release of flats back until it is ready.
+    block_release: bool = False
+
+
+class DesignSettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    block_release: bool
+
+
+class OpeningScheduleIn(RegisterIn):
+    unit_type_id: uuid.UUID | None = None
+    name: Req80
+    opening_type: c.OpeningType
+    quantity_per_unit: Annotated[int, Field(ge=1, le=50)] = 1
+    width_mm: Annotated[int, Field(gt=0, le=20000)]
+    height_mm: Annotated[int, Field(gt=0, le=20000)]
+    material: Opt80 = None
+    fire_rating: Opt40 = None
+    glazing_type: Opt60 = None
+    frame_specification: Opt120 = None
+    hardware: Opt120 = None
+    sill_height_mm: Annotated[int | None, Field(ge=0, le=5000)] = None
+    drawing_reference: Opt120 = None
+    applicable_room: Opt80 = None
+    status: c.AreaStatus = c.AreaStatus.DRAFT
+
+
+class OpeningScheduleOut(RegisterOut):
+    PREFIX: ClassVar[str] = "OP"
+    unit_type_id: uuid.UUID | None
+    name: str
+    opening_type: c.OpeningType
+    quantity_per_unit: int
+    width_mm: int
+    height_mm: int
+    material: str | None
+    fire_rating: str | None
+    glazing_type: str | None
+    frame_specification: str | None
+    hardware: str | None
+    sill_height_mm: int | None
+    drawing_reference: str | None
+    applicable_room: str | None
+    status: c.AreaStatus
+
+
 # --- Project Team -------------------------------------------------------------------------------
 
 
@@ -576,6 +974,42 @@ class AreaSummary(BaseModel):
     building_approvals_approved: int
 
 
+class DesignSummary(BaseModel):
+    status: PageStatus
+    deliverables: int
+    approved_deliverables: int
+    open_deliverables: int
+    streams: int  # the disciplines the deliverables belong to
+    freezes: int
+    approved_freezes: int
+    unit_types: int  # the flat types the product mix is made of
+    flats: int
+
+
+class SpecificationsSummary(BaseModel):
+    status: PageStatus
+    groups: int
+    items: int
+    approved_items: int
+    items_for_review: int
+    mappings: int
+    linked_mappings: int
+
+
+class SchedulesSummary(BaseModel):
+    status: PageStatus
+    unit_types: int
+    unit_types_with_rooms: int
+    rooms: int
+    approved_rooms: int
+    openings: int
+    approved_openings: int
+    configurations: int
+    approved_configurations: int
+    mapped_flats: int  # flats whose flat type has an approved configuration
+    flats: int
+
+
 class TeamSummary(BaseModel):
     status: PageStatus
     roles: int
@@ -595,4 +1029,7 @@ class FoundationSummary(BaseModel):
     legal: LegalSummary
     approvals: ApprovalsSummary
     area: AreaSummary
+    design: DesignSummary
+    specifications: SpecificationsSummary
+    schedules: SchedulesSummary
     team: TeamSummary

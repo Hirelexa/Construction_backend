@@ -15,11 +15,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
+from app.modules.foundation.interface import release_blocker
 from app.modules.inventory import floor_plans, importer
 from app.modules.inventory.booking import free_bays_by_level
 from app.modules.inventory.models import (
@@ -27,6 +29,7 @@ from app.modules.inventory.models import (
     ParkingArea,
     ParkingPriceOption,
     ParkingSlot,
+    SiteRoad,
     Tower,
     Unit,
     UnitType,
@@ -61,6 +64,8 @@ from app.modules.inventory.schemas import (
     ParkingSlotOut,
     ParkingSlotUpdate,
     PriceBreakup,
+    SiteLayoutSet,
+    SiteRoadOut,
     SkippedUnit,
     StatRow,
     StatsOut,
@@ -82,6 +87,7 @@ from app.modules.inventory.schemas import (
     UnitTypeUpdate,
     UnitUpdate,
 )
+from app.modules.planning.models import OwnershipAllocation
 
 MAX_BULK = 1000
 EXPORT_MAX_ROWS = 50_000
@@ -224,6 +230,9 @@ class InventoryService:
                 FloorFacilityOut.model_validate(f)
                 for f in await self.repo.building_floors(org, project_id)
             ],
+            site_roads=[
+                SiteRoadOut.model_validate(r) for r in await self.repo.site_roads(org, project_id)
+            ],
         )
         # The ETag comes from the data itself, so nothing is cached in memory between requests.
         etag = hashlib.sha256(out.model_dump_json().encode()).hexdigest()[:32]
@@ -265,6 +274,37 @@ class InventoryService:
         return await self._save_structure(
             ctx, client, tower, TowerOut, f"Edited tower {tower.name}"
         )
+
+    async def set_site_layout(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        data: SiteLayoutSet,
+        client: ClientInfo,
+    ) -> list[TowerOut]:
+        """Save where the buildings of the project stand on the site plan, all in one go. Every
+        building must be one of this project's; one given no coordinates goes back to the 3D
+        view's own placement."""
+        org = await self._project(ctx, project_id)
+        towers = {t.id: t for t in await self.repo.towers(org, project_id)}
+        for place in data.towers:
+            if place.tower_id not in towers:
+                raise UnprocessableError("A building in the layout is not part of this project.")
+        for place in data.towers:
+            tower = towers[place.tower_id]
+            cents = Decimal("0.01")
+            tower.site_x_m = None if place.x_m is None else place.x_m.quantize(cents)
+            tower.site_y_m = None if place.y_m is None else place.y_m.quantize(cents)
+            tower.site_rotation = place.rotation if place.x_m is not None else 0
+        if data.roads is not None:
+            await self.repo.clear_site_roads(org, project_id)
+            for road in data.roads:
+                await self.repo.add(
+                    SiteRoad(organization_id=org, project_id=project_id, **road.model_dump())
+                )
+        await self._audit(ctx, client, "Arranged the buildings and roads on the site plan")
+        await self.session.commit()
+        return [TowerOut.model_validate(t) for t in towers.values()]
 
     async def set_tower_parking(
         self,
@@ -716,6 +756,7 @@ class InventoryService:
         tower_id: uuid.UUID | None,
         type_id: uuid.UUID | None,
         floor: int | None,
+        ownership_allocation_id: uuid.UUID | None = None,
     ) -> None:
         if tower_id is not None:
             tower = await self.repo.get_tower(org, project_id, tower_id)
@@ -727,13 +768,35 @@ class InventoryService:
                 raise UnprocessableError(f"Tower {tower.name} has {tower.floors} floors.")
         if type_id is not None and await self.repo.get_unit_type(org, project_id, type_id) is None:
             raise UnprocessableError("Unknown unit type.")
+        if ownership_allocation_id is not None:
+            allocation = await self.session.scalar(
+                select(OwnershipAllocation).where(
+                    OwnershipAllocation.id == ownership_allocation_id,
+                    OwnershipAllocation.organization_id == org,
+                    OwnershipAllocation.project_id == project_id,
+                )
+            )
+            if allocation is None:
+                raise UnprocessableError("Unknown ownership allocation.")
 
     async def create_unit(
         self, ctx: AuthContext, project_id: uuid.UUID, data: UnitCreate, client: ClientInfo
     ) -> UnitDetail:
         org = await self._project(ctx, project_id)
-        await self._check_refs(org, project_id, data.tower_id, data.unit_type_id, data.floor)
-        unit = Unit(organization_id=org, project_id=project_id, **data.model_dump())
+        await self._check_refs(
+            org,
+            project_id,
+            data.tower_id,
+            data.unit_type_id,
+            data.floor,
+            data.ownership_allocation_id,
+        )
+        unit = Unit(
+            organization_id=org,
+            project_id=project_id,
+            inventory_number=await self.repo.next_inventory_number(org, project_id),
+            **data.model_dump(),
+        )
         try:
             await self.repo.add(unit)
             await self._audit(ctx, client, "Added unit", unit.number, unit.id)
@@ -763,7 +826,12 @@ class InventoryService:
         if saleable < carpet:
             raise UnprocessableError("The saleable area cannot be smaller than the carpet area.")
         await self._check_refs(
-            org, project_id, values.get("tower_id"), values.get("unit_type_id"), values.get("floor")
+            org,
+            project_id,
+            values.get("tower_id"),
+            values.get("unit_type_id"),
+            values.get("floor"),
+            values.get("ownership_allocation_id"),
         )
         money = (
             "base_rate",
@@ -805,6 +873,8 @@ class InventoryService:
         """Labels, flags, deposits, side dimensions and the associate: allowed on a booked flat."""
         org = await self._project(ctx, project_id)
         values = data.model_dump(exclude_unset=True)
+        if "is_mortgaged" in values:
+            raise UnprocessableError("Mortgage status is managed by the mortgage register.")
         associate = values.get("associate_id")
         if associate is not None and not await self.repo.active_user(org, associate):
             raise UnprocessableError("The associate is not an active user.")
@@ -914,6 +984,11 @@ class InventoryService:
         """The only way to change a unit's status, for one unit or many (same code, same rules)."""
         self._require(ctx, body.action)
         org = await self._project(ctx, project_id)
+        if body.action == "open":
+            # A project can hold the sale back until its design is ready.
+            blocker = await release_blocker(self.session, org, project_id)
+            if blocker:
+                raise ConflictError(blocker)
         if body.unit_ids is not None:
             ids = list(dict.fromkeys(body.unit_ids))
         else:
@@ -1298,6 +1373,7 @@ class InventoryService:
         if create_missing:
             await self._create_missing(org, project_id, rows, towers, types, said, dry_run)
         existing = await self.repo.units_by_number(org, project_id, [r.number for _, r in rows])
+        next_inventory_number = await self.repo.next_inventory_number(org, project_id)
         seen_numbers: dict[str, int] = {}
         seen_places: dict[tuple[str, int, int], int] = {}
         created = updated = unchanged = 0
@@ -1356,9 +1432,14 @@ class InventoryService:
                 if not dry_run:
                     self.session.add(
                         Unit(
-                            organization_id=org, project_id=project_id, number=row.number, **values
+                            organization_id=org,
+                            project_id=project_id,
+                            number=row.number,
+                            inventory_number=next_inventory_number,
+                            **values,
                         )
                     )
+                next_inventory_number += 1
             elif unit.status in FROZEN:
                 skipped.append(
                     ImportIssue(

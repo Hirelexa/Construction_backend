@@ -63,9 +63,12 @@ This project has data (towers, flats, leads or bookings). Archive it instead.
 
 "Has data" means at least one row for the project in any of these tables: `towers`, `units`,
 `parking_areas` (a bay always sits in an area), `leads`, `opportunities`, `site_visits`, `cost_sheets`,
-`bookings`, `payment_plans`, `bank_accounts`, `invoices`, `payments`, `spend_entries` (marketing spend). If some
-other table still points at the project and the database refuses the delete, the answer is the same `409`.
-A project with no data returns `204`.
+`bookings`, `payment_plans`, `bank_accounts`, `invoices`, `payments`, `spend_entries` (marketing spend),
+`inventory_batches`, `mortgages`, `mortgage_units`, `cost_codes`, `finance_configurations`,
+`wbs_packages`, `schedule_baselines`, `schedule_activities`, `activity_dependencies`,
+`schedule_milestones`, `budget_versions`, `budget_lines`, `feasibility_scenarios`,
+`ownership_allocations`, or `price_configurations`. If some other table still points at the project
+and the database refuses the delete, the answer is the same `409`. A project with no data returns `204`.
 
 ## Setup status: `GET /projects/{project_id}/setup`
 

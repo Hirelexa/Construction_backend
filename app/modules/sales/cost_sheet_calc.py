@@ -45,6 +45,8 @@ def calculate_cost_sheet(
             amount = rate
         elif ctype == "per_sqft":
             amount = area_sqft * rate
+        elif ctype == "percent":
+            amount = base_price * rate / Decimal("100")
         elif ctype == "floor_slab":
             min_f = int(cond.get("min_floor", 0))
             max_f = int(cond.get("max_floor", 999))

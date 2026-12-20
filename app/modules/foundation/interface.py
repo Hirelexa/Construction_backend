@@ -51,3 +51,11 @@ async def foundation_summary(
 ) -> FoundationSummary:
     """Where each page of the project's foundation stands (the figures behind the status dots)."""
     return await FoundationService(session).summary(organization_id, project_id)
+
+
+async def release_blocker(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> str | None:
+    """Why the flats of a project cannot be released for sale yet, or None when they can: the
+    project holds the release back until its design is ready, and it is not ready."""
+    return await FoundationService(session).release_blocker(organization_id, project_id)

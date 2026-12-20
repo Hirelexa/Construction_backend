@@ -200,6 +200,240 @@ class FoundationRepository:
         )
         return found is not None
 
+    async def room_name_taken(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        unit_type_id: uuid.UUID,
+        name: str,
+        *,
+        except_id: uuid.UUID | None,
+    ) -> bool:
+        room = m.RoomSchedule
+        found = await self.session.scalar(
+            select(room.id).where(
+                *_mine(room, organization_id, project_id),
+                room.unit_type_id == unit_type_id,
+                func.lower(room.name) == name.lower(),
+                room.id != except_id if except_id else true(),
+            )
+        )
+        return found is not None
+
+    async def specification_exists(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, specification_id: uuid.UUID
+    ) -> bool:
+        item = m.SpecificationItem
+        found = await self.session.scalar(
+            select(item.id).where(
+                *_mine(item, organization_id, project_id), item.id == specification_id
+            )
+        )
+        return found is not None
+
+    async def distinct_count(
+        self,
+        model: Any,
+        column: Any,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+    ) -> int:
+        """How many different values of a column the project's rows hold."""
+        return (
+            await self.session.scalar(
+                select(func.count(func.distinct(column))).where(
+                    *_mine(model, organization_id, project_id)
+                )
+            )
+            or 0
+        )
+
+    async def approved_configuration_types(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> list[uuid.UUID]:
+        config = m.UnitConfiguration
+        rows = await self.session.scalars(
+            select(config.unit_type_id).where(
+                *_mine(config, organization_id, project_id),
+                config.status == c.AreaStatus.APPROVED.value,
+            )
+        )
+        return list(rows)
+
+    async def configurations(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> dict[uuid.UUID, m.UnitConfiguration]:
+        """The unit configurations of the project by flat type (a flat type has one)."""
+        config = m.UnitConfiguration
+        rows = await self.session.scalars(
+            select(config).where(*_mine(config, organization_id, project_id))
+        )
+        return {row.unit_type_id: row for row in rows}
+
+    async def configuration_taken(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        unit_type_id: uuid.UUID,
+        *,
+        except_id: uuid.UUID | None,
+    ) -> bool:
+        config = m.UnitConfiguration
+        found = await self.session.scalar(
+            select(config.id).where(
+                *_mine(config, organization_id, project_id),
+                config.unit_type_id == unit_type_id,
+                config.id != except_id if except_id else true(),
+            )
+        )
+        return found is not None
+
+    async def specification_mappings(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, specification_id: uuid.UUID
+    ) -> int:
+        return await self.count_where(
+            m.BoqMapping,
+            organization_id,
+            project_id,
+            m.BoqMapping.specification_id == specification_id,
+        )
+
+    async def approved_freeze(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> m.DesignFreeze | None:
+        """An approved design freeze baseline of the project, if there is one."""
+        freeze = m.DesignFreeze
+        return await self.session.scalar(
+            select(freeze)
+            .where(
+                *_mine(freeze, organization_id, project_id),
+                freeze.status == c.AreaStatus.APPROVED.value,
+            )
+            .order_by(freeze.number)
+            .limit(1)
+        )
+
+    async def deliverable_revisions(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, deliverable_id: uuid.UUID
+    ) -> list[m.DeliverableRevision]:
+        rev = m.DeliverableRevision
+        rows = await self.session.scalars(
+            select(rev)
+            .where(*_mine(rev, organization_id, project_id), rev.deliverable_id == deliverable_id)
+            .order_by(rev.created_at.desc(), rev.id)
+            .limit(100)
+        )
+        return list(rows)
+
+    async def groups_without_items(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> list[str]:
+        group, item = m.SpecificationGroup, m.SpecificationItem
+        used = (
+            select(item.id)
+            .where(*_mine(item, organization_id, project_id), item.spec_group == group.name)
+            .exists()
+        )
+        rows = await self.session.scalars(
+            select(group.name)
+            .where(*_mine(group, organization_id, project_id), ~used)
+            .order_by(group.number)
+        )
+        return list(rows)
+
+    async def unmapped_items(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, limit: int
+    ) -> tuple[int, list[m.SpecificationItem]]:
+        """The specifications no BOQ mapping points at: how many, and the first few."""
+        item, mapping = m.SpecificationItem, m.BoqMapping
+        mapped = (
+            select(mapping.id)
+            .where(
+                *_mine(mapping, organization_id, project_id),
+                mapping.specification_id == item.id,
+            )
+            .exists()
+        )
+        where = (*_mine(item, organization_id, project_id), ~mapped)
+        total = await self.session.scalar(select(func.count()).select_from(item).where(*where))
+        rows = await self.session.scalars(
+            select(item).where(*where).order_by(item.number).limit(limit)
+        )
+        return total or 0, list(rows)
+
+    async def mappings_without_grade(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> int:
+        mapping = m.BoqMapping
+        return await self.count_where(
+            mapping,
+            organization_id,
+            project_id,
+            or_(mapping.approved_grade.is_(None), mapping.approved_grade == ""),
+        )
+
+    async def room_totals(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> dict[uuid.UUID, tuple[int, Decimal]]:
+        """For each flat type: its rooms and the floor area they add up to (sq m)."""
+        room = m.RoomSchedule
+        rows = await self.session.execute(
+            select(room.unit_type_id, func.count(), func.coalesce(func.sum(room.floor_area_sqm), 0))
+            .where(*_mine(room, organization_id, project_id))
+            .group_by(room.unit_type_id)
+        )
+        return {type_id: (count, Decimal(area or 0)) for type_id, count, area in rows.all()}
+
+    async def opening_totals(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> list[tuple[uuid.UUID | None, str, int, int]]:
+        """Per flat type (none for all) and kind of opening: the openings listed and the number
+        each flat has of them."""
+        opening = m.OpeningSchedule
+        rows = await self.session.execute(
+            select(
+                opening.unit_type_id,
+                opening.opening_type,
+                func.count(),
+                func.coalesce(func.sum(opening.quantity_per_unit), 0),
+            )
+            .where(*_mine(opening, organization_id, project_id))
+            .group_by(opening.unit_type_id, opening.opening_type)
+        )
+        return [(t, kind, int(n), int(per)) for t, kind, n, per in rows.all()]
+
+    async def type_is_scheduled(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, unit_type_id: uuid.UUID
+    ) -> bool:
+        """Whether a flat type has at least one room and at least one opening (its own, or one
+        that applies to every flat type)."""
+        opening = m.OpeningSchedule
+        rooms = await self.count_where(
+            m.RoomSchedule,
+            organization_id,
+            project_id,
+            m.RoomSchedule.unit_type_id == unit_type_id,
+        )
+        openings = await self.count_where(
+            opening,
+            organization_id,
+            project_id,
+            or_(opening.unit_type_id == unit_type_id, opening.unit_type_id.is_(None)),
+        )
+        return rooms > 0 and openings > 0
+
+    async def floor_names(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID
+    ) -> set[str]:
+        """The names (lower case) of the floors already set up for a building."""
+        floor = m.FloorConfiguration
+        rows = await self.session.scalars(
+            select(floor.name).where(
+                *_mine(floor, organization_id, project_id), floor.tower_id == tower_id
+            )
+        )
+        return {name.lower() for name in rows}
+
     async def gross_plot_sqm(
         self, organization_id: uuid.UUID, project_id: uuid.UUID
     ) -> Decimal | None:
@@ -277,6 +511,13 @@ class FoundationRepository:
             with_owners,
             unreconciled,
             int(unverified),
+        )
+
+    async def design_setting(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> m.DesignSetting | None:
+        return await self.session.scalar(
+            select(m.DesignSetting).where(*_mine(m.DesignSetting, organization_id, project_id))
         )
 
     async def count_where(

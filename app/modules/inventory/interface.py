@@ -5,8 +5,10 @@ functions and never reach into inventory's models or repository. Nothing here co
 """
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +43,126 @@ async def count_units(
             .where(Unit.organization_id == organization_id, Unit.project_id == project_id)
         )
         or 0
+    )
+
+
+async def count_unit_types(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> int:
+    """The flat types (2 BHK, 3 BHK ...) the project has."""
+    return (
+        await session.scalar(
+            select(func.count())
+            .select_from(UnitType)
+            .where(UnitType.organization_id == organization_id, UnitType.project_id == project_id)
+        )
+        or 0
+    )
+
+
+@dataclass(frozen=True)
+class UnitTypeStats:
+    """The flats of one flat type, counted and measured in one query."""
+
+    unit_type_id: uuid.UUID
+    name: str
+    bedrooms: int | None
+    flats: int
+    open_flats: int
+    min_saleable: Decimal | None
+    max_saleable: Decimal | None
+    avg_saleable: Decimal | None
+    total_saleable: Decimal
+    avg_carpet: Decimal | None
+    avg_balcony: Decimal | None
+    avg_common: Decimal | None
+    corner: int
+    ready: int
+    mortgaged: int
+    landowner: int
+    developer: int
+
+
+async def unit_type_stats(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> list[UnitTypeStats]:
+    """Every flat type of the project with its flats counted and measured, in one grouped query.
+    A flat type with no flats yet is there with zeros."""
+    flats = func.count(Unit.id)
+    rows = await session.execute(
+        select(
+            UnitType.id,
+            UnitType.name,
+            UnitType.bedrooms,
+            flats,
+            flats.filter(EFFECTIVE_STATUS == "open"),
+            func.min(Unit.saleable_area),
+            func.max(Unit.saleable_area),
+            func.avg(Unit.saleable_area),
+            func.coalesce(func.sum(Unit.saleable_area), 0),
+            func.avg(Unit.carpet_area),
+            func.avg(Unit.balcony_area),
+            func.avg(Unit.common_area),
+            flats.filter(Unit.is_corner.is_(True)),
+            flats.filter(Unit.ready_to_move_in.is_(True)),
+            flats.filter(Unit.is_mortgaged.is_(True)),
+            flats.filter(Unit.allocation == "landowner"),
+            flats.filter(Unit.allocation == "developer"),
+        )
+        .select_from(UnitType)
+        .outerjoin(
+            Unit,
+            and_(
+                Unit.unit_type_id == UnitType.id,
+                Unit.organization_id == UnitType.organization_id,
+            ),
+        )
+        .where(UnitType.organization_id == organization_id, UnitType.project_id == project_id)
+        .group_by(UnitType.id, UnitType.name, UnitType.bedrooms, UnitType.sort_order)
+        .order_by(UnitType.sort_order, UnitType.name)
+    )
+    return [UnitTypeStats(*row) for row in rows.all()]
+
+
+async def count_units_of_types(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    unit_type_ids: Sequence[uuid.UUID],
+) -> int:
+    """The flats of the project that are of one of these flat types."""
+    if not unit_type_ids:
+        return 0
+    return (
+        await session.scalar(
+            select(func.count())
+            .select_from(Unit)
+            .where(
+                Unit.organization_id == organization_id,
+                Unit.project_id == project_id,
+                Unit.unit_type_id.in_(unit_type_ids),
+            )
+        )
+        or 0
+    )
+
+
+async def unit_type_exists(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    unit_type_id: uuid.UUID,
+) -> bool:
+    """Whether the flat type belongs to this project (a room or an opening can only use its own)."""
+    return (
+        await session.scalar(
+            select(UnitType.id).where(
+                UnitType.organization_id == organization_id,
+                UnitType.project_id == project_id,
+                UnitType.id == unit_type_id,
+            )
+        )
+        is not None
     )
 
 
@@ -128,13 +250,70 @@ async def tower_exists(
     )
 
 
+@dataclass(frozen=True)
+class TowerLayout:
+    """What a building is made of, for setting up the record of each of its floors."""
+
+    kind: str
+    floors: int
+    podium_levels: int
+    commercial_floors: int
+    service_floors: int
+    refuge_floors: int
+    floor_height_m: Decimal | None
+    building_height_m: Decimal | None
+    flats_by_floor: dict[int, int]  # floor number -> flats on it (empty before any are set up)
+
+
+async def tower_layout(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID
+) -> TowerLayout | None:
+    """The design of one building of the project and the flats on each of its floors."""
+    tower = await session.scalar(
+        select(Tower).where(
+            Tower.organization_id == organization_id,
+            Tower.project_id == project_id,
+            Tower.id == tower_id,
+        )
+    )
+    if tower is None:
+        return None
+    rows = await session.execute(
+        select(Unit.floor, func.count())
+        .where(
+            Unit.organization_id == organization_id,
+            Unit.project_id == project_id,
+            Unit.tower_id == tower_id,
+        )
+        .group_by(Unit.floor)
+    )
+    return TowerLayout(
+        kind=tower.kind,
+        floors=tower.floors,
+        podium_levels=tower.podium_levels,
+        commercial_floors=tower.commercial_floors,
+        service_floors=tower.service_floors,
+        refuge_floors=tower.refuge_floors,
+        floor_height_m=tower.floor_height_m,
+        building_height_m=tower.building_height_m,
+        flats_by_floor={int(floor): int(n) for floor, n in rows.all()},
+    )
+
+
 __all__ = [
     "TowerFacts",
+    "TowerLayout",
+    "UnitTypeStats",
     "count_parking_slots",
     "count_towers",
+    "count_unit_types",
     "count_units",
+    "count_units_of_types",
     "tower_exists",
     "tower_facts",
+    "tower_layout",
+    "unit_type_exists",
+    "unit_type_stats",
 ]
 
 
