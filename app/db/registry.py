@@ -21,12 +21,14 @@ from app.modules.hrms import site_models as hrms_site_models
 from app.modules.hrms import workforce_models as hrms_workforce_models
 from app.modules.inventory import milestone_models as inventory_milestone_models
 from app.modules.inventory import models as inventory_models
+from app.modules.inventory import planning_models as inventory_planning_models
 from app.modules.leads import models as leads_models
 from app.modules.marketing import models as marketing_models
 from app.modules.notifications import models as notifications_models
 from app.modules.outreach import models as outreach_models
 from app.modules.owners import models as owners_models
 from app.modules.partners import models as partners_models
+from app.modules.planning import models as planning_models
 from app.modules.preferences import models as preferences_models
 from app.modules.projects import models as projects_models
 from app.modules.readiness import models as readiness_models
@@ -52,12 +54,14 @@ __all__ = [
     "hrms_workforce_models",
     "inventory_milestone_models",
     "inventory_models",
+    "inventory_planning_models",
     "leads_models",
     "marketing_models",
     "notifications_models",
     "outreach_models",
     "owners_models",
     "partners_models",
+    "planning_models",
     "preferences_models",
     "projects_models",
     "rate_limit_models",

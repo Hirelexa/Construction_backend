@@ -410,7 +410,12 @@ async def test_the_server_computes_the_price_and_money_is_a_string(
     detail = await ok(await call(api, "GET", site.path(f"/units/{site.units['A-0102']}")))
     # 1400 sq ft x 5000 + 20,000 floor rise + 10,000 view = 7,030,000
     assert detail["price_breakup"] == {
-        "base": "7000000.00", "floor_rise": "20000.00", "view_charge": "10000.00", "total": "7030000.00",
+        "base": "7000000.00",
+        "floor_rise": "20000.00",
+        "view_charge": "10000.00",
+        "additional_price": "0.00",
+        "additional_price_reason": None,
+        "total": "7030000.00",
     }  # fmt: skip
     assert detail["price"] == "7030000.00"
     assert detail["carpet_area"] == "1100.00"
@@ -600,7 +605,8 @@ async def test_the_grid_view_is_compact_and_allows_a_whole_tower_in_one_request(
     grid = await ok(await call(api, "GET", site.path("/units?view=grid&limit=1000")))
     assert grid["total"] == 6
     assert set(grid["items"][0]) == {
-        "id", "number", "tower_id", "unit_type_id", "floor", "position", "facing", "status", "saleable_area", "price",
+        "id", "number", "tower_id", "unit_type_id", "floor", "position", "facing", "status",
+        "saleable_area", "price", "allocation", "is_mortgaged", "inventory_number",
     }  # fmt: skip
     assert (await call(api, "GET", site.path("/units?limit=101"))).status_code == 422
     assert (await call(api, "GET", site.path("/units?view=grid&limit=1001"))).status_code == 422
@@ -1508,8 +1514,9 @@ async def test_the_database_refuses_a_cross_organization_link(
                 await session.execute(
                     text(
                         "insert into units (organization_id, project_id, tower_id, unit_type_id, number, floor, position, "
-                        "facing, carpet_area, saleable_area, base_rate) "
-                        "select :o, p.id, :t, :k, 'X-1', 1, 99, 'East', 10, 10, 1 from projects p where p.id = :p"
+                        "facing, carpet_area, saleable_area, base_rate, inventory_number) "
+                        "select :o, p.id, :t, :k, 'X-1', 1, 99, 'East', 10, 10, 1, 999 "
+                        "from projects p where p.id = :p"
                     ),
                     {
                         "o": beta_org,
@@ -1571,9 +1578,10 @@ async def test_listing_many_units_uses_a_fixed_number_of_queries(
         await session.execute(
             text(
                 "insert into units (organization_id, project_id, tower_id, unit_type_id, number, floor, position, facing, "
-                "carpet_area, saleable_area, base_rate) "
+                "carpet_area, saleable_area, base_rate, inventory_number) "
                 "select t.organization_id, t.project_id, t.id, (select id from unit_types where project_id = t.project_id limit 1), "
-                "'Z-' || g, 100 + g, 1, 'East', 800, 1000, 5000 from towers t, generate_series(1, 300) g where t.id = :t"
+                "'Z-' || g, 100 + g, 1, 'East', 800, 1000, 5000, 1000 + g "
+                "from towers t, generate_series(1, 300) g where t.id = :t"
             ),
             {"t": site.towers["A"]},
         )

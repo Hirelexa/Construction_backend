@@ -206,6 +206,7 @@ class LegalRisk(NumberedRow):
             ["land_parcels.id", "land_parcels.organization_id"],
             name="fk_legal_risks_parcel_id_land_parcels",
         ),
+        UniqueConstraint("id", "organization_id", name="uq_legal_risks_id_organization_id"),
         UniqueConstraint("project_id", "number", name="uq_legal_risks_project_id_number"),
         CheckConstraint(_in("risk_type", c.RiskType), name="risk_type"),
         CheckConstraint(_in("risk_level", c.Level), name="risk_level"),
