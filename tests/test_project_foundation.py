@@ -1804,3 +1804,87 @@ async def test_the_sales_readiness_lists_what_is_still_open(api: AsyncClient) ->
     for who in (PM, VIEWER):
         assert (await call(api, "GET", f"/projects/{pid}/sales-readiness", who)).status_code == 403
     assert (await call(api, "GET", f"/projects/{pid}/sales-readiness", BETA)).status_code == 404
+
+
+async def test_a_project_can_hold_the_sale_of_flats_back_until_the_design_is_ready(
+    api: AsyncClient,
+) -> None:
+    pid = await new_project(api)
+    kind = await flat_type(api, pid)
+    tower_body = {
+        "name": "A", "floors": 2, "flats_per_floor": 3, "unit_type_id": kind["id"],
+        "carpet_area": "800.00", "saleable_area": "1000.00", "base_rate": "5000.00",
+    }  # fmt: skip
+    await ok(
+        await call(
+            api, "POST", f"/projects/{pid}/structure/generate", json={"towers": [tower_body]}
+        ),
+        201,
+    )
+    units = (await ok(await call(api, "GET", f"/projects/{pid}/units")))["items"]
+    flat = units[0]["id"]
+
+    async def move(action: str) -> Response:
+        return await call(
+            api,
+            "POST",
+            f"/projects/{pid}/units/transitions",
+            json={"action": action, "unit_ids": [flat]},
+        )
+
+    # Not held back by default: the flat can be released whatever the design.
+    assert (await ok(await call(api, "GET", f"/projects/{pid}/sales-readiness")))[
+        "block_release"
+    ] is False
+    assert (await move("open")).status_code == 200
+    assert (await move("hold_back")).status_code == 200
+
+    on = await ok(
+        await call(api, "PUT", f"/projects/{pid}/design-settings", json={"block_release": True})
+    )
+    assert (on["block_release"], on["ready"]) == (True, False)
+    blocked = await move("open")
+    assert blocked.status_code == 409
+    message = blocked.json()["error"]["message"]
+    assert "holds the sale of flats back" in message
+    assert "The design freeze is approved" in message
+
+    # Once everything is approved the flat can be released, and holding it back is never blocked.
+    await schedule(api, pid, kind)
+    await ok(
+        await add(
+            api, pid, "unit-configurations",
+            {"unit_type_id": kind["id"], "planned_units": 6, "status": "approved"},
+        ),
+        201,
+    )  # fmt: skip
+    await ok(
+        await add(
+            api,
+            pid,
+            "design-deliverables",
+            {"name": "Set", "discipline": "MEP", "status": "approved"},
+        ),
+        201,
+    )
+    await ok(await add(api, pid, "design-freezes", {"name": "Freeze", "status": "approved"}), 201)
+    await ok(await add(api, pid, "specification-items", {**SPEC, "status": "approved"}), 201)
+    assert (await move("open")).status_code == 200
+    assert (await move("hold_back")).status_code == 200
+
+    off = await ok(
+        await call(api, "PUT", f"/projects/{pid}/design-settings", json={"block_release": False})
+    )
+    assert off["block_release"] is False
+
+
+async def test_only_a_manager_changes_whether_the_sale_is_held_back(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    url = f"/projects/{pid}/design-settings"
+    body = {"block_release": True}
+    for who in (PM, VIEWER):
+        assert (await call(api, "PUT", url, who, json=body)).status_code == 403
+    assert (await call(api, "PUT", url, None, json=body)).status_code == 401
+    assert (await call(api, "PUT", url, BETA, json=body)).status_code == 404
+    for bad in ({}, {"block_release": True, "extra": 1}, {"block_release": "maybe"}):
+        assert (await call(api, "PUT", url, json=bad)).status_code == 422

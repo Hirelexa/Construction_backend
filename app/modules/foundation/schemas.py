@@ -773,6 +773,14 @@ class SalesReadinessOut(BaseModel):
 
     ready: bool
     checks: list[ReadinessCheck]
+    #: True when the project holds the release of flats back until it is ready.
+    block_release: bool = False
+
+
+class DesignSettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    block_release: bool
 
 
 class OpeningScheduleIn(RegisterIn):

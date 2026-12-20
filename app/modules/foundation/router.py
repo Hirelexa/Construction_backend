@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import CurrentAuth, require_permission
+from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
 from app.modules.foundation import schemas as s
 from app.modules.foundation.catalogue import REGISTERS, Register
 from app.modules.foundation.service import FoundationService
@@ -189,6 +189,20 @@ async def sales_readiness(
 ) -> s.SalesReadinessOut:
     """What still stands between the plan and releasing the flats for sale."""
     return await service.sales_readiness(auth.organization.id, project_id)
+
+
+@router.put(
+    "/{project_id}/design-settings", response_model=s.SalesReadinessOut, dependencies=[Manager]
+)
+async def set_design_settings(
+    project_id: uuid.UUID,
+    data: s.DesignSettingsIn,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> s.SalesReadinessOut:
+    """Hold the sale of flats back until the design is ready, or stop holding it back."""
+    return await service.set_design_settings(auth, project_id, data, client)
 
 
 @router.get(

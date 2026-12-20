@@ -12,6 +12,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     ForeignKey,
@@ -407,6 +408,19 @@ class DeliverableRevision(FoundationRow):
     status: Mapped[str] = mapped_column(String(20))
     changed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     changed_by_name: Mapped[str | None] = mapped_column(String(120))
+
+
+class DesignSetting(FoundationRow):
+    """How a project holds its design to account; one row per project, made when first set.
+    ``block_release``: flats cannot be released for sale until the design is ready."""
+
+    __tablename__ = "design_settings"
+    __table_args__ = (
+        _project_fk("design_settings"),
+        UniqueConstraint("project_id", name="uq_design_settings_project_id"),
+    )
+
+    block_release: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
 
 
 class DesignFreeze(NumberedRow):

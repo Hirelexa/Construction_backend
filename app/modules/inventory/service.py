@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
+from app.modules.foundation.interface import release_blocker
 from app.modules.inventory import floor_plans, importer
 from app.modules.inventory.booking import free_bays_by_level
 from app.modules.inventory.models import (
@@ -951,6 +952,11 @@ class InventoryService:
         """The only way to change a unit's status, for one unit or many (same code, same rules)."""
         self._require(ctx, body.action)
         org = await self._project(ctx, project_id)
+        if body.action == "open":
+            # A project can hold the sale back until its design is ready.
+            blocker = await release_blocker(self.session, org, project_id)
+            if blocker:
+                raise ConflictError(blocker)
         if body.unit_ids is not None:
             ids = list(dict.fromkeys(body.unit_ids))
         else:

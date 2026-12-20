@@ -500,6 +500,13 @@ class FoundationRepository:
             int(unverified),
         )
 
+    async def design_setting(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> m.DesignSetting | None:
+        return await self.session.scalar(
+            select(m.DesignSetting).where(*_mine(m.DesignSetting, organization_id, project_id))
+        )
+
     async def count_where(
         self,
         model: type[m.FoundationRow],

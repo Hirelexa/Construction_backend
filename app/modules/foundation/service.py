@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
+from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.foundation import choices as c
 from app.modules.foundation import models as m
 from app.modules.foundation import schemas as s
@@ -280,7 +281,8 @@ class FoundationService:
         self, organization_id: uuid.UUID, project_id: uuid.UUID
     ) -> s.SalesReadinessOut:
         """Whether the plan and the design are settled enough to release the flats for sale: what
-        passes and what is still open. It informs; it does not stop a booking."""
+        passes and what is still open. Where the project holds the release back, the flats cannot
+        be opened for sale until every check passes."""
         await self._check_project(organization_id, project_id)
         mix = await self.product_mix(organization_id, project_id)
         count, approved = self.repo.count_where, c.AreaStatus.APPROVED.value
@@ -349,7 +351,57 @@ class FoundationService:
                 f"{approved_items} of {items} approved." if items else "No specifications added.",
             ),
         ]  # fmt: skip
-        return s.SalesReadinessOut(ready=all(x.passed for x in checks), checks=checks)
+        setting = await self.repo.design_setting(organization_id, project_id)
+        return s.SalesReadinessOut(
+            ready=all(x.passed for x in checks),
+            checks=checks,
+            block_release=bool(setting and setting.block_release),
+        )
+
+    async def set_design_settings(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        data: s.DesignSettingsIn,
+        client: ClientInfo,
+    ) -> s.SalesReadinessOut:
+        """Turn on or off the holding back of the flats until the design is ready."""
+        org = ctx.organization.id
+        await self._check_project(org, project_id)
+        setting = await self.repo.design_setting(org, project_id)
+        if setting is None:
+            await self.repo.add(
+                m.DesignSetting(
+                    organization_id=org, project_id=project_id, block_release=data.block_release
+                )
+            )
+        else:
+            setting.block_release = data.block_release
+        await record_audit(
+            self.session,
+            ctx,
+            client,
+            category="Inventory",
+            action="Held back the sale of flats until the design is ready"
+            if data.block_release
+            else "Stopped holding back the sale of flats",
+            detail="",
+        )
+        await self.session.commit()
+        return await self.sales_readiness(org, project_id)
+
+    async def release_blocker(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID
+    ) -> str | None:
+        """Why flats cannot be released for sale now, or None when they can."""
+        readiness = await self.sales_readiness(organization_id, project_id)
+        if not readiness.block_release or readiness.ready:
+            return None
+        open_ = "; ".join(x.label for x in readiness.checks if not x.passed)
+        return (
+            "This project holds the sale of flats back until the design is ready. Still open: "
+            f"{open_}. See Design & Product Planning."
+        )
 
     async def generate_floors(
         self, organization_id: uuid.UUID, project_id: uuid.UUID, data: s.FloorGenerateIn
