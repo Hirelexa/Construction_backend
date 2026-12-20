@@ -5,8 +5,8 @@ bathrooms, balconies, parking entitlement, plan, specification package, target s
 type has one. Also the wall and ceiling area of a room and the inspection checklist and approved
 grade of a BOQ mapping. Row level security by organization, like the other project tables.
 
-Revision ID: 0108
-Revises: 0107
+Revision ID: 0113
+Revises: 0112
 Create Date: 2026-12-19 19:00:00.000000
 """
 
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0108'
-down_revision: str | None = '0107'
+revision: str = '0113'
+down_revision: str | None = '0112'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

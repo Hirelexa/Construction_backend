@@ -633,3 +633,94 @@ class UnitConfiguration(NumberedRow):
     target_segment: Mapped[str | None] = mapped_column(String(120))
     accessibility: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20))
+
+
+class TeamRole(FoundationRow):
+    """A role the project needs filled (Project director, Finance manager, ...). It is vacant while
+    nobody active holds it. Responsibilities and, later, approvals point at a role, not a person,
+    so they keep working when the person changes."""
+
+    __tablename__ = "team_roles"
+    __table_args__ = (
+        _project_fk("team_roles"),
+        UniqueConstraint("project_id", "name", name="uq_team_roles_project_id_name"),
+        UniqueConstraint("id", "organization_id", name="uq_team_roles_id_organization_id"),
+    )
+
+    name: Mapped[str] = mapped_column(String(60))
+    department: Mapped[str | None] = mapped_column(String(60))
+    required: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    description: Mapped[str | None] = mapped_column(String(300))
+
+
+class TeamMember(NumberedRow):
+    """An employee (the HRMS keeps the record) holding a role on this project."""
+
+    __tablename__ = "team_members"
+    __table_args__ = (
+        _project_fk("team_members"),
+        ForeignKeyConstraint(
+            ["role_id", "organization_id"],
+            ["team_roles.id", "team_roles.organization_id"],
+            name="fk_team_members_role_id_team_roles",
+        ),
+        ForeignKeyConstraint(
+            ["employee_id", "organization_id"],
+            ["employees.id", "employees.organization_id"],
+            name="fk_team_members_employee_id_employees",
+        ),
+        ForeignKeyConstraint(
+            ["reports_to_id", "organization_id"],
+            ["team_members.id", "team_members.organization_id"],
+            name="fk_team_members_reports_to_id_team_members",
+        ),
+        UniqueConstraint("project_id", "number", name="uq_team_members_project_id_number"),
+        UniqueConstraint(
+            "project_id", "employee_id", "role_id", name="uq_team_members_project_employee_role"
+        ),
+        UniqueConstraint("id", "organization_id", name="uq_team_members_id_organization_id"),
+        CheckConstraint("allocation_percent > 0 AND allocation_percent <= 100", name="allocation"),
+        CheckConstraint(
+            "end_date IS NULL OR start_date IS NULL OR end_date >= start_date", name="dates"
+        ),
+        CheckConstraint("reports_to_id IS NULL OR reports_to_id <> id", name="reports_to"),
+        CheckConstraint(_in("status", c.TeamMemberStatus), name="status"),
+    )
+
+    role_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    allocation_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    reports_to_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    access_scope: Mapped[str | None] = mapped_column(String(120))
+    responsibilities: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class TeamResponsibility(NumberedRow):
+    """One line of the responsibility matrix: who is Responsible, Accountable, Consulted and
+    Informed for a process, each given as a role of the project."""
+
+    __tablename__ = "team_responsibilities"
+    __table_args__ = (
+        _project_fk("team_responsibilities"),
+        *(
+            ForeignKeyConstraint(
+                [column, "organization_id"],
+                ["team_roles.id", "team_roles.organization_id"],
+                name=f"fk_team_responsibilities_{column}_team_roles",
+            )
+            for column in ("responsible_id", "accountable_id", "consulted_id", "informed_id")
+        ),
+        UniqueConstraint("project_id", "number", name="uq_team_responsibilities_project_id_number"),
+        UniqueConstraint("project_id", "process", name="uq_team_responsibilities_project_process"),
+    )
+
+    process: Mapped[str] = mapped_column(String(160))
+    area: Mapped[str | None] = mapped_column(String(120))
+    responsible_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    accountable_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    consulted_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    informed_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    delegation_rules: Mapped[str | None] = mapped_column(Text)

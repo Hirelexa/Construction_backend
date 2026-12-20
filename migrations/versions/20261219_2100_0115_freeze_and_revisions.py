@@ -4,8 +4,8 @@ A design deliverable can carry a link to its document, and every change of its r
 is kept as a row of design_deliverable_revisions (who, and when). Row level security by
 organization, like the other project tables.
 
-Revision ID: 0110
-Revises: 0109
+Revision ID: 0115
+Revises: 0114
 Create Date: 2026-12-19 21:00:00.000000
 """
 
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0110'
-down_revision: str | None = '0109'
+revision: str = '0115'
+down_revision: str | None = '0114'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

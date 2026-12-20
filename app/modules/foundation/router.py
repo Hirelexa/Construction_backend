@@ -14,10 +14,16 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
+from app.modules.auth.dependencies import ClientDep, CurrentAuth, record_audit, require_permission
 from app.modules.foundation import schemas as s
-from app.modules.foundation.catalogue import REGISTERS, Register
-from app.modules.foundation.service import FoundationService
+from app.modules.foundation.catalogue import (
+    REGISTERS,
+    TEAM_MEMBERS,
+    TEAM_RESPONSIBILITIES,
+    TEAM_ROLES,
+    Register,
+)
+from app.modules.foundation.service import AuditHook, FoundationService
 
 router = APIRouter(
     prefix="/projects",
@@ -39,6 +45,28 @@ def get_service(session: SessionDep) -> FoundationService:
 ServiceDep = Annotated[FoundationService, Depends(get_service)]
 Search = Annotated[str | None, Query(max_length=100)]
 StatusFilter = Annotated[str | None, Query(max_length=30)]
+
+
+def _audit_for(
+    reg: Register, session: SessionDep, auth: CurrentAuth, client: ClientDep
+) -> AuditHook | None:
+    """Changes to the project team are written to the audit log; the other registers are not."""
+    if reg not in (TEAM_ROLES, TEAM_MEMBERS, TEAM_RESPONSIBILITIES):
+        return None
+
+    async def hook(action: str, detail: str, target_id: uuid.UUID) -> None:
+        await record_audit(
+            session,
+            auth,
+            client,
+            category="Organization",
+            action=action,
+            detail=detail,
+            target_type="team",
+            target_id=target_id,
+        )
+
+    return hook
 
 
 def _add_register_routes(reg: Register) -> None:
@@ -65,20 +93,31 @@ def _add_register_routes(reg: Register) -> None:
             limit=page.limit,
             offset=page.offset,
         )
+        items = [out.model_validate(row) for row in rows]
+        await service.decorate(reg, auth.organization.id, project_id, items)
         return Page[Any](
-            items=[out.model_validate(row) for row in rows],
+            items=items,
             total=total,
             limit=page.limit,
             offset=page.offset,
         )
 
     async def add_row(
-        project_id: uuid.UUID, data: s.RegisterIn, service: ServiceDep, auth: CurrentAuth
+        project_id: uuid.UUID,
+        data: s.RegisterIn,
+        service: ServiceDep,
+        auth: CurrentAuth,
+        session: SessionDep,
+        client: ClientDep,
     ) -> Any:
+        audit = _audit_for(reg, session, auth, client)
         actor = (auth.user.id, auth.user.name)
-        return out.model_validate(
-            await service.create(reg, auth.organization.id, project_id, data, actor)
+        row = await service.create(
+            reg, auth.organization.id, project_id, data, audit=audit, actor=actor
         )
+        item = out.model_validate(row)
+        await service.decorate(reg, auth.organization.id, project_id, [item])
+        return item
 
     async def replace_row(
         project_id: uuid.UUID,
@@ -86,17 +125,28 @@ def _add_register_routes(reg: Register) -> None:
         data: s.RegisterIn,
         service: ServiceDep,
         auth: CurrentAuth,
+        session: SessionDep,
+        client: ClientDep,
     ) -> Any:
-        return out.model_validate(
-            await service.replace(
-                reg, auth.organization.id, project_id, row_id, data, (auth.user.id, auth.user.name)
-            )
+        audit = _audit_for(reg, session, auth, client)
+        actor = (auth.user.id, auth.user.name)
+        row = await service.replace(
+            reg, auth.organization.id, project_id, row_id, data, audit=audit, actor=actor
         )
+        item = out.model_validate(row)
+        await service.decorate(reg, auth.organization.id, project_id, [item])
+        return item
 
     async def remove_row(
-        project_id: uuid.UUID, row_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+        project_id: uuid.UUID,
+        row_id: uuid.UUID,
+        service: ServiceDep,
+        auth: CurrentAuth,
+        session: SessionDep,
+        client: ClientDep,
     ) -> Response:
-        await service.delete(reg, auth.organization.id, project_id, row_id)
+        audit = _audit_for(reg, session, auth, client)
+        await service.delete(reg, auth.organization.id, project_id, row_id, audit)
         return Response(status_code=status_code_no_content)
 
     # The body of an add and of a replace is this register's input shape.

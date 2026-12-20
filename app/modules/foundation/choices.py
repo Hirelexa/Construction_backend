@@ -163,3 +163,8 @@ class OpeningType(StrEnum):
 class BoqLinkStatus(StrEnum):
     PENDING = "pending"
     LINKED = "linked"
+
+
+class TeamMemberStatus(StrEnum):
+    ACTIVE = "active"
+    INACTIVE = "inactive"

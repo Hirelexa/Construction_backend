@@ -1,7 +1,7 @@
 """Business rules and transaction boundaries (commit happens here, once per use case)."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -15,8 +15,15 @@ from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.foundation import choices as c
 from app.modules.foundation import models as m
 from app.modules.foundation import schemas as s
-from app.modules.foundation.catalogue import DESIGN_DELIVERABLES, Register
+from app.modules.foundation.catalogue import (
+    DESIGN_DELIVERABLES,
+    TEAM_MEMBERS,
+    TEAM_RESPONSIBILITIES,
+    TEAM_ROLES,
+    Register,
+)
 from app.modules.foundation.repository import FoundationRepository
+from app.modules.hrms.interface import employee_briefs
 from app.modules.inventory.interface import (
     TowerLayout,
     count_unit_types,
@@ -66,6 +73,21 @@ def floor_types(layout: TowerLayout) -> list[c.FloorType]:
         for k in range(1, layout.refuge_floors + 1):
             kinds[free[(k * len(free)) // (layout.refuge_floors + 1)]] = c.FloorType.REFUGE
     return kinds
+
+
+# Called before a change is committed: (what happened, which record, its id).
+AuditHook = Callable[[str, str, uuid.UUID], Awaitable[None]]
+
+
+def _describe(row: Any) -> str:
+    """What a record is called in the audit log."""
+    if isinstance(row, m.TeamRole):
+        return str(row.name)
+    if isinstance(row, m.TeamResponsibility):
+        return str(row.process)
+    if isinstance(row, m.TeamMember):
+        return f"TM-{row.number:03d}"
+    return ""
 
 
 def _plain(data: s.RegisterIn) -> dict[str, Any]:
@@ -176,6 +198,14 @@ class FoundationService:
             organization_id, project_id, approval_id
         ):
             raise UnprocessableError("That approval is not part of this project.")
+        if isinstance(data, s.TeamRoleIn) and await self.repo.value_taken(
+            m.TeamRole, organization_id, project_id, "name", data.name, except_id=row_id
+        ):
+            raise UnprocessableError(f"The project already has a role called {data.name}.")
+        if isinstance(data, s.TeamMemberIn):
+            await self._check_member(organization_id, project_id, data, row_id)
+        if isinstance(data, s.TeamResponsibilityIn):
+            await self._check_responsibility(organization_id, project_id, data, row_id)
         if isinstance(data, s.LandOwnerIn):
             others = await self.repo.other_shares(
                 organization_id, project_id, data.parcel_id, except_id=row_id
@@ -187,12 +217,78 @@ class FoundationService:
                     f"{left.normalize():f}% is left on this parcel."
                 )
 
+    async def _check_member(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        data: s.TeamMemberIn,
+        row_id: uuid.UUID | None,
+    ) -> None:
+        if not await self.repo.role_exists(organization_id, project_id, data.role_id):
+            raise UnprocessableError("That role is not part of this project.")
+        found = await employee_briefs(self.session, organization_id, {data.employee_id})
+        employee = found.get(data.employee_id)
+        if employee is None:
+            raise UnprocessableError("That employee was not found.")
+        if not employee.active and data.status == c.TeamMemberStatus.ACTIVE:
+            raise UnprocessableError(
+                f"{employee.name} has left, so cannot hold an active role on the project."
+            )
+        if await self.repo.member_taken(
+            organization_id, project_id, data.employee_id, data.role_id, except_id=row_id
+        ):
+            raise UnprocessableError(f"{employee.name} already holds that role on this project.")
+        if data.reports_to_id is None:
+            return
+        if data.reports_to_id == row_id:
+            raise UnprocessableError("Nobody can report to themselves.")
+        manager = await self.repo.team_member(organization_id, project_id, data.reports_to_id)
+        if manager is None:
+            raise UnprocessableError("The person they report to is not on this project's team.")
+        for _ in range(50):  # walk up the line: it must not lead back to this person
+            if manager.reports_to_id is None:
+                return
+            if manager.reports_to_id == row_id:
+                raise UnprocessableError("That would make people report to each other in a loop.")
+            up = await self.repo.team_member(organization_id, project_id, manager.reports_to_id)
+            if up is None:
+                return
+            manager = up
+
+    async def _check_responsibility(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        data: s.TeamResponsibilityIn,
+        row_id: uuid.UUID | None,
+    ) -> None:
+        for role_id in (
+            data.responsible_id,
+            data.accountable_id,
+            data.consulted_id,
+            data.informed_id,
+        ):
+            if role_id is not None and not await self.repo.role_exists(
+                organization_id, project_id, role_id
+            ):
+                raise UnprocessableError("A role you chose is not part of this project.")
+        if await self.repo.value_taken(
+            m.TeamResponsibility,
+            organization_id,
+            project_id,
+            "process",
+            data.process,
+            except_id=row_id,
+        ):
+            raise UnprocessableError(f"The matrix already has a line for {data.process}.")
+
     async def create(
         self,
         reg: Register,
         organization_id: uuid.UUID,
         project_id: uuid.UUID,
         data: s.RegisterIn,
+        audit: AuditHook | None = None,
         actor: Actor | None = None,
     ) -> Any:
         await self._check_project(organization_id, project_id)
@@ -211,6 +307,8 @@ class FoundationService:
                 if isinstance(row, m.DesignDeliverable):
                     await self.session.flush()
                     await self._note_revision(row, actor)
+                if audit is not None:
+                    await audit(f"Added {reg.label}", _describe(row), row.id)
                 await self.session.commit()
             except IntegrityError:
                 # Two records added at once can pick the same number: the loser asks again.
@@ -464,6 +562,7 @@ class FoundationService:
         project_id: uuid.UUID,
         row_id: uuid.UUID,
         data: s.RegisterIn,
+        audit: AuditHook | None = None,
         actor: Actor | None = None,
     ) -> Any:
         row = await self._row(reg, organization_id, project_id, row_id)
@@ -474,6 +573,8 @@ class FoundationService:
             setattr(row, field, value)
         if isinstance(row, m.DesignDeliverable) and before != (row.revision, row.status):
             await self._note_revision(row, actor)
+        if audit is not None:
+            await audit(f"Changed {reg.label}", _describe(row), row.id)
         await self.session.commit()
         await self.session.refresh(row)
         return row
@@ -484,6 +585,7 @@ class FoundationService:
         organization_id: uuid.UUID,
         project_id: uuid.UUID,
         row_id: uuid.UUID,
+        audit: AuditHook | None = None,
     ) -> None:
         row = await self._row(reg, organization_id, project_id, row_id)
         await self._check_frozen(organization_id, project_id, row, None)
@@ -501,6 +603,18 @@ class FoundationService:
             used = await self.repo.specification_mappings(organization_id, project_id, row_id)
             if used:
                 raise ConflictError("This specification still has BOQ mappings. Remove them first.")
+        if isinstance(row, m.TeamRole) and await self.repo.role_users(
+            organization_id, project_id, row_id
+        ):
+            raise ConflictError(
+                "This role still has people or responsibilities. Remove or move them first."
+            )
+        if isinstance(row, m.TeamMember) and await self.repo.reporters(
+            organization_id, project_id, row_id
+        ):
+            raise ConflictError("Some people report to this person. Change that first.")
+        if audit is not None:
+            await audit(f"Removed {reg.label}", _describe(row), row.id)
         await self.repo.delete(row)
         await self.session.commit()
 
@@ -534,6 +648,93 @@ class FoundationService:
         await self.session.refresh(row)
         return row
 
+    # --- the project team: names the pages show beside the stored ids ------------------------
+
+    async def decorate(
+        self, reg: Register, organization_id: uuid.UUID, project_id: uuid.UUID, items: Sequence[Any]
+    ) -> None:
+        """Fill in what a record shows but does not store: role names, the employee's name and
+        department (the HRMS keeps those), and how covered each line of the matrix is."""
+        if not items or reg not in (TEAM_ROLES, TEAM_MEMBERS, TEAM_RESPONSIBILITIES):
+            return
+        roles = {r.id: r for r in await self.repo.team_roles(organization_id, project_id)}
+        active = await self.repo.active_by_role(organization_id, project_id)
+        if reg is TEAM_ROLES:
+            for item in items:
+                item.active_members = active.get(item.id, 0)
+        elif reg is TEAM_RESPONSIBILITIES:
+
+            def name(role_id: uuid.UUID | None) -> str | None:
+                return roles[role_id].name if role_id in roles else None
+
+            for item in items:
+                item.responsible_name = name(item.responsible_id)
+                item.accountable_name = name(item.accountable_id)
+                item.consulted_name = name(item.consulted_id)
+                item.informed_name = name(item.informed_id)
+                covered = active.get(item.responsible_id, 0) and active.get(item.accountable_id, 0)
+                item.status = "assigned" if covered else "pending"
+        else:
+            managers = await self.repo.members_by_id(
+                organization_id,
+                project_id,
+                {i.reports_to_id for i in items if i.reports_to_id is not None},
+            )
+            who = {i.employee_id for i in items} | {mgr.employee_id for mgr in managers.values()}
+            briefs = await employee_briefs(self.session, organization_id, who)
+            totals = await self.repo.allocation_totals(
+                organization_id, {i.employee_id for i in items}
+            )
+            for item in items:
+                brief = briefs.get(item.employee_id)
+                item.role_name = roles[item.role_id].name if item.role_id in roles else None
+                if brief is not None:
+                    item.employee_code = brief.code
+                    item.employee_name = brief.name
+                    item.department = brief.department
+                manager = managers.get(item.reports_to_id) if item.reports_to_id else None
+                if manager is not None and manager.employee_id in briefs:
+                    item.reports_to_name = briefs[manager.employee_id].name
+                item.total_allocation_percent = totals.get(item.employee_id)
+
+    async def _team(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> s.TeamSummary:
+        count = self.repo.count_where
+        roles = await self.repo.team_roles(organization_id, project_id)
+        active = await self.repo.active_by_role(organization_id, project_id)
+        required = [r for r in roles if r.required]
+        vacant = sorted(r.name for r in required if not active.get(r.id))
+        members = await count(m.TeamMember, organization_id, project_id)
+        active_members = await count(
+            m.TeamMember,
+            organization_id,
+            project_id,
+            m.TeamMember.status == c.TeamMemberStatus.ACTIVE.value,
+        )
+        lines = await self.repo.responsibility_pairs(organization_id, project_id)
+        pending = sum(
+            1 for responsible, accountable in lines
+            if not active.get(responsible) or not active.get(accountable)
+        )  # fmt: skip
+        status: s.PageStatus = (
+            "not_started"
+            if not roles and not members and not lines
+            else "complete"
+            if required and not vacant and lines and pending == 0
+            else "in_progress"
+        )
+        return s.TeamSummary(
+            status=status,
+            roles=len(roles),
+            required_roles=len(required),
+            filled_roles=len(required) - len(vacant),
+            vacant_roles=vacant,
+            members=members,
+            active_members=active_members,
+            responsibilities=len(lines),
+            pending_responsibilities=pending,
+            over_allocated=await self.repo.over_allocated(organization_id, project_id),
+        )
+
     # --- the summary -----------------------------------------------------------------------
 
     async def summary(
@@ -559,6 +760,7 @@ class FoundationService:
             design=await self._design(organization_id, project_id),
             specifications=await self._specifications(organization_id, project_id),
             schedules=await self._schedules(organization_id, project_id),
+            team=await self._team(organization_id, project_id),
         )
 
     async def product_mix(

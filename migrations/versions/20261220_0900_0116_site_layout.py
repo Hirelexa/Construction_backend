@@ -3,8 +3,8 @@
 towers gets site_x_m and site_y_m (metres from the middle of the site, both or neither) and
 site_rotation (0, 90, 180 or 270 degrees), so the 3D view can show the buildings as planned.
 
-Revision ID: 0111
-Revises: 0110
+Revision ID: 0116
+Revises: 0115
 Create Date: 2026-12-20 09:00:00.000000
 """
 
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0111'
-down_revision: str | None = '0110'
+revision: str = '0116'
+down_revision: str | None = '0115'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -820,6 +820,99 @@ class OpeningScheduleOut(RegisterOut):
     status: c.AreaStatus
 
 
+# --- Project Team -------------------------------------------------------------------------------
+
+
+class TeamRoleIn(RegisterIn):
+    name: Req60
+    department: Opt60 = None
+    required: bool = True
+    description: Opt300 = None
+
+
+class TeamRoleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    department: str | None
+    required: bool
+    description: str | None
+    created_at: datetime
+    updated_at: datetime
+    # Filled in by the service: how many active people hold the role.
+    active_members: int = 0
+
+
+class TeamMemberIn(RegisterIn):
+    role_id: uuid.UUID
+    employee_id: uuid.UUID
+    allocation_percent: Annotated[Decimal, Field(gt=0, le=100, max_digits=5, decimal_places=2)] = (
+        Decimal(100)
+    )
+    start_date: date | None = None
+    end_date: date | None = None
+    reports_to_id: uuid.UUID | None = None
+    access_scope: Opt120 = None
+    responsibilities: OptLong = None
+    status: c.TeamMemberStatus = c.TeamMemberStatus.ACTIVE
+
+    @model_validator(mode="after")
+    def _dates(self) -> Self:
+        _dates_in_order(
+            self.start_date, self.end_date, "The end date cannot be before the start date"
+        )
+        return self
+
+
+class TeamMemberOut(RegisterOut):
+    PREFIX: ClassVar[str] = "TM"
+    role_id: uuid.UUID
+    employee_id: uuid.UUID
+    allocation_percent: Decimal
+    start_date: date | None
+    end_date: date | None
+    reports_to_id: uuid.UUID | None
+    access_scope: str | None
+    responsibilities: str | None
+    status: c.TeamMemberStatus
+    # Filled in by the service from the roles and the HRMS, which keeps the employee record.
+    role_name: str | None = None
+    employee_code: str | None = None
+    employee_name: str | None = None
+    department: str | None = None
+    reports_to_name: str | None = None
+    # The employee's allocation over all the projects they are active on.
+    total_allocation_percent: Decimal | None = None
+
+
+class TeamResponsibilityIn(RegisterIn):
+    process: Req160
+    area: Opt120 = None
+    responsible_id: uuid.UUID
+    accountable_id: uuid.UUID
+    consulted_id: uuid.UUID | None = None
+    informed_id: uuid.UUID | None = None
+    delegation_rules: OptLong = None
+
+
+class TeamResponsibilityOut(RegisterOut):
+    PREFIX: ClassVar[str] = "RM"
+    process: str
+    area: str | None
+    responsible_id: uuid.UUID
+    accountable_id: uuid.UUID
+    consulted_id: uuid.UUID | None
+    informed_id: uuid.UUID | None
+    delegation_rules: str | None
+    # Filled in by the service: the role names, and whether the line is covered by people.
+    responsible_name: str | None = None
+    accountable_name: str | None = None
+    consulted_name: str | None = None
+    informed_name: str | None = None
+    status: Literal["assigned", "pending"] = "pending"
+
+
 # --- Summary: the cards at the top of each page and the dot beside each page ---------------------
 
 PageStatus = Literal["not_started", "in_progress", "complete"]
@@ -917,6 +1010,19 @@ class SchedulesSummary(BaseModel):
     flats: int
 
 
+class TeamSummary(BaseModel):
+    status: PageStatus
+    roles: int
+    required_roles: int
+    filled_roles: int  # required roles with an active person
+    vacant_roles: list[str]  # the names of the required roles nobody holds
+    members: int
+    active_members: int
+    responsibilities: int
+    pending_responsibilities: int  # lines whose Responsible or Accountable role is vacant
+    over_allocated: int  # employees allocated above 100% across their projects
+
+
 class FoundationSummary(BaseModel):
     general: GeneralSummary
     land: LandSummary
@@ -926,3 +1032,4 @@ class FoundationSummary(BaseModel):
     design: DesignSummary
     specifications: SpecificationsSummary
     schedules: SchedulesSummary
+    team: TeamSummary

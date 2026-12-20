@@ -92,9 +92,9 @@ async def record_audit(
     This is how other modules write to the audit log without reaching into this module's internals.
     """
     await AuthRepository(session).add_audit(
-        organization_id=context.organization.id,
-        actor_id=context.user.id,
-        actor_label=context.user.name,
+        organization_id=context.organization_id,
+        actor_id=context.actor_id,
+        actor_label=context.actor_label,
         category=category,
         action=action,
         target_type=target_type,

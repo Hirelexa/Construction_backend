@@ -5,8 +5,8 @@ specification groups and items with their BOQ mappings, and the room and opening
 flat types. Each links to its project (and to a specification or a flat type) by a composite foreign
 key. Row level security by organization, like the other project tables.
 
-Revision ID: 0107
-Revises: 0106
+Revision ID: 0112
+Revises: 0111
 Create Date: 2026-12-19 18:00:00.000000
 """
 
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0107'
-down_revision: str | None = '0106'
+revision: str = '0112'
+down_revision: str | None = '0111'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

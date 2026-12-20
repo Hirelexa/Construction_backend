@@ -4,8 +4,8 @@ unit_configuration_rows gets the planned number of flats and planned saleable ar
 so the product mix can be set against the flats the project really has. A design deliverable may
 now belong to one building (empty: the whole project).
 
-Revision ID: 0109
-Revises: 0108
+Revision ID: 0114
+Revises: 0113
 Create Date: 2026-12-19 20:00:00.000000
 """
 
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0109'
-down_revision: str | None = '0108'
+revision: str = '0114'
+down_revision: str | None = '0113'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

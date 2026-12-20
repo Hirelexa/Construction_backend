@@ -3,8 +3,8 @@
 design_settings: one row per project, with block_release. Row level security by organization,
 like the other project tables.
 
-Revision ID: 0113
-Revises: 0112
+Revision ID: 0118
+Revises: 0117
 Create Date: 2026-12-20 13:00:00.000000
 """
 
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0113'
-down_revision: str | None = '0112'
+revision: str = '0118'
+down_revision: str | None = '0117'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -3,8 +3,8 @@
 site_roads: a straight, named road of a project, between two points across or down the plan, with
 a width. Row level security by organization, like the other project tables.
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0117
+Revises: 0116
 Create Date: 2026-12-20 11:00:00.000000
 """
 
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0112'
-down_revision: str | None = '0111'
+revision: str = '0117'
+down_revision: str | None = '0116'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
