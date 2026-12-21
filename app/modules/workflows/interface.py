@@ -86,13 +86,83 @@ async def submit_request(
     )
 
 
+async def decide_request(
+    session: AsyncSession,
+    auth: AuthContext,
+    client: ClientInfo,
+    project_id: uuid.UUID,
+    request_id: uuid.UUID,
+    kind: str,
+    comment: str | None,
+) -> RequestFacts:
+    """Approve, return or reject in the caller's name, without committing: the caller saves the
+    decision together with the record it decides. The same checks as the approvals screen apply
+    (assigned level, no self-approval, comment rules), because it is the same service."""
+    from app.modules.workflows.choices import ActionKind
+
+    out = await WorkflowService(session).decide(
+        auth, client, project_id, request_id, ActionKind(kind), comment, commit=False
+    )
+    return RequestFacts(
+        id=out.id,
+        code=out.code,
+        reference=out.reference,
+        status=out.status.value,
+        decided_at=out.decided_at,
+    )
+
+
+async def submit_request_uncommitted(
+    session: AsyncSession,
+    auth: AuthContext,
+    client: ClientInfo,
+    project_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    reference: str,
+    note: str | None,
+) -> RequestFacts:
+    """Like ``submit_request`` but leaves the commit to the caller."""
+    out = await WorkflowService(session).submit(
+        auth,
+        client,
+        project_id,
+        RequestIn(workflow_id=workflow_id, reference=reference, note=note),
+        commit=False,
+    )
+    return RequestFacts(
+        id=out.id,
+        code=out.code,
+        reference=out.reference,
+        status=out.status.value,
+        decided_at=out.decided_at,
+    )
+
+
+async def request_status(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID, request_id: uuid.UUID
+) -> RequestFacts | None:
+    row = await WorkflowRepository(session).request(organization_id, project_id, request_id)
+    if row is None:
+        return None
+    return RequestFacts(
+        id=row.id,
+        code=f"AR-{row.number:03d}",
+        reference=row.reference,
+        status=row.status,
+        decided_at=row.decided_at,
+    )
+
+
 __all__ = [
     "SUBJECT_LABELS",
     "RequestFacts",
     "SubjectType",
+    "decide_request",
     "escalate_overdue",
     "latest_request",
+    "request_status",
     "submit_request",
+    "submit_request_uncommitted",
     "workflow_id_for",
     "workflow_summary",
 ]

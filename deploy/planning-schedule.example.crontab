@@ -1,0 +1,13 @@
+# FOR REVIEW ONLY. Not installed, not activated. Sales planning, collections and cash flow jobs.
+# Install by hand after review, on the server, next to the jobs in docs/DEPLOYMENT.md. Each line goes
+# through run-job.sh, which takes a lock so a run is skipped while the previous one is still busy.
+#
+# Cash flow forecasts that were requested (and refreshed after changes). Retries, lost-worker recovery,
+# and reuse of a forecast whose inputs have not changed happen inside the command.
+* * * * *   /opt/construction/deploy/run-job.sh run-forecasts
+# Outbox events: booking changes, approvals, billing batches, plan approval (marketing budget drafts).
+* * * * *   /opt/construction/deploy/run-job.sh process-outbox
+# Overdue demands become actions for the collections team; late actions are escalated once.
+*/15 * * * * /opt/construction/deploy/run-job.sh escalate-actions
+# Virus scan of uploaded planning files (the same command also scans owner documents).
+* * * * *   /opt/construction/deploy/run-job.sh scan-documents

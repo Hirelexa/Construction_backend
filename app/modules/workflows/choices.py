@@ -12,6 +12,11 @@ class SubjectType(StrEnum):
     AREA_BASELINE = "area_baseline"
     DESIGN_FREEZE = "design_freeze"
     BUDGET_APPROVAL = "budget_approval"
+    # Sales, collections and cash flow planning: approved record by record.
+    SALES_PLAN = "sales_plan"
+    MARKETING_PLAN = "marketing_plan"
+    BILLING_BATCH = "billing_batch"
+    REFUND_REQUEST = "refund_request"
 
 
 SUBJECT_LABELS: dict[SubjectType, str] = {
@@ -20,7 +25,22 @@ SUBJECT_LABELS: dict[SubjectType, str] = {
     SubjectType.AREA_BASELINE: "Area baseline",
     SubjectType.DESIGN_FREEZE: "Design freeze",
     SubjectType.BUDGET_APPROVAL: "Budget approval",
+    SubjectType.SALES_PLAN: "Sales plan",
+    SubjectType.MARKETING_PLAN: "Marketing plan",
+    SubjectType.BILLING_BATCH: "Billing batch",
+    SubjectType.REFUND_REQUEST: "Refund request",
 }
+
+PLANNING_SUBJECTS = frozenset(
+    {
+        SubjectType.SALES_PLAN.value,
+        SubjectType.MARKETING_PLAN.value,
+        SubjectType.BILLING_BATCH.value,
+        SubjectType.REFUND_REQUEST.value,
+    }
+)
+# What a project must configure before it can go live; planning approvals are optional setup.
+SETUP_SUBJECTS = tuple(k for k in SubjectType if k.value not in PLANNING_SUBJECTS)
 
 
 class WorkflowStatus(StrEnum):

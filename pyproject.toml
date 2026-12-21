@@ -85,7 +85,10 @@ pythonpath = ["."]
 testpaths = ["tests"]
 filterwarnings = ["error"]  # unclosed connections, un-awaited coroutines etc. fail the run
 addopts = "-ra --strict-markers"
-markers = ["shipped_viewer: run with the Viewer role exactly as shipped (see conftest.viewer_reads_everything)"]
+markers = [
+  "shipped_viewer: run with the Viewer role exactly as shipped (see conftest.viewer_reads_everything)",
+  "concurrency: real multi-session tests on their own rebuilt disposable database",
+]
 
 [tool.coverage.run]
 branch = true

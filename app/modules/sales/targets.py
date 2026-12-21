@@ -20,7 +20,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import UnprocessableError
+from app.core.errors import ConflictError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.sales.base import SalesBase
 from app.modules.sales.models import SalesTarget
@@ -266,6 +266,26 @@ class TargetsRepository:
         )
         return list(rows.all())
 
+    async def managed(
+        self, org: uuid.UUID, project: uuid.UUID, cells: set[tuple[uuid.UUID, date]]
+    ) -> list[tuple[uuid.UUID, date]]:
+        """Which of these tower-months belong to an active sales plan."""
+        if not cells:
+            return []
+        rows = await self.session.execute(
+            text(
+                "SELECT tower_id, month FROM sales_targets WHERE organization_id = :o"
+                " AND project_id = :p AND plan_id IS NOT NULL AND month >= :a AND month <= :z"
+            ),
+            {
+                "o": org,
+                "p": project,
+                "a": min(m for _, m in cells),
+                "z": max(m for _, m in cells),
+            },
+        )
+        return [(r.tower_id, r.month) for r in rows if (r.tower_id, r.month) in cells]
+
     async def save(self, rows: list[dict[str, Any]], clear: list[tuple[uuid.UUID, date]]) -> None:
         if rows:
             stmt = insert(SalesTarget).values(rows)
@@ -346,6 +366,12 @@ class TargetService(SalesBase):
                     "avg_price": cell.avg_price, "updated_by": ctx.user.id,
                 }
             )  # fmt: skip
+        managed = await self.targets_repo.managed(org, project_id, seen)
+        if managed:
+            raise ConflictError(
+                f"{len(managed)} of these months belong to an active sales plan. Revise the plan "
+                "instead of editing its published targets."
+            )
         await self.targets_repo.save(rows, clear)
         await self._audit(
             ctx, client, "Sales targets saved", f"{len(rows)} set, {len(clear)} cleared",

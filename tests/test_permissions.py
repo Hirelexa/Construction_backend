@@ -181,6 +181,37 @@ HRMS_EXTRA_KEYS = {
 }
 
 
+# Sales, collections and cash flow planning (docs/sales-planning/). The frontend's site configuration
+# must mirror these before the role editor can show them.
+SP_CF_KEYS = {
+    f"{module}:{action}"
+    for module, actions in {
+        "sales_planning": ("view", "create", "edit", "action", "submit", "approve", "activate"),
+        "marketing_planning": ("view", "create", "edit", "action", "submit", "approve"),
+        "billing_rules": ("view", "create", "edit"),
+        "billing": ("action", "submit", "approve", "issue"),
+        "payment_evidence": ("view", "create", "action", "verify", "confirm"),
+        "collections": ("view", "create", "action", "assign"),
+        "loans": ("view", "create", "action", "request"),
+        "refunds": ("view", "create", "action", "approve"),
+        "forecast": ("view", "create", "edit", "calculate"),
+        "certification": ("view", "certify", "revoke", "adjust"),
+        "planning": (
+            "view",
+            "import",
+            "export",
+            "review",
+            "audit",
+            "resolve",
+            "configure",
+            "upload",
+            "download",
+        ),
+    }.items()
+    for action in actions
+}
+
+
 def role(name: str) -> frozenset[str]:
     return next(r.permissions for r in DEFAULT_ROLES if r.name == name)
 
@@ -193,8 +224,17 @@ def test_module_permissions_match_the_frontend_catalogue() -> None:
         | HRMS_LABOUR_KEYS
         | CRM_RBAC_KEYS
         | HRMS_EXTRA_KEYS
+        | SP_CF_KEYS
     )
-    assert len(MODULE_PERMISSIONS) == 118
+    assert len(MODULE_PERMISSIONS) == 119 + len(SP_CF_KEYS)
+
+
+def test_checkers_are_not_the_accounts_makers() -> None:
+    accounts = role("Accounts")
+    assert {"billing:submit", "billing:issue", "payment_evidence:verify"} <= accounts
+    assert not accounts & {"billing:approve", "refunds:approve", "sales_planning:approve"}
+    assert role("Project manager") >= SP_CF_KEYS
+    assert not role("Sales executive") & SP_CF_KEYS
 
 
 def test_admin_permissions_are_separate_from_module_permissions() -> None:

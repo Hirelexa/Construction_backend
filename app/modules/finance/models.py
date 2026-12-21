@@ -1036,6 +1036,8 @@ class FinancePaymentReminderLog(UUIDPrimaryKeyMixin, Base):
     stage: Mapped[str] = mapped_column(String(24), nullable=False)
     channel: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(20), server_default="sent", default="sent")
+    # Why a reminder was not sent (consent, template, paid, disputed, cancelled ...).
+    skip_reason: Mapped[str | None] = mapped_column(String(80))
     sent_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
