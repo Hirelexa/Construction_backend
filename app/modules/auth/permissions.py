@@ -65,6 +65,31 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         # nothing of anyone else's. It is held by the Channel Partner role alone.
         "portal",
     ),
+    # Sales, collections and cash flow planning (Bonsai SP-CF v1, docs/sales-planning/). Writes
+    # are split by decision so maker and checker can be different people.
+    "sales_planning": ("view", "create", "edit", "action", "submit", "approve", "activate"),
+    "marketing_planning": ("view", "create", "edit", "action", "submit", "approve"),
+    "billing_rules": ("view", "create", "edit"),
+    "billing": ("action", "submit", "approve", "issue"),
+    "payment_evidence": ("view", "create", "action", "verify", "confirm"),
+    "collections": ("view", "create", "action", "assign"),
+    "loans": ("view", "create", "action", "request"),
+    "refunds": ("view", "create", "action", "approve"),
+    "forecast": ("view", "create", "edit", "calculate"),
+    # Construction certificates that release billing, and the proposals that correct what a revised
+    # or revoked certificate had released (supplement 1 to the RC2 contract).
+    "certification": ("view", "certify", "revoke", "adjust"),
+    "planning": (
+        "view",
+        "import",
+        "export",
+        "review",
+        "audit",
+        "resolve",
+        "configure",
+        "upload",
+        "download",
+    ),
     "hrms": (
         "view",
         "manage",
@@ -127,6 +152,37 @@ _PARTNER_FINANCE = frozenset(
 )
 # Staff roles never carry the partner's own-portal permission: it reads as one partner.
 _PARTNER_PORTAL = frozenset({"partners:portal"})
+# What the Accounts role does in collections and cash flow: it prepares, a checker approves.
+_ACCOUNTS_PLANNING = frozenset(
+    {
+        "certification:view",
+        "billing_rules:view",
+        "billing:action",
+        "billing:submit",
+        "billing:issue",
+        "payment_evidence:view",
+        "payment_evidence:create",
+        "payment_evidence:action",
+        "payment_evidence:verify",
+        "collections:view",
+        "collections:create",
+        "collections:action",
+        "loans:view",
+        "loans:create",
+        "loans:action",
+        "loans:request",
+        "refunds:view",
+        "refunds:create",
+        "refunds:action",
+        "forecast:view",
+        "forecast:calculate",
+        "planning:view",
+        "planning:import",
+        "planning:export",
+        "planning:upload",
+        "planning:download",
+    }
+)
 _ADMIN_PERMISSIONS = ("users:invite", "users:manage", "roles:manage", "audit:view")
 
 MODULE_PERMISSIONS: frozenset[str] = frozenset(
@@ -192,7 +248,8 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
         name="Accounts",
         description="Invoices, payments and reconciliation.",
         permissions=frozenset(k for k in MODULE_PERMISSIONS if k.startswith("finance:"))
-        | {"dashboard:view", "owners:view"},
+        | {"dashboard:view", "owners:view"}
+        | _ACCOUNTS_PLANNING,
     ),
     DefaultRole(
         name=MEMBER,

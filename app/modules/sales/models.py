@@ -634,6 +634,13 @@ class SalesTarget(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             ondelete="CASCADE",
             name="fk_sales_targets_tower_id_towers",
         ),
+        # Rows published by an active sales plan belong to it; the legacy PUT leaves them alone.
+        ForeignKeyConstraint(
+            ["plan_id", "organization_id"],
+            ["sales_plans.id", "sales_plans.organization_id"],
+            ondelete="RESTRICT",
+            name="fk_sales_targets_plan_id_sales_plans",
+        ),
         Index("ix_sales_targets_project_month", "project_id", "month"),
     )
 
@@ -643,4 +650,5 @@ class SalesTarget(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     month: Mapped[date] = mapped_column(Date)
     target_units: Mapped[int] = mapped_column(SmallInteger)
     avg_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     updated_by: Mapped[uuid.UUID | None] = _user()

@@ -22,6 +22,7 @@ from app.modules.finance.models import (
     FinancePaymentReminderRule,
     Invoice,
 )
+from app.modules.finance.rcv_models import CollectionFollowup
 from app.modules.inventory.milestone_models import MilestoneTemplateItem, UnitMilestone
 from app.modules.inventory.models import Unit
 from app.modules.sales.models import Booking
@@ -428,6 +429,11 @@ async def run_payment_reminders(
 ) -> ReminderRunOut:
     """Evaluate unpaid invoices against active reminder rules and log dispatches (S22)."""
     await _assert_project(session, auth.organization.id, project_id)
+    # Two runs at once would each see "not sent yet": one at a time per project.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 6))"),
+        {"k": f"payment-reminders:{project_id}"},
+    )
     rules = list(
         await session.scalars(
             select(FinancePaymentReminderRule).where(
@@ -444,6 +450,14 @@ async def run_payment_reminders(
                 Invoice.project_id == project_id,
                 Invoice.voided_at.is_(None),
                 Invoice.received_amount < Invoice.total_amount,
+                # A demand in dispute is not chased until the dispute is resolved.
+                Invoice.id.not_in(
+                    select(CollectionFollowup.invoice_id).where(
+                        CollectionFollowup.organization_id == auth.organization.id,
+                        CollectionFollowup.project_id == project_id,
+                        CollectionFollowup.status == "disputed",
+                    )
+                ),
             )
         )
     )
@@ -457,9 +471,38 @@ async def run_payment_reminders(
                     select(FinancePaymentReminderLog.id).where(
                         FinancePaymentReminderLog.invoice_id == inv.id,
                         FinancePaymentReminderLog.stage == rule.stage,
+                        FinancePaymentReminderLog.status == "sent",
                     )
                 )
                 if exists is None:
+                    from app.modules.finance.rcv_reminders import reminder_blocker
+
+                    why = await reminder_blocker(
+                        session, auth.organization.id, inv.id, rule.channel, rule.name
+                    )
+                    if why is not None:
+                        already = await session.scalar(
+                            select(FinancePaymentReminderLog.id).where(
+                                FinancePaymentReminderLog.invoice_id == inv.id,
+                                FinancePaymentReminderLog.stage == rule.stage,
+                                FinancePaymentReminderLog.skip_reason == why,
+                            )
+                        )
+                        if already is None:
+                            session.add(
+                                FinancePaymentReminderLog(
+                                    organization_id=auth.organization.id,
+                                    project_id=project_id,
+                                    invoice_id=inv.id,
+                                    booking_id=inv.booking_id,
+                                    rule_id=rule.id,
+                                    stage=rule.stage,
+                                    channel=rule.channel,
+                                    status="skipped",
+                                    skip_reason=why,
+                                )
+                            )
+                        continue
                     log = FinancePaymentReminderLog(
                         organization_id=auth.organization.id,
                         project_id=project_id,
@@ -478,7 +521,7 @@ async def run_payment_reminders(
                         event_type="payment.reminder_triggered",
                         entity_type="invoice",
                         entity_id=inv.id,
-                        payload={"stage": rule.stage, "channel": rule.channel},
+                        payload={"stage": rule.stage, "channel": rule.channel, "rule": rule.name},
                     )
                     sent_count += 1
     await session.commit()
@@ -662,7 +705,14 @@ async def _on_milestone_approved(session: AsyncSession, event: CRMDomainEventOut
     else:
         return
 
-    bookings = list(await session.scalars(booking_stmt))
+    from app.modules.finance.rcv_billing import booking_has_managed_schedule
+
+    bookings = [
+        b
+        for b in await session.scalars(booking_stmt)
+        # A booking whose stages follow payment rules is billed through a billing batch only.
+        if not await booking_has_managed_schedule(session, event.organization_id, b.id)
+    ]
     if not bookings:
         return
 
@@ -699,4 +749,37 @@ async def _on_milestone_approved(session: AsyncSession, event: CRMDomainEventOut
         session.add(letter)
 
 
+async def _recheck_reminder(session: AsyncSession, event: CRMDomainEventOutbox) -> None:
+    """Immediately before the reminder goes out: ask again. If it no longer should, say so on the
+    log, so a paid, disputed or opted-out buyer is not chased by a message queued earlier."""
+    from app.modules.finance.rcv_reminders import reminder_blocker
+
+    payload = dict(event.payload or {})
+    why = await reminder_blocker(
+        session,
+        event.organization_id,
+        event.entity_id,
+        str(payload.get("channel", "")),
+        str(payload.get("rule", "")),
+    )
+    if why is None:
+        return
+    log = await session.scalar(
+        select(FinancePaymentReminderLog)
+        .where(
+            FinancePaymentReminderLog.invoice_id == event.entity_id,
+            FinancePaymentReminderLog.stage == str(payload.get("stage", "")),
+            FinancePaymentReminderLog.status == "sent",
+        )
+        .order_by(FinancePaymentReminderLog.created_at.desc())
+        .limit(1)
+    )
+    if log is not None:
+        log.status, log.skip_reason = "cancelled", why[:80]
+
+
+register_outbox_handler("payment.reminder_triggered", _recheck_reminder)
 register_outbox_handler("milestone.approved", _on_milestone_approved)
+
+# Certificates and the billing rules share this module's event: loading one registers both.
+from app.modules.finance import rcv_billing as _rcv_billing  # noqa: E402, F401

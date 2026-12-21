@@ -1,3 +1,4 @@
+# ruff: noqa: E501, S608 - long prose lines and fixed SQL fragments
 """The finance module's public interface for other modules.
 
 ``count_bank_accounts`` and ``count_payment_plans`` are read-only; the project setup status
@@ -19,6 +20,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -194,7 +196,7 @@ async def search_invoices(
                        THEN 0 ELSE 1 END,
                   i.issued_on DESC, i.id DESC
          LIMIT :limit
-    """  # noqa: S608 (fixed fragments only; every value is a bound parameter)
+    """
     params |= {"org": organization_id, "prefix": f"{escape_like(query)}%", "limit": limit}
     rows = (await session.execute(text(sql), params)).all()
     return [
@@ -217,3 +219,122 @@ __all__ = [
     "record_booking_receipt",
     "search_invoices",
 ]
+
+
+# --- payment plan terms, for the sales plan's receipts and the billing rules ---------------
+
+# The five triggers of the shared contract, for every trigger a plan may carry.
+_CONTRACT_TRIGGER = {
+    "on_booking": "on_booking",
+    "booking": "on_booking",
+    "on_agreement": "on_agreement",
+    "on_registration": "on_registration",
+    "registration_handover": "on_registration",
+    "on_date": "on_date",
+    "date": "on_date",
+    "on_stage": "on_stage",
+    "tower_construction": "on_stage",
+    "unit_construction": "on_stage",
+}
+
+
+@dataclass(frozen=True)
+class PlanStage:
+    plan_id: uuid.UUID
+    seq: int
+    name: str
+    percent: Decimal
+    trigger: str  # on_booking, on_agreement, on_registration, on_date or on_stage
+    due_in_days: int
+    expected_on: date | None
+
+
+async def payment_plan_stages(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    plan_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, list[PlanStage]]:
+    """The stages of the project's active payment plans, by plan. A plan that is not in this
+    project, or is turned off, is absent from the answer."""
+    if not plan_ids:
+        return {}
+    rows = await session.execute(
+        text(
+            "SELECT m.plan_id, m.seq, m.name, m.percent, m.trigger, m.due_in_days, m.expected_on "
+            "FROM payment_plan_milestones m JOIN payment_plans p "
+            "  ON p.id = m.plan_id AND p.organization_id = m.organization_id "
+            "WHERE m.organization_id = :o AND p.project_id = :p AND p.is_active "
+            "  AND m.plan_id = ANY(:ids) ORDER BY m.plan_id, m.seq"
+        ),
+        {"o": organization_id, "p": project_id, "ids": plan_ids},
+    )
+    out: dict[uuid.UUID, list[PlanStage]] = {}
+    for r in rows:
+        out.setdefault(r.plan_id, []).append(
+            PlanStage(
+                plan_id=r.plan_id,
+                seq=r.seq,
+                name=r.name,
+                percent=r.percent,
+                trigger=_CONTRACT_TRIGGER.get(r.trigger, "on_stage"),
+                due_in_days=r.due_in_days,
+                expected_on=r.expected_on,
+            )
+        )
+    return out
+
+
+# --- tables for the planning exports ---------------------------------------------------------------
+
+
+async def finance_table(
+    session: AsyncSession,
+    caller: Any,
+    settings: Any,
+    project_id: uuid.UUID,
+    kind: str,
+    source_id: uuid.UUID,
+    on: date,
+    tower_id: uuid.UUID | None,
+) -> Any:
+    """A booking's statement (``statement``) or the receivables ageing (``ageing``)."""
+    from app.core.storage import document_storage
+    from app.core.tables import Table
+    from app.modules.finance.rcv_position import PositionService
+
+    service = PositionService(session, document_storage(settings))
+    if kind == "statement":
+        pos = await service.position(caller, project_id, source_id, on)
+        rows: list[list[Any]] = [
+            ["Agreement value", pos.contractual],
+            ["Demanded", pos.demanded],
+            ["Allocated", pos.allocated],
+            ["Cleared by the bank", pos.cleared],
+            ["Money not allocated", pos.unapplied],
+            ["Overdue", pos.overdue],
+            ["Outstanding", pos.outstanding],
+            ["Still to be demanded", pos.future],
+        ]
+        rows += [[f"{s.stage}: due {s.due_on or 'not set'}", s.amount] for s in pos.schedule]
+        return Table(f"Statement as at {pos.as_of}", ["Item", f"Amount ({pos.currency})"], rows)
+    cursor: str | None = None
+    out: list[list[Any]] = []
+    while True:
+        page = await service.ageing(
+            caller, project_id, cursor=cursor, limit=100, as_of=on, bucket=None, tower_id=tower_id,
+            booking_id=None, collector_id=None, disputed=None,
+        )  # fmt: skip
+        out += [
+            [str(r.invoice_id), str(r.booking_id), r.bucket, r.due_on.isoformat(), r.outstanding,
+             r.promise_on.isoformat() if r.promise_on else None, r.disputed]
+            for r in page.items
+        ]  # fmt: skip
+        cursor = page.next_cursor
+        if cursor is None or len(out) >= 5000:
+            break
+    return Table(
+        f"Receivables ageing as at {on}",
+        ["Invoice", "Booking", "Bucket", "Due", "Outstanding", "Promised", "Disputed"],
+        out,
+    )  # fmt: skip

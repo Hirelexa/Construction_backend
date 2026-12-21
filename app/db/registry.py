@@ -9,6 +9,8 @@ from app.modules.auth import models as auth_models
 from app.modules.automations import models as automations_models
 from app.modules.automations import outbox as automations_outbox
 from app.modules.finance import models as finance_models
+from app.modules.finance import rcv_models as finance_rcv_models
+from app.modules.forecast import models as forecast_models
 from app.modules.foundation import models as foundation_models
 from app.modules.hrms import billing_models as hrms_billing_models
 from app.modules.hrms import clearance_models as hrms_clearance_models
@@ -24,15 +26,18 @@ from app.modules.inventory import models as inventory_models
 from app.modules.inventory import planning_models as inventory_planning_models
 from app.modules.leads import models as leads_models
 from app.modules.marketing import models as marketing_models
+from app.modules.marketing import plan_models as marketing_plan_models
 from app.modules.notifications import models as notifications_models
 from app.modules.outreach import models as outreach_models
 from app.modules.owners import models as owners_models
 from app.modules.partners import models as partners_models
+from app.modules.planhub import models as planhub_models
 from app.modules.planning import models as planning_models
 from app.modules.preferences import models as preferences_models
 from app.modules.projects import models as projects_models
 from app.modules.readiness import models as readiness_models
 from app.modules.sales import models as sales_models
+from app.modules.sales import plan_models as sales_plan_models
 from app.modules.voice import models as voice_models
 from app.modules.workflows import models as workflows_models
 
@@ -42,6 +47,8 @@ __all__ = [
     "automations_models",
     "automations_outbox",
     "finance_models",
+    "finance_rcv_models",
+    "forecast_models",
     "foundation_models",
     "hrms_billing_models",
     "hrms_clearance_models",
@@ -57,16 +64,19 @@ __all__ = [
     "inventory_planning_models",
     "leads_models",
     "marketing_models",
+    "marketing_plan_models",
     "notifications_models",
     "outreach_models",
     "owners_models",
     "partners_models",
+    "planhub_models",
     "planning_models",
     "preferences_models",
     "projects_models",
     "rate_limit_models",
     "readiness_models",
     "sales_models",
+    "sales_plan_models",
     "voice_models",
     "workflows_models",
 ]

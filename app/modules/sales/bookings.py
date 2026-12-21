@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo
+from app.modules.automations.outbox import emit_domain_event
 from app.modules.finance.interface import record_booking_receipt
 from app.modules.inventory.booking import (
     allot_package,
@@ -478,6 +479,7 @@ class BookingService(SalesBase):
         except IntegrityError as exc:
             raise _conflict(exc) from exc
         await self._write_lines(org, booking.id, final_lines)
+        await self._changed(booking, org, project_id)
 
         # 7. The opportunity moves to won and the lead is rated Booked.
         previous_stage = None
@@ -760,6 +762,19 @@ class BookingService(SalesBase):
         if role == "applicant_1":
             booking.form_signed = signed
 
+    async def _changed(self, booking: Booking, org: uuid.UUID, project_id: uuid.UUID) -> None:
+        """Report the change in the booking's own transaction, so a sales plan can replace its
+        assumption and a cash flow forecast can be worked out again."""
+        await emit_domain_event(
+            self.session,
+            organization_id=org,
+            project_id=project_id,
+            event_type="booking.changed",
+            entity_type="booking",
+            entity_id=booking.id,
+            payload={"version": booking.version or 1, "status": booking.status},
+        )
+
     async def _cancel(
         self,
         ctx: AuthContext,
@@ -788,6 +803,7 @@ class BookingService(SalesBase):
         booking.cancel_reason = reason
         booking.cancellation_charge = charge
         await self.session.flush()
+        await self._changed(booking, org, project_id)
         await release_unit(
             self.session,
             org=org,

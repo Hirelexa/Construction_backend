@@ -28,6 +28,7 @@
   calls a few at a time within the calling hours (docs/OUTREACH.md). Run it every minute. Bounded,
   safe to run twice at once (``SKIP LOCKED``), and it needs a database role that sees every
   organization.
+- ``run-forecasts`` works out the cash flow forecasts that are waiting (run it every minute).
 - ``run-automations`` runs every active automation once ("when this happens to a lead, do that",
   docs/AUTOMATIONS.md): at most 500 leads per automation per run, each lead once per trigger event
   (a unique run row), so it is safe to run twice at once. Messages and calls it queues go out with
@@ -40,10 +41,13 @@
 
 import argparse
 import asyncio
+import json
 import sys
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC
+from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,6 +77,7 @@ from app.modules.automations.outbox import OutboxProcessor
 from app.modules.automations.runner import AutomationRunner
 from app.modules.finance.billing import BillingService
 from app.modules.finance.interface import overdue_invoices
+from app.modules.forecast.service import process_pending as process_forecast_jobs
 from app.modules.hrms.interface import link_contractor_user
 from app.modules.hrms.seed_demo import (
     DEMO_LOGINS,
@@ -91,6 +96,11 @@ from app.modules.notifications.interface import format_rupees, notify
 from app.modules.notifications.maintenance import purge_old_notifications
 from app.modules.outreach.dispatcher import Dispatcher
 from app.modules.owners.maintenance import purge_deleted, scan_pending
+from app.modules.planhub import consumers as _planning_consumers  # noqa: F401  (outbox handlers)
+from app.modules.planhub.actions import escalate_overdue as escalate_late_actions
+from app.modules.planhub.actions import raise_overdue_collections
+from app.modules.planhub.files import scan_pending as scan_planning_files
+from app.modules.planhub.rbac import apply_mapping
 from app.modules.sales.interface import visits_soon
 from app.modules.workflows.interface import escalate_overdue
 
@@ -557,7 +567,10 @@ async def scan_documents(settings: Settings, *, trust: bool) -> str:
     engine = create_engine(settings)
     try:
         async with create_session_factory(engine)() as session:
-            counts = await scan_pending(session, document_storage(settings), scanner)
+            storage = document_storage(settings)
+            counts = await scan_pending(session, storage, scanner)
+            planning = await scan_planning_files(session, storage, scanner)
+            counts = {k: counts[k] + planning[k] for k in counts}
         return "Scanned: " + ", ".join(f"{n} {status}" for status, n in counts.items()) + "."
     finally:
         await engine.dispose()
@@ -592,6 +605,64 @@ async def run_automations(settings: Settings) -> str:
             f"Ran {seen} automation(s): {report.handled} lead(s) handled, {report.done} done, "
             f"{report.partial} partly done, {report.failed} failed, {report.skipped} skipped."
         )
+    finally:
+        await engine.dispose()
+
+
+async def run_forecasts(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            counts = await process_forecast_jobs(session)
+        return (
+            f"Forecast jobs: {counts['succeeded']} done, {counts['failed']} failed or retrying, "
+            f"{counts['recovered']} recovered from a lost worker."
+        )
+    finally:
+        await engine.dispose()
+
+
+async def grant_planning_roles(
+    settings: Settings,
+    organization: str,
+    mapping: dict[str, Any],
+    *,
+    apply: bool,
+    allow_sensitive: bool,
+) -> str:
+    import uuid
+
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            report = await apply_mapping(
+                session,
+                uuid.UUID(organization),
+                mapping,
+                apply=apply,
+                allow_sensitive=allow_sensitive,
+            )
+        lines = [
+            f"{'ADDED' if g.added else 'already held'}: {g.role} / {g.key} ({g.table})"
+            for g in report.grants
+        ]
+        lines += [f"skipped: {s}" for s in report.skipped]
+        lines.append(
+            f"{'Applied' if report.applied else 'Dry run (no change)'}: {report.added} grant(s)."
+        )
+        return "\n".join(lines)
+    finally:
+        await engine.dispose()
+
+
+async def escalate_actions(settings: Settings) -> str:
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            raised = await raise_overdue_collections(session)
+            escalated = await escalate_late_actions(session)
+            await session.commit()
+        return f"Actions: {raised} overdue collection(s) raised, {escalated} escalated."
     finally:
         await engine.dispose()
 
@@ -667,6 +738,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         "send-messages", help="send queued campaign messages and place queued AI calls"
     )
     commands.add_parser("run-automations", help="run every active automation once")
+    commands.add_parser("run-forecasts", help="work out the cash flow forecasts that are waiting")
+    commands.add_parser(
+        "escalate-actions", help="raise overdue collection actions and escalate late ones"
+    )
+    grant = commands.add_parser(
+        "grant-planning-roles", help="grant planning permission keys to roles (dry run by default)"
+    )
+    grant.add_argument("--organization", required=True, help="organization id")
+    grant.add_argument("--mapping", required=True, help='JSON file: {"roles": {"Role": [keys]}}')
+    grant.add_argument("--apply", action="store_true", help="write the grants (default: show only)")
+    grant.add_argument(
+        "--allow-sensitive", action="store_true", help="also grant sensitive keys named in the file"
+    )
     commands.add_parser("process-outbox", help="process pending CRM domain outbox events")
     commands.add_parser(
         "run-campaigns", help="start, complete and repeat campaigns; queue planned sends"
@@ -761,6 +845,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "run-automations":
         sys.stdout.write(asyncio.run(run_automations(get_settings())) + "\n")
+        return 0
+    if args.command == "escalate-actions":
+        sys.stdout.write(asyncio.run(escalate_actions(get_settings())) + "\n")
+        return 0
+    if args.command == "grant-planning-roles":
+        sys.stdout.write(
+            asyncio.run(
+                grant_planning_roles(
+                    get_settings(),
+                    args.organization,
+                    json.loads(Path(args.mapping).read_text()),
+                    apply=args.apply,
+                    allow_sensitive=args.allow_sensitive,
+                )
+            )
+            + "\n"
+        )
+        return 0
+    if args.command == "run-forecasts":
+        sys.stdout.write(asyncio.run(run_forecasts(get_settings())) + "\n")
         return 0
     if args.command == "process-outbox":
         sys.stdout.write(asyncio.run(process_outbox(get_settings())) + "\n")
