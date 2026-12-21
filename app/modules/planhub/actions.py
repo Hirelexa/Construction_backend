@@ -1,0 +1,202 @@
+# ruff: noqa: E501 - long prose lines and fixed SQL fragments
+"""The action centre: who has to do what next, and who is told.
+
+An action is a row of the exception queue (one per problem, resolved through its source). It is
+created when a record needs someone (a plan to review, a proof to verify, a refund to approve, a
+certificate to check, an overdue demand, a cash shortage), assigned to a person who actually holds
+the permission, and resolved when the source record moves on. The notification that tells the
+person is a separate row with its own read state; reading it neither completes the action nor
+changes any approval, and completing the action does not mark the notification read.
+"""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.auth.interface import active_user_ids_with_permission
+from app.modules.notifications.interface import notify
+from app.modules.planhub.exceptions import raise_issue, resolve_issue
+from app.modules.planhub.models import PlanningException
+
+DEFAULT_DUE_DAYS = 2
+ESCALATE_AFTER_DAYS = 2
+
+KINDS = {
+    "sales_plan_review": ("sales_planning:approve", "Review the sales plan", "/crm/sales/planning"),
+    "marketing_plan_review": (
+        "marketing_planning:approve",
+        "Review the marketing plan",
+        "/crm/marketing/projections",
+    ),
+    "payment_verification": (
+        "payment_evidence:verify",
+        "Verify a payment proof",
+        "/finance/payments",
+    ),
+    "refund_approval": ("refunds:approve", "Decide a refund request", "/finance/refunds"),
+    "certificate_review": (
+        "certification:certify",
+        "Review a construction certificate",
+        "/milestones/billing",
+    ),
+    "collection_overdue": (
+        "collections:action",
+        "Follow up an overdue demand",
+        "/finance/collections",
+    ),
+}
+
+
+async def reviewer_for(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    permission: str,
+    *,
+    not_user: uuid.UUID | None,
+) -> uuid.UUID | None:
+    """The first active person who may do the job, other than the person who asked for it."""
+    ids = await active_user_ids_with_permission(session, organization_id, permission)
+    ids = sorted((i for i in ids if i != not_user), key=str)
+    return ids[0] if ids else None
+
+
+async def open_action(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    kind: str,
+    source_type: str,
+    source_id: uuid.UUID,
+    message: str,
+    requested_by: uuid.UUID | None,
+    today: datetime | None = None,
+    severity: str = "warning",
+) -> PlanningException:
+    """Create (or reopen) the one action for this source, assign it and tell the assignee."""
+    permission, title, link = KINDS[kind]
+    owner = await reviewer_for(session, organization_id, permission, not_user=requested_by)
+    due = (today or datetime.now(UTC)).date() + timedelta(days=DEFAULT_DUE_DAYS)
+    row = await raise_issue(
+        session,
+        organization_id=organization_id,
+        project_id=project_id,
+        dedupe_key=f"{kind}:{source_id}",
+        code=kind,
+        message=message,
+        severity=severity,
+        source_type=source_type,
+        source_id=source_id,
+        owner_id=owner,
+        due_on=due,
+        threshold={"permission": permission, "kind": kind},
+    )
+    if owner is not None:
+        await notify(
+            session,
+            organization_id=organization_id,
+            user_id=owner,
+            kind=kind,
+            title=title,
+            body=message[:280],
+            link=link,
+            project_id=project_id,
+            dedupe_key=f"{kind}:{source_id}:{row.version}",
+            actor_id=requested_by,
+        )
+    return row
+
+
+async def close_action(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    kind: str,
+    source_id: uuid.UUID,
+    actor_id: uuid.UUID | None,
+) -> bool:
+    return await resolve_issue(
+        session,
+        organization_id=organization_id,
+        project_id=project_id,
+        dedupe_key=f"{kind}:{source_id}",
+        actor_id=actor_id,
+    )
+
+
+async def escalate_overdue(session: AsyncSession, *, limit: int = 200) -> int:
+    """For the scheduled job: an action still open some days after it was due is escalated once to
+    the people who manage the queue, and made blocking. Returns how many were escalated."""
+    today = datetime.now(UTC).date()
+    rows = await session.scalars(
+        select(PlanningException)
+        .where(
+            PlanningException.status != "resolved",
+            PlanningException.due_on.is_not(None),
+            PlanningException.due_on < today - timedelta(days=ESCALATE_AFTER_DAYS - 1),
+            PlanningException.threshold["escalated"].astext.is_(None),
+        )
+        .order_by(PlanningException.due_on)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+    )
+    count = 0
+    for row in list(rows):
+        row.threshold = {**row.threshold, "escalated": today.isoformat()}
+        row.severity = "blocking"
+        row.version += 1
+        for user in await active_user_ids_with_permission(
+            session, row.organization_id, "planning:resolve"
+        ):
+            await notify(
+                session,
+                organization_id=row.organization_id,
+                user_id=user,
+                kind="action_escalated",
+                title="An action is overdue",
+                body=row.message[:280],
+                link="/planning/actions",
+                project_id=row.project_id,
+                dedupe_key=f"escalated:{row.id}",
+            )
+        count += 1
+    await session.flush()
+    _ = text
+    return count
+
+
+async def raise_overdue_collections(session: AsyncSession, *, limit: int = 200) -> int:
+    """For the scheduled job: a demand unpaid past its due date plus the project's grace days, with
+    no follow-up in progress and no dispute, becomes one action for the collections team."""
+    rows = (
+        await session.execute(
+            text(
+                "SELECT i.id, i.organization_id, i.project_id, i.invoice_number,"
+                " (i.total_amount - i.received_amount) AS due FROM invoices i"
+                " LEFT JOIN planning_configurations c ON c.project_id = i.project_id"
+                " WHERE i.voided_at IS NULL AND i.received_amount < i.total_amount"
+                " AND i.due_date + coalesce(c.grace_days, 0) < (now() AT TIME ZONE 'UTC')::date"
+                " AND NOT EXISTS (SELECT 1 FROM collection_followups f WHERE f.invoice_id = i.id"
+                "   AND f.status <> 'resolved')"
+                " AND NOT EXISTS (SELECT 1 FROM planning_exceptions e WHERE e.project_id = i.project_id"
+                "   AND e.dedupe_key = 'collection_overdue:' || i.id::text AND e.status <> 'resolved')"
+                " ORDER BY i.due_date LIMIT :n"
+            ),
+            {"n": limit},
+        )
+    ).all()
+    for r in rows:
+        await open_action(
+            session,
+            organization_id=r.organization_id,
+            project_id=r.project_id,
+            kind="collection_overdue",
+            source_type="invoice",
+            source_id=r.id,
+            message=f"Invoice {r.invoice_number} is overdue with {r.due} outstanding and no follow-up.",
+            requested_by=None,
+        )
+    return len(rows)

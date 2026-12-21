@@ -23,6 +23,7 @@ from app.modules.projects.interface import project_exists
 from app.modules.workflows import choices as c
 from app.modules.workflows import models as m
 from app.modules.workflows import schemas as s
+from app.modules.workflows.hooks import Decision, fire_decision
 from app.modules.workflows.repository import OPEN, WorkflowRepository
 
 NUMBER_ATTEMPTS = 4
@@ -398,7 +399,11 @@ class WorkflowService:
         org = auth.organization_id
         row = await self._level(org, project_id, level_id)
         flow = await self._workflow(org, project_id, row.workflow_id)
-        if await self.repo.open_request_of(org, project_id, flow.id):
+        # Planning records (plans, billing batches, refunds) are approved one by one, so several
+        # requests of their workflow can be open at once. Everything else keeps one at a time.
+        if flow.subject_type not in c.PLANNING_SUBJECTS and await self.repo.open_request_of(
+            org, project_id, flow.id
+        ):
             raise ConflictError("Finish or cancel the open request first: its route is in use.")
         others = [
             lv
@@ -576,7 +581,11 @@ class WorkflowService:
         client: ClientInfo,
         project_id: uuid.UUID,
         data: s.RequestIn,
+        *,
+        commit: bool = True,
     ) -> s.RequestOut:
+        """``commit=False`` leaves the transaction to the caller, who saves the request together
+        with what it approves (planning records)."""
         org = auth.organization_id
         await self._check_project(org, project_id)
         flow = await self._workflow(org, project_id, data.workflow_id)
@@ -621,7 +630,10 @@ class WorkflowService:
                 "approval_request",
                 row.id,
             )
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
+            else:
+                await self.session.flush()
             await self.session.refresh(row)
             return (await self._request_outs(auth.actor_id, org, project_id, [row]))[0]
         raise ConflictError("The request could not be added. Try again.")
@@ -634,6 +646,8 @@ class WorkflowService:
         request_id: uuid.UUID,
         kind: c.ActionKind,
         comment: str | None,
+        *,
+        commit: bool = True,
     ) -> s.RequestOut:
         """Approve, return for correction or reject the request at its current level."""
         org = auth.organization_id
@@ -695,7 +709,23 @@ class WorkflowService:
             "approval_request",
             row.id,
         )
-        await self.session.commit()
+        await fire_decision(
+            self.session,
+            auth,
+            client,
+            Decision(
+                organization_id=org,
+                project_id=project_id,
+                request_id=row.id,
+                subject_type=row.subject_type,
+                status=row.status,
+                comment=comment,
+            ),
+        )
+        if commit:
+            await self.session.commit()
+        else:
+            await self.session.flush()
         await self.session.refresh(row)
         return (await self._request_outs(auth.actor_id, org, project_id, [row]))[0]
 
@@ -786,7 +816,7 @@ class WorkflowService:
         flows = await self.repo.workflows(organization_id, project_id)
         with_levels = {lv.workflow_id for lv in await self.repo.levels(organization_id, project_id)}
         ready = {w.subject_type for w in flows if w.status == "active" and w.id in with_levels}
-        missing = [c.SUBJECT_LABELS[kind] for kind in c.SubjectType if kind.value not in ready]
+        missing = [c.SUBJECT_LABELS[kind] for kind in c.SETUP_SUBJECTS if kind.value not in ready]
         pending = [
             r
             for r in await self.repo.requests(organization_id, project_id)
@@ -802,7 +832,7 @@ class WorkflowService:
             active_workflows=sum(1 for w in flows if w.status == "active"),
             draft_workflows=sum(1 for w in flows if w.status == "draft"),
             escalation_sla_hours=min((w.sla_hours for w in flows), default=None),
-            required_workflows=len(c.SubjectType),
+            required_workflows=len(c.SETUP_SUBJECTS),
             missing=missing,
             pending_requests=len(pending),
             overdue_requests=sum(1 for r in pending if r.due_at is not None and r.due_at < now),

@@ -96,6 +96,12 @@ _FIELDS = {  # how the audit log names what an Administrator corrected on an inv
 }
 
 
+async def _managed(session: Any, org: uuid.UUID, ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    from app.modules.finance.rcv_billing import managed_milestones
+
+    return await managed_milestones(session, org, ids)
+
+
 class BillingService(FinanceBase):
     def __init__(
         self,
@@ -480,6 +486,10 @@ class BillingService(FinanceBase):
         """Complete the milestone and raise its invoice in the same transaction. If it was completed
         already, return its live invoice (the same one), and raise nothing. ``tax_percent`` None
         uses the booking's GST rate (the booking form's), or the default rate without one."""
+        from app.modules.finance.rcv_billing import managed_milestones
+
+        if milestone.id in await managed_milestones(self.session, org, [milestone.id]):
+            return None  # a payment rule governs it: it is billed only through a billing batch
         completed = await self.repo.complete_milestone(milestone.id, by)
         existing = await self.repo.live_invoice_for_milestone(milestone.id)
         if existing is not None:
@@ -532,6 +542,12 @@ class BillingService(FinanceBase):
                 skipped.append(Skipped(id=mid, reason="This milestone completes by itself."))
             elif m.completed_at is not None:
                 skipped.append(Skipped(id=mid, reason="Already completed."))
+            elif m.id in await _managed(self.session, org, [m.id]):
+                skipped.append(
+                    Skipped(
+                        id=mid, reason="A payment rule governs it: bill it through a billing batch."
+                    )
+                )
             else:
                 booking = await self.repo.booking(org, project_id, m.booking_id)
                 if booking is None or booking.status == "cancelled":
