@@ -485,6 +485,9 @@ class DesignDeliverableOut(RegisterOut):
     actual_date: date | None
     drawing_reference: str | None
     document_url: str | None
+    document_name: str | None  # the uploaded file, if any
+    document_type: str | None
+    document_size: int | None
     freeze_baseline: str | None
     status: c.AreaStatus
     remarks: str | None
