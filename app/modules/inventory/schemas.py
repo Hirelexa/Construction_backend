@@ -5,7 +5,7 @@ Inputs forbid unknown fields: ``status`` and ``organization_id`` cannot be sent 
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, ClassVar, Literal, Self
 
@@ -171,6 +171,75 @@ class TowerOut(BaseModel):
     lift_configuration: str | None
     construction_sequence: int | None
     design_status: str
+    site_x_m: Decimal | None
+    site_y_m: Decimal | None
+    site_rotation: int
+
+
+class TowerPlace(Strict):
+    """Where one building stands on the site plan. No coordinates put it back to the automatic
+    placement."""
+
+    tower_id: uuid.UUID
+    x_m: Annotated[Decimal, Field(ge=-2000, le=2000, max_digits=7, decimal_places=2)] | None = None
+    y_m: Annotated[Decimal, Field(ge=-2000, le=2000, max_digits=7, decimal_places=2)] | None = None
+    rotation: Literal[0, 90, 180, 270] = 0
+
+    @model_validator(mode="after")
+    def _both_or_neither(self) -> Self:
+        if (self.x_m is None) != (self.y_m is None):
+            raise ValueError("Give both coordinates of a building, or neither")
+        return self
+
+
+Metres = Annotated[Decimal, Field(ge=-2000, le=2000, max_digits=7, decimal_places=2)]
+
+
+class RoadPlace(Strict):
+    """One road of the site plan: a straight band from one point to another, across or down."""
+
+    name: Name60
+    x1_m: Metres
+    y1_m: Metres
+    x2_m: Metres
+    y2_m: Metres
+    width_m: Annotated[Decimal, Field(ge=2, le=50, max_digits=5, decimal_places=2)] = Decimal(6)
+
+    @model_validator(mode="after")
+    def _straight(self) -> Self:
+        across, down = self.y1_m == self.y2_m, self.x1_m == self.x2_m
+        if across == down:
+            raise ValueError("A road runs straight across or straight down, and has a length")
+        return self
+
+
+class SiteRoadOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    name: str
+    x1_m: Decimal
+    y1_m: Decimal
+    x2_m: Decimal
+    y2_m: Decimal
+    width_m: Decimal
+
+
+class SiteLayoutSet(Strict):
+    """The site plan of the project: where its buildings stand and its roads, saved together.
+
+    With no ``roads`` the roads are left as they are; with a list, it becomes the roads of the
+    project.
+    """
+
+    towers: Annotated[list[TowerPlace], Field(min_length=1, max_length=200)]
+    roads: Annotated[list[RoadPlace], Field(max_length=200)] | None = None
+
+    @model_validator(mode="after")
+    def _once_each(self) -> Self:
+        ids = [t.tower_id for t in self.towers]
+        if len(set(ids)) != len(ids):
+            raise ValueError("A building appears more than once")
+        return self
 
 
 class UnitTypeOut(BaseModel):
@@ -252,6 +321,7 @@ class StructureOut(BaseModel):
     parking_prices: list[ParkingPriceOut]
     parking_summary: list[ParkingLevelOut]
     floor_facilities: list[FloorFacilityOut] = []
+    site_roads: list[SiteRoadOut] = []
 
 
 class ParkingPriceCreate(Strict):
@@ -269,6 +339,74 @@ class ParkingPriceUpdate(Strict):
     def _check(self) -> Self:
         _needs_a_change(self, set())
         return self
+
+
+class CommercialRuleComponentIn(Strict):
+    code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    calc_type: Literal["flat", "per_sqft", "floor_slab", "facing", "percent"] = "flat"
+    condition: dict[str, object] = Field(default_factory=dict)
+    rate_or_amount: Money = Decimal(0)
+    taxable: bool = True
+    sort_order: Annotated[int, Field(ge=0, le=32767)] = 0
+    number: Annotated[int, Field(gt=0)] | None = None
+    applies_to: Annotated[str | None, StringConstraints(max_length=120)] = None
+    effective_from: date | None = None
+    tax_applicability: Literal["taxable", "exempt", "under_assessment"] | None = None
+    approval_reference: Annotated[str | None, StringConstraints(max_length=80)] = None
+    remarks: str | None = None
+    status: Literal["draft", "under_review", "approved"] = "draft"
+
+
+class CommercialRuleComponentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    number: int | None
+    code: str
+    label: str
+    calc_type: str
+    condition: dict[str, object]
+    rate_or_amount: Decimal
+    taxable: bool
+    sort_order: int
+    applies_to: str | None
+    effective_from: date | None
+    tax_applicability: str | None
+    approval_reference: str | None
+    remarks: str | None
+    status: str
+
+
+class CommercialRuleIn(Strict):
+    tower_id: uuid.UUID | None = None
+    version: Annotated[int, Field(gt=0)] = 1
+    effective_from: date = Field(default_factory=date.today)
+    is_active: bool = True
+    base_rate_per_sqft: Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)] = Decimal(
+        0
+    )
+    gst_percent: Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)] = Decimal(
+        "5"
+    )
+    components: Annotated[list[CommercialRuleComponentIn], Field(max_length=100)] = Field(
+        default_factory=list
+    )
+
+
+class CommercialRuleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    tower_id: uuid.UUID | None
+    version: int
+    effective_from: date
+    is_active: bool
+    base_rate_per_sqft: Decimal
+    gst_percent: Decimal
+    components: list[CommercialRuleComponentOut] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
 
 
 # --- generate towers and flats -----------------------------------------------------------------
@@ -416,8 +554,22 @@ class TowerPlan(Strict):
         return self
 
 
+class GenerationBatchSpec(Strict):
+    scope_label: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+    ]
+    source_baseline: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
+    ]
+    configuration_version: Annotated[str | None, StringConstraints(max_length=40)] = None
+    baseline_version: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)
+    ] = "V1.0"
+
+
 class StructureGenerate(Strict):
     towers: Annotated[list[TowerPlan], Field(min_length=1, max_length=MAX_GENERATED_TOWERS)]
+    batch: GenerationBatchSpec | None = None
 
     @model_validator(mode="after")
     def _not_too_many_flats(self) -> Self:
@@ -453,6 +605,7 @@ class StructureGenerated(BaseModel):
     towers: int
     flats: int
     parking_bays: int = 0
+    batch_id: uuid.UUID | None = None
 
 
 # --- units -----------------------------------------------------------------------------------
@@ -471,6 +624,9 @@ class UnitCreate(Strict):
     base_rate: Money
     floor_rise_amount: Money = Decimal(0)
     view_charge_amount: Money = Decimal(0)
+    plan_reference: Annotated[str | None, StringConstraints(max_length=60)] = None
+    allocation: Literal["landowner", "developer", "other"] | None = None
+    ownership_allocation_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _saleable_covers_carpet(self) -> Self:
@@ -482,7 +638,15 @@ class UnitCreate(Strict):
 class UnitUpdate(Strict):
     """A partial edit. ``version`` is the one the client read; a stale one is a 409."""
 
-    nullable_fields: ClassVar[frozenset[str]] = frozenset({"view_label", "additional_price_reason"})
+    nullable_fields: ClassVar[frozenset[str]] = frozenset(
+        {
+            "view_label",
+            "additional_price_reason",
+            "plan_reference",
+            "allocation",
+            "ownership_allocation_id",
+        }
+    )
     version: Annotated[int, Field(ge=1)]
     tower_id: uuid.UUID | None = None
     unit_type_id: uuid.UUID | None = None
@@ -500,6 +664,9 @@ class UnitUpdate(Strict):
     additional_price_reason: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None
     ) = None
+    plan_reference: Annotated[str, StringConstraints(max_length=60)] | None = None
+    allocation: Literal["landowner", "developer", "other"] | None = None
+    ownership_allocation_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -550,7 +717,7 @@ class UnitDetailsUpdate(Strict):
     walls_area: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
     common_area: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
     land_share: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
-    allocation: Literal["landowner", "developer"] | None = None  # whose share the flat is
+    allocation: Literal["landowner", "developer", "other"] | None = None
     north: Side | None = None
     south: Side | None = None
     east: Side | None = None
@@ -601,6 +768,9 @@ class UnitGrid(BaseModel):
     status: UnitStatus
     saleable_area: Decimal
     price: Decimal
+    allocation: str | None = None
+    is_mortgaged: bool = False
+    inventory_number: int = 0
 
 
 class UnitFull(UnitGrid):
@@ -633,6 +803,13 @@ class UnitFull(UnitGrid):
     west: str | None
     associate_id: uuid.UUID | None
     associate_name: str | None
+    plan_reference: str | None = None
+    ownership_allocation_id: uuid.UUID | None = None
+    baseline_version: str | None = None
+    parking_label: str | None = None
+    construction_status: Literal["not_started", "in_progress", "complete"] = "not_started"
+    mortgage_state: Literal["clear", "mortgaged", "release_pending"] = "clear"
+    sales_state: Literal["available", "blocked", "booked", "reserved"] = "blocked"
 
 
 class PriceBreakup(BaseModel):
@@ -710,7 +887,7 @@ class StatRow(BaseModel):
 
 
 class StatsOut(BaseModel):
-    group_by: Literal["status", "tower", "unit_type"]
+    group_by: Literal["status", "tower", "unit_type", "allocation"]
     total: int
     rows: list[StatRow]
     # The saleable area of the filtered flats, in square feet.

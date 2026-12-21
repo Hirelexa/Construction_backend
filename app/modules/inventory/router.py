@@ -32,6 +32,8 @@ from app.modules.inventory.repository import UnitFilters
 from app.modules.inventory.schemas import (
     BulkLabels,
     BulkLabelsResult,
+    CommercialRuleIn,
+    CommercialRuleOut,
     Facing,
     FloorFacilityOut,
     FloorFacilitySet,
@@ -51,6 +53,7 @@ from app.modules.inventory.schemas import (
     ParkingSlotDetails,
     ParkingSlotOut,
     ParkingSlotUpdate,
+    SiteLayoutSet,
     StatsOut,
     StructureGenerate,
     StructureGenerated,
@@ -74,6 +77,8 @@ from app.modules.inventory.schemas import (
     UnitUpdate,
 )
 from app.modules.inventory.service import InventoryService
+from app.modules.planning.catalogue import REGISTERS
+from app.modules.planning.service import PlanningService
 
 GRID_MAX_LIMIT = 1000
 
@@ -170,6 +175,16 @@ def unit_filters(
     area_max: Annotated[Decimal | None, Query(ge=0)] = None,
     label: Annotated[list[str] | None, Query()] = None,
     mortgaged: Annotated[bool | None, Query()] = None,
+    allocation: Annotated[list[Literal["developer", "landowner", "other"]] | None, Query()] = None,
+    mortgage_state: Annotated[
+        list[Literal["clear", "mortgaged", "release_pending"]] | None, Query()
+    ] = None,
+    construction_status: Annotated[
+        list[Literal["not_started", "in_progress", "complete"]] | None, Query()
+    ] = None,
+    sales_state: Annotated[
+        list[Literal["available", "blocked", "booked", "reserved"]] | None, Query()
+    ] = None,
 ) -> UnitFilters:
     return UnitFilters(
         tower_id=tuple(tower_id or ()),
@@ -186,6 +201,10 @@ def unit_filters(
         area_max=area_max,
         label=tuple(label or ()),
         mortgaged=mortgaged,
+        allocation=tuple(allocation or ()),
+        mortgage_state=tuple(mortgage_state or ()),
+        construction_status=tuple(construction_status or ()),
+        sales_state=tuple(sales_state or ()),
     )
 
 
@@ -260,7 +279,7 @@ async def unit_stats(
     service: ServiceDep,
     auth: CurrentAuth,
     filters: FiltersDep,
-    group_by: Literal["status", "tower", "unit_type"] = "status",
+    group_by: Literal["status", "tower", "unit_type", "allocation"] = "status",
 ) -> StatsOut:
     """Counts, from one grouped query. Takes the same filters as the list."""
     return await service.stats(auth, project_id, filters, group_by)
@@ -456,6 +475,18 @@ async def create_tower(
     client: ClientDep,
 ) -> TowerOut:
     return await service.create_tower(auth, project_id, data, client)
+
+
+@router.put("/towers/layout", response_model=list[TowerOut], dependencies=[Manager])
+async def set_site_layout(
+    project_id: uuid.UUID,
+    data: SiteLayoutSet,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> list[TowerOut]:
+    """Where the buildings stand on the site plan, saved together."""
+    return await service.set_site_layout(auth, project_id, data, client)
 
 
 @router.put(
@@ -817,116 +848,85 @@ async def import_inventory(
 router.include_router(milestones_router)
 
 
-@router.get("/price-configs", dependencies=[Reader])
+@router.get("/price-configs", response_model=list[CommercialRuleOut], dependencies=[Reader])
 async def list_price_configs(
     project_id: uuid.UUID,
     service: ServiceDep,
     auth: CurrentAuth,
-) -> list[dict[str, object]]:
+) -> list[CommercialRuleOut]:
     """List project/tower price configurations and components (E6 / S15)."""
-    from sqlalchemy import text
-
-    configs = (
-        await service.session.execute(
-            text(
-                "SELECT id, tower_id, version, effective_from, is_active, "
-                "base_rate_per_sqft, gst_percent "
-                "FROM price_configurations "
-                "WHERE organization_id = :oid AND project_id = :pid "
-                "ORDER BY version DESC, created_at DESC"
-            ),
-            {"oid": auth.organization.id, "pid": project_id},
+    reg = next(item for item in REGISTERS if item.path == "commercial-rules")
+    planner = PlanningService(service.session)
+    rows, _ = await planner.list(
+        reg,
+        auth.organization.id,
+        project_id,
+        text=None,
+        status=None,
+        filters={},
+        limit=MAX_LIMIT,
+        offset=0,
+    )
+    return [
+        CommercialRuleOut.model_validate(
+            await planner.output(reg, auth.organization.id, project_id, row)
         )
-    ).all()
-    out: list[dict[str, object]] = []
-    for c in configs:
-        comps = (
-            await service.session.execute(
-                text(
-                    "SELECT id, code, label, calc_type, condition, "
-                    "rate_or_amount, taxable, sort_order "
-                    "FROM price_components WHERE config_id = :cid ORDER BY sort_order, code"
-                ),
-                {"cid": c[0]},
-            )
-        ).all()
-        out.append(
-            {
-                "id": str(c[0]),
-                "tower_id": str(c[1]) if c[1] else None,
-                "version": c[2],
-                "effective_from": c[3].isoformat(),
-                "is_active": c[4],
-                "base_rate_per_sqft": str(c[5]),
-                "gst_percent": str(c[6]),
-                "components": [
-                    {
-                        "id": str(cp[0]),
-                        "code": cp[1],
-                        "label": cp[2],
-                        "calc_type": cp[3],
-                        "condition": cp[4],
-                        "rate_or_amount": str(cp[5]),
-                        "taxable": cp[6],
-                        "sort_order": cp[7],
-                    }
-                    for cp in comps
-                ],
-            }
-        )
-    return out
+        for row in rows
+    ]
 
 
-@router.post("/price-configs", status_code=status.HTTP_201_CREATED, dependencies=[Manager])
+@router.post(
+    "/price-configs",
+    response_model=CommercialRuleOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Manager],
+)
 async def create_price_config(
     project_id: uuid.UUID,
-    body: dict[str, Any],
+    body: CommercialRuleIn,
     service: ServiceDep,
     auth: CurrentAuth,
-) -> dict[str, object]:
+) -> CommercialRuleOut:
     """Create a new versioned project/tower price configuration (E6 / S15)."""
-    import json
-
-    from sqlalchemy import text
-
-    cfg_id = uuid.uuid4()
-    base_rate = Decimal(str(body.get("base_rate_per_sqft") or 6500))
-    gst = Decimal(str(body.get("gst_percent") or 5))
-    await service.session.execute(
-        text(
-            "INSERT INTO price_configurations "
-            "(id, organization_id, project_id, tower_id, version, base_rate_per_sqft, gst_percent) "
-            "VALUES (:id, :oid, :pid, :tid, :ver, :br, :gst)"
-        ),
-        {
-            "id": cfg_id,
-            "oid": auth.organization.id,
-            "pid": project_id,
-            "tid": body.get("tower_id"),
-            "ver": int(body.get("version") or 1),
-            "br": base_rate,
-            "gst": gst,
-        },
+    reg = next(item for item in REGISTERS if item.path == "commercial-rules")
+    planner = PlanningService(service.session)
+    row = await planner.create(reg, auth.organization.id, project_id, body)
+    return CommercialRuleOut.model_validate(
+        await planner.output(reg, auth.organization.id, project_id, row)
     )
-    for idx, comp in enumerate(body.get("components") or []):
-        await service.session.execute(
-            text(
-                "INSERT INTO price_components "
-                "(id, config_id, code, label, calc_type, condition, "
-                "rate_or_amount, taxable, sort_order) "
-                "VALUES (:id, :cid, :code, :label, :ct, CAST(:cond AS jsonb), :amt, :tax, :so)"
-            ),
-            {
-                "id": uuid.uuid4(),
-                "cid": cfg_id,
-                "code": str(comp.get("code") or f"C{idx + 1}")[:40],
-                "label": str(comp.get("label") or "Charge")[:120],
-                "ct": str(comp.get("calc_type") or "flat")[:30],
-                "cond": json.dumps(comp.get("condition") or {}),
-                "amt": Decimal(str(comp.get("rate_or_amount") or 0)),
-                "tax": bool(comp.get("taxable", True)),
-                "so": idx,
-            },
-        )
-    await service.session.commit()
-    return {"id": str(cfg_id), "base_rate_per_sqft": str(base_rate), "gst_percent": str(gst)}
+
+
+@router.put(
+    "/price-configs/{config_id}",
+    response_model=CommercialRuleOut,
+    dependencies=[Manager],
+)
+async def replace_price_config(
+    project_id: uuid.UUID,
+    config_id: uuid.UUID,
+    body: CommercialRuleIn,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> CommercialRuleOut:
+    reg = next(item for item in REGISTERS if item.path == "commercial-rules")
+    planner = PlanningService(service.session)
+    row = await planner.replace(reg, auth.organization.id, project_id, config_id, body)
+    return CommercialRuleOut.model_validate(
+        await planner.output(reg, auth.organization.id, project_id, row)
+    )
+
+
+@router.delete(
+    "/price-configs/{config_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Manager],
+)
+async def delete_price_config(
+    project_id: uuid.UUID,
+    config_id: uuid.UUID,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> Response:
+    reg = next(item for item in REGISTERS if item.path == "commercial-rules")
+    await PlanningService(service.session).delete(reg, auth.organization.id, project_id, config_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

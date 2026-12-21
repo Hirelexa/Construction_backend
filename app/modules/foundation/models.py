@@ -12,6 +12,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     ForeignKey,
@@ -205,6 +206,7 @@ class LegalRisk(NumberedRow):
             ["land_parcels.id", "land_parcels.organization_id"],
             name="fk_legal_risks_parcel_id_land_parcels",
         ),
+        UniqueConstraint("id", "organization_id", name="uq_legal_risks_id_organization_id"),
         UniqueConstraint("project_id", "number", name="uq_legal_risks_project_id_number"),
         CheckConstraint(_in("risk_type", c.RiskType), name="risk_type"),
         CheckConstraint(_in("risk_level", c.Level), name="risk_level"),
@@ -348,3 +350,378 @@ class FloorConfiguration(NumberedRow):
     drawing_reference: Mapped[str | None] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(20))
     remarks: Mapped[str | None] = mapped_column(Text)
+
+
+# --- Design & Product Planning, Technical Specifications, Unit & Opening Schedules ----------------
+
+
+class DesignDeliverable(NumberedRow):
+    """A drawing or document of one design discipline, with its revision and where it stands."""
+
+    __tablename__ = "design_deliverable_rows"
+    __table_args__ = (
+        _project_fk("design_deliverable_rows"),
+        ForeignKeyConstraint(
+            ["tower_id", "organization_id"],
+            ["towers.id", "towers.organization_id"],
+            name="fk_design_deliverable_rows_tower_id_towers",
+        ),
+        UniqueConstraint(
+            "project_id", "number", name="uq_design_deliverable_rows_project_id_number"
+        ),
+        UniqueConstraint(
+            "id", "organization_id", name="uq_design_deliverable_rows_id_organization_id"
+        ),
+        CheckConstraint(_in("status", c.AreaStatus), name="status"),
+    )
+
+    tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)  # empty: the whole project
+    name: Mapped[str] = mapped_column(String(120))
+    discipline: Mapped[str] = mapped_column(String(60))
+    revision: Mapped[str | None] = mapped_column(String(20))
+    consultant: Mapped[str | None] = mapped_column(String(120))
+    target_date: Mapped[date | None] = mapped_column(Date)
+    actual_date: Mapped[date | None] = mapped_column(Date)
+    drawing_reference: Mapped[str | None] = mapped_column(String(120))
+    document_url: Mapped[str | None] = mapped_column(String(500))
+    freeze_baseline: Mapped[str | None] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(20))
+    remarks: Mapped[str | None] = mapped_column(Text)
+
+
+class DeliverableRevision(FoundationRow):
+    """One step in the life of a design deliverable: the revision and status it took, and who set
+    them. Written by the service whenever either changes."""
+
+    __tablename__ = "design_deliverable_revisions"
+    __table_args__ = (
+        _project_fk("design_deliverable_revisions"),
+        ForeignKeyConstraint(
+            ["deliverable_id", "organization_id"],
+            ["design_deliverable_rows.id", "design_deliverable_rows.organization_id"],
+            name="fk_design_deliverable_revisions_deliverable_id",
+            ondelete="CASCADE",
+        ),
+    )
+
+    deliverable_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    revision: Mapped[str | None] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20))
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    changed_by_name: Mapped[str | None] = mapped_column(String(120))
+
+
+class DesignSetting(FoundationRow):
+    """How a project holds its design to account; one row per project, made when first set.
+    ``block_release``: flats cannot be released for sale until the design is ready."""
+
+    __tablename__ = "design_settings"
+    __table_args__ = (
+        _project_fk("design_settings"),
+        UniqueConstraint("project_id", name="uq_design_settings_project_id"),
+    )
+
+    block_release: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
+
+
+class DesignFreeze(NumberedRow):
+    """A design freeze baseline (architectural, structural, MEP ...): its scope and approver."""
+
+    __tablename__ = "design_freeze_rows"
+    __table_args__ = (
+        _project_fk("design_freeze_rows"),
+        UniqueConstraint("project_id", "number", name="uq_design_freeze_rows_project_id_number"),
+        CheckConstraint(_in("status", c.AreaStatus), name="status"),
+    )
+
+    name: Mapped[str] = mapped_column(String(120))
+    scope: Mapped[str | None] = mapped_column(String(160))
+    approver: Mapped[str | None] = mapped_column(String(120))
+    target_date: Mapped[date | None] = mapped_column(Date)
+    revision: Mapped[str | None] = mapped_column(String(20))
+    impact_assessment: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class SpecificationGroup(NumberedRow):
+    """A group of specifications (foundation, masonry, flooring ...) with its usual unit."""
+
+    __tablename__ = "specification_group_rows"
+    __table_args__ = (
+        _project_fk("specification_group_rows"),
+        UniqueConstraint(
+            "project_id", "number", name="uq_specification_group_rows_project_id_number"
+        ),
+    )
+
+    name: Mapped[str] = mapped_column(String(120))
+    default_uom: Mapped[str | None] = mapped_column(String(20))
+    description: Mapped[str | None] = mapped_column(Text)
+
+
+class SpecificationItem(NumberedRow):
+    """One technical specification: the grade or material, its standard and its BOQ reference."""
+
+    __tablename__ = "specification_item_rows"
+    __table_args__ = (
+        _project_fk("specification_item_rows"),
+        UniqueConstraint(
+            "project_id", "number", name="uq_specification_item_rows_project_id_number"
+        ),
+        UniqueConstraint(
+            "id", "organization_id", name="uq_specification_item_rows_id_organization_id"
+        ),
+        CheckConstraint(_in("status", c.AreaStatus), name="status"),
+    )
+
+    name: Mapped[str] = mapped_column(String(120))
+    spec_group: Mapped[str] = mapped_column(String(80))
+    grade_material: Mapped[str | None] = mapped_column(String(120))
+    revision: Mapped[str | None] = mapped_column(String(20))
+    standard: Mapped[str | None] = mapped_column(String(120))
+    approved_brands: Mapped[str | None] = mapped_column(String(200))
+    uom: Mapped[str | None] = mapped_column(String(20))
+    boq_reference: Mapped[str | None] = mapped_column(String(60))
+    description: Mapped[str | None] = mapped_column(Text)
+    inspection_criteria: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class BoqMapping(NumberedRow):
+    """A specification tied to a BOQ reference and the material it needs. Only the reference is
+    kept here; nothing is calculated from it."""
+
+    __tablename__ = "boq_mapping_rows"
+    __table_args__ = (
+        _project_fk("boq_mapping_rows"),
+        ForeignKeyConstraint(
+            ["specification_id", "organization_id"],
+            ["specification_item_rows.id", "specification_item_rows.organization_id"],
+            name="fk_boq_mapping_rows_specification_id_specification_item_rows",
+        ),
+        UniqueConstraint("project_id", "number", name="uq_boq_mapping_rows_project_id_number"),
+        CheckConstraint(_in("status", c.BoqLinkStatus), name="status"),
+    )
+
+    specification_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    boq_reference: Mapped[str] = mapped_column(String(60))
+    material_requirement: Mapped[str | None] = mapped_column(String(160))
+    uom: Mapped[str | None] = mapped_column(String(20))
+    procurement_code: Mapped[str | None] = mapped_column(String(60))
+    inspection_checklist: Mapped[str | None] = mapped_column(String(200))
+    approved_grade: Mapped[str | None] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class RoomSchedule(NumberedRow):
+    """A room of a flat type: its size and finishes. A room is named once within its flat type."""
+
+    __tablename__ = "room_schedule_rows"
+    __table_args__ = (
+        _project_fk("room_schedule_rows"),
+        ForeignKeyConstraint(
+            ["unit_type_id", "organization_id"],
+            ["unit_types.id", "unit_types.organization_id"],
+            name="fk_room_schedule_rows_unit_type_id_unit_types",
+        ),
+        UniqueConstraint("project_id", "number", name="uq_room_schedule_rows_project_id_number"),
+        UniqueConstraint("unit_type_id", "name", name="uq_room_schedule_rows_unit_type_id_name"),
+        CheckConstraint("length_m IS NULL OR length_m > 0", name="length"),
+        CheckConstraint("width_m IS NULL OR width_m > 0", name="width"),
+        CheckConstraint("floor_area_sqm IS NULL OR floor_area_sqm > 0", name="area"),
+        CheckConstraint("wall_area_sqm IS NULL OR wall_area_sqm > 0", name="wall_area"),
+        CheckConstraint("ceiling_area_sqm IS NULL OR ceiling_area_sqm > 0", name="ceiling_area"),
+        CheckConstraint(
+            "electrical_points IS NULL OR electrical_points BETWEEN 0 AND 200",
+            name="electrical_points",
+        ),
+        CheckConstraint(_in("status", c.AreaStatus), name="status"),
+    )
+
+    unit_type_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(String(80))
+    length_m: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    width_m: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    floor_area_sqm: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
+    wall_area_sqm: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
+    ceiling_area_sqm: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
+    floor_finish: Mapped[str | None] = mapped_column(String(80))
+    wall_finish: Mapped[str | None] = mapped_column(String(80))
+    ceiling_finish: Mapped[str | None] = mapped_column(String(80))
+    doors: Mapped[str | None] = mapped_column(String(80))
+    windows: Mapped[str | None] = mapped_column(String(80))
+    electrical_points: Mapped[int | None] = mapped_column(SmallInteger)
+    plumbing_fixtures: Mapped[str | None] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class OpeningSchedule(NumberedRow):
+    """A door, window or ventilator: its size and make, and how many each flat has. With the number
+    of flats of its type it gives the quantity the project needs."""
+
+    __tablename__ = "opening_schedule_rows"
+    __table_args__ = (
+        _project_fk("opening_schedule_rows"),
+        ForeignKeyConstraint(
+            ["unit_type_id", "organization_id"],
+            ["unit_types.id", "unit_types.organization_id"],
+            name="fk_opening_schedule_rows_unit_type_id_unit_types",
+        ),
+        UniqueConstraint("project_id", "number", name="uq_opening_schedule_rows_project_id_number"),
+        CheckConstraint(_in("opening_type", c.OpeningType), name="opening_type"),
+        CheckConstraint("quantity_per_unit BETWEEN 1 AND 50", name="quantity"),
+        CheckConstraint("width_mm > 0 AND height_mm > 0", name="size"),
+        CheckConstraint("sill_height_mm IS NULL OR sill_height_mm >= 0", name="sill"),
+        CheckConstraint(_in("status", c.AreaStatus), name="status"),
+    )
+
+    unit_type_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(String(80))
+    opening_type: Mapped[str] = mapped_column(String(20))
+    quantity_per_unit: Mapped[int] = mapped_column(SmallInteger, server_default="1", default=1)
+    width_mm: Mapped[int] = mapped_column(Integer)
+    height_mm: Mapped[int] = mapped_column(Integer)
+    material: Mapped[str | None] = mapped_column(String(80))
+    fire_rating: Mapped[str | None] = mapped_column(String(40))
+    glazing_type: Mapped[str | None] = mapped_column(String(60))
+    frame_specification: Mapped[str | None] = mapped_column(String(120))
+    hardware: Mapped[str | None] = mapped_column(String(120))
+    sill_height_mm: Mapped[int | None] = mapped_column(Integer)
+    drawing_reference: Mapped[str | None] = mapped_column(String(120))
+    applicable_room: Mapped[str | None] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class UnitConfiguration(NumberedRow):
+    """What the design says about one flat type, beyond what its flats already carry: the built-up
+    and common area, bathrooms, balconies, parking entitlement and plan. A flat type has one."""
+
+    __tablename__ = "unit_configuration_rows"
+    __table_args__ = (
+        _project_fk("unit_configuration_rows"),
+        ForeignKeyConstraint(
+            ["unit_type_id", "organization_id"],
+            ["unit_types.id", "unit_types.organization_id"],
+            name="fk_unit_configuration_rows_unit_type_id_unit_types",
+        ),
+        UniqueConstraint(
+            "project_id", "number", name="uq_unit_configuration_rows_project_id_number"
+        ),
+        UniqueConstraint("unit_type_id", name="uq_unit_configuration_rows_unit_type_id"),
+        CheckConstraint("built_up_sqft IS NULL OR built_up_sqft > 0", name="built_up"),
+        CheckConstraint("common_area_sqft IS NULL OR common_area_sqft >= 0", name="common_area"),
+        CheckConstraint("bathrooms IS NULL OR bathrooms BETWEEN 0 AND 20", name="bathrooms"),
+        CheckConstraint("balconies IS NULL OR balconies BETWEEN 0 AND 20", name="balconies"),
+        CheckConstraint(
+            "planned_units IS NULL OR planned_units BETWEEN 0 AND 100000", name="planned_units"
+        ),
+        CheckConstraint(
+            "planned_saleable_sqft IS NULL OR planned_saleable_sqft >= 0", name="planned_saleable"
+        ),
+        CheckConstraint(_in("status", c.AreaStatus), name="status"),
+    )
+
+    unit_type_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    planned_units: Mapped[int | None] = mapped_column(Integer)
+    planned_saleable_sqft: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    built_up_sqft: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    common_area_sqft: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    bathrooms: Mapped[int | None] = mapped_column(SmallInteger)
+    balconies: Mapped[int | None] = mapped_column(SmallInteger)
+    parking_entitlement: Mapped[str | None] = mapped_column(String(60))
+    floor_plan_reference: Mapped[str | None] = mapped_column(String(120))
+    specification_package: Mapped[str | None] = mapped_column(String(60))
+    target_segment: Mapped[str | None] = mapped_column(String(120))
+    accessibility: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class TeamRole(FoundationRow):
+    """A role the project needs filled (Project director, Finance manager, ...). It is vacant while
+    nobody active holds it. Responsibilities and, later, approvals point at a role, not a person,
+    so they keep working when the person changes."""
+
+    __tablename__ = "team_roles"
+    __table_args__ = (
+        _project_fk("team_roles"),
+        UniqueConstraint("project_id", "name", name="uq_team_roles_project_id_name"),
+        UniqueConstraint("id", "organization_id", name="uq_team_roles_id_organization_id"),
+    )
+
+    name: Mapped[str] = mapped_column(String(60))
+    department: Mapped[str | None] = mapped_column(String(60))
+    required: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    description: Mapped[str | None] = mapped_column(String(300))
+
+
+class TeamMember(NumberedRow):
+    """An employee (the HRMS keeps the record) holding a role on this project."""
+
+    __tablename__ = "team_members"
+    __table_args__ = (
+        _project_fk("team_members"),
+        ForeignKeyConstraint(
+            ["role_id", "organization_id"],
+            ["team_roles.id", "team_roles.organization_id"],
+            name="fk_team_members_role_id_team_roles",
+        ),
+        ForeignKeyConstraint(
+            ["employee_id", "organization_id"],
+            ["employees.id", "employees.organization_id"],
+            name="fk_team_members_employee_id_employees",
+        ),
+        ForeignKeyConstraint(
+            ["reports_to_id", "organization_id"],
+            ["team_members.id", "team_members.organization_id"],
+            name="fk_team_members_reports_to_id_team_members",
+        ),
+        UniqueConstraint("project_id", "number", name="uq_team_members_project_id_number"),
+        UniqueConstraint(
+            "project_id", "employee_id", "role_id", name="uq_team_members_project_employee_role"
+        ),
+        UniqueConstraint("id", "organization_id", name="uq_team_members_id_organization_id"),
+        CheckConstraint("allocation_percent > 0 AND allocation_percent <= 100", name="allocation"),
+        CheckConstraint(
+            "end_date IS NULL OR start_date IS NULL OR end_date >= start_date", name="dates"
+        ),
+        CheckConstraint("reports_to_id IS NULL OR reports_to_id <> id", name="reports_to"),
+        CheckConstraint(_in("status", c.TeamMemberStatus), name="status"),
+    )
+
+    role_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    allocation_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    reports_to_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    access_scope: Mapped[str | None] = mapped_column(String(120))
+    responsibilities: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))
+
+
+class TeamResponsibility(NumberedRow):
+    """One line of the responsibility matrix: who is Responsible, Accountable, Consulted and
+    Informed for a process, each given as a role of the project."""
+
+    __tablename__ = "team_responsibilities"
+    __table_args__ = (
+        _project_fk("team_responsibilities"),
+        *(
+            ForeignKeyConstraint(
+                [column, "organization_id"],
+                ["team_roles.id", "team_roles.organization_id"],
+                name=f"fk_team_responsibilities_{column}_team_roles",
+            )
+            for column in ("responsible_id", "accountable_id", "consulted_id", "informed_id")
+        ),
+        UniqueConstraint("project_id", "number", name="uq_team_responsibilities_project_id_number"),
+        UniqueConstraint("project_id", "process", name="uq_team_responsibilities_project_process"),
+    )
+
+    process: Mapped[str] = mapped_column(String(160))
+    area: Mapped[str | None] = mapped_column(String(120))
+    responsible_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    accountable_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    consulted_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    informed_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    delegation_rules: Mapped[str | None] = mapped_column(Text)

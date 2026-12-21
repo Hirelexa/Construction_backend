@@ -17,6 +17,7 @@ from sqlalchemy import (
     and_,
     bindparam,
     case,
+    delete,
     func,
     insert,
     literal,
@@ -29,17 +30,21 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.inventory.milestone_models import UnitMilestone
 from app.modules.inventory.models import (
     BuildingFloor,
     ParkingArea,
     ParkingPriceOption,
     ParkingSlot,
+    SiteRoad,
     Tower,
     Unit,
     UnitHold,
     UnitStatusHistory,
     UnitType,
 )
+from app.modules.inventory.planning_models import InventoryBatch, Mortgage, MortgageUnit
+from app.modules.planning.models import OwnershipAllocation
 
 # price = saleable area x base rate + floor rise + view charge. One definition, used everywhere.
 PRICE = func.round(
@@ -82,6 +87,107 @@ class UnitFilters:
     area_max: Decimal | None = None
     label: Sequence[str] = field(default_factory=tuple)
     mortgaged: bool | None = None
+    allocation: Sequence[str] = field(default_factory=tuple)
+    mortgage_state: Sequence[str] = field(default_factory=tuple)
+    construction_status: Sequence[str] = field(default_factory=tuple)
+    sales_state: Sequence[str] = field(default_factory=tuple)
+
+
+def _mortgage_state() -> Any:
+    active_status = (
+        select(Mortgage.status)
+        .join(
+            MortgageUnit,
+            and_(
+                MortgageUnit.mortgage_id == Mortgage.id,
+                MortgageUnit.organization_id == Mortgage.organization_id,
+            ),
+        )
+        .where(
+            MortgageUnit.unit_id == Unit.id,
+            MortgageUnit.organization_id == Unit.organization_id,
+            MortgageUnit.project_id == Unit.project_id,
+            MortgageUnit.released_at.is_(None),
+            Mortgage.status.in_(("active", "release_pending")),
+        )
+        .limit(1)
+        .correlate(Unit)
+        .scalar_subquery()
+    )
+    return case(
+        (active_status == "release_pending", "release_pending"),
+        (active_status == "active", "mortgaged"),
+        (Unit.is_mortgaged.is_(True), "mortgaged"),
+        else_="clear",
+    )
+
+
+def _construction_status() -> Any:
+    total = (
+        select(func.count(UnitMilestone.id))
+        .where(
+            UnitMilestone.unit_id == Unit.id,
+            UnitMilestone.organization_id == Unit.organization_id,
+            UnitMilestone.project_id == Unit.project_id,
+        )
+        .correlate(Unit)
+        .scalar_subquery()
+    )
+    approved = (
+        select(func.count(UnitMilestone.id))
+        .where(
+            UnitMilestone.unit_id == Unit.id,
+            UnitMilestone.organization_id == Unit.organization_id,
+            UnitMilestone.project_id == Unit.project_id,
+            UnitMilestone.status == "approved",
+        )
+        .correlate(Unit)
+        .scalar_subquery()
+    )
+    progress = (
+        select(func.count(UnitMilestone.id))
+        .where(
+            UnitMilestone.unit_id == Unit.id,
+            UnitMilestone.organization_id == Unit.organization_id,
+            UnitMilestone.project_id == Unit.project_id,
+            UnitMilestone.status.in_(("in_progress", "submitted")),
+        )
+        .correlate(Unit)
+        .scalar_subquery()
+    )
+    return case(
+        (total == 0, "not_started"),
+        (approved == total, "complete"),
+        (progress > 0, "in_progress"),
+        else_="not_started",
+    )
+
+
+def _sales_state() -> Any:
+    mortgage_state = _mortgage_state()
+    eligible = (
+        select(OwnershipAllocation.eligible_for_developer_sales)
+        .where(
+            OwnershipAllocation.id == Unit.ownership_allocation_id,
+            OwnershipAllocation.organization_id == Unit.organization_id,
+            OwnershipAllocation.project_id == Unit.project_id,
+        )
+        .correlate(Unit)
+        .scalar_subquery()
+    )
+    return case(
+        (Unit.status.in_(("booked", "registered")), "booked"),
+        (mortgage_state != "clear", "blocked"),
+        (EFFECTIVE_STATUS == "hold", "reserved"),
+        (
+            EFFECTIVE_STATUS == "open",
+            case(
+                (and_(Unit.allocation == "landowner", eligible.is_(False)), "blocked"),
+                else_="available",
+            ),
+        ),
+        else_="blocked",
+    )
 
 
 def apply_unit_filters(statement: Select[Any], f: UnitFilters) -> Select[Any]:
@@ -111,6 +217,14 @@ def apply_unit_filters(statement: Select[Any], f: UnitFilters) -> Select[Any]:
         statement = statement.where(Unit.labels.overlap(list(f.label)))
     if f.mortgaged is not None:
         statement = statement.where(Unit.is_mortgaged.is_(f.mortgaged))
+    if f.allocation:
+        statement = statement.where(Unit.allocation.in_(f.allocation))
+    if f.mortgage_state:
+        statement = statement.where(_mortgage_state().in_(f.mortgage_state))
+    if f.construction_status:
+        statement = statement.where(_construction_status().in_(f.construction_status))
+    if f.sales_state:
+        statement = statement.where(_sales_state().in_(f.sales_state))
     if f.q:
         escaped = f.q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         statement = statement.where(Unit.number.ilike(f"%{escaped}%", escape="\\"))
@@ -132,6 +246,9 @@ _GRID = (
     EFFECTIVE_STATUS.label("status"),
     Unit.saleable_area,
     PRICE.label("price"),
+    Unit.allocation,
+    Unit.is_mortgaged,
+    Unit.inventory_number,
 )
 _FULL: tuple[Any, ...] = (
     *_GRID,
@@ -147,7 +264,6 @@ _FULL: tuple[Any, ...] = (
     Unit.additional_price_reason,
     Unit.version,
     Unit.labels,
-    Unit.is_mortgaged,
     Unit.is_corner,
     Unit.ready_to_move_in,
     Unit.corpus_fund,
@@ -156,12 +272,45 @@ _FULL: tuple[Any, ...] = (
     Unit.walls_area,
     Unit.common_area,
     Unit.land_share,
-    Unit.allocation,
     Unit.north,
     Unit.south,
     Unit.east,
     Unit.west,
     Unit.associate_id,
+    Unit.plan_reference,
+    Unit.ownership_allocation_id,
+    select(InventoryBatch.baseline_version)
+    .where(
+        InventoryBatch.id == Unit.generation_batch_id,
+        InventoryBatch.organization_id == Unit.organization_id,
+        InventoryBatch.project_id == Unit.project_id,
+    )
+    .correlate(Unit)
+    .scalar_subquery()
+    .label("baseline_version"),
+    select(func.concat(ParkingArea.name, "-", ParkingSlot.bay_number))
+    .select_from(ParkingSlot)
+    .join(
+        ParkingArea,
+        and_(
+            ParkingArea.id == ParkingSlot.area_id,
+            ParkingArea.organization_id == Unit.organization_id,
+            ParkingArea.project_id == Unit.project_id,
+        ),
+    )
+    .where(
+        ParkingSlot.unit_id == Unit.id,
+        ParkingSlot.organization_id == Unit.organization_id,
+        ParkingSlot.status == "allotted",
+    )
+    .order_by(ParkingSlot.bay_number)
+    .limit(1)
+    .correlate(Unit)
+    .scalar_subquery()
+    .label("parking_label"),
+    _construction_status().label("construction_status"),
+    _mortgage_state().label("mortgage_state"),
+    _sales_state().label("sales_state"),
     literal_column("(SELECT u.name FROM users u WHERE u.id = units.associate_id)").label(
         "associate_name"
     ),
@@ -191,6 +340,19 @@ class InventoryRepository:
             .order_by(Tower.sort_order, Tower.name)
         )
         return result.all()
+
+    async def site_roads(self, org: uuid.UUID, project: uuid.UUID) -> Sequence[SiteRoad]:
+        result = await self.session.scalars(
+            select(SiteRoad)
+            .where(SiteRoad.organization_id == org, SiteRoad.project_id == project)
+            .order_by(SiteRoad.created_at, SiteRoad.id)
+        )
+        return result.all()
+
+    async def clear_site_roads(self, org: uuid.UUID, project: uuid.UUID) -> None:
+        await self.session.execute(
+            delete(SiteRoad).where(SiteRoad.organization_id == org, SiteRoad.project_id == project)
+        )
 
     async def building_floors(self, org: uuid.UUID, project: uuid.UUID) -> Sequence[BuildingFloor]:
         result = await self.session.scalars(
@@ -364,6 +526,12 @@ class InventoryRepository:
         if rows:
             await self.session.execute(insert(Unit), rows)
 
+    async def next_inventory_number(self, org: uuid.UUID, project: uuid.UUID) -> int:
+        current = await self.session.scalar(
+            select(func.max(Unit.inventory_number)).where(_mine(org, project))
+        )
+        return int(current or 0) + 1
+
     # --- units: reads ------------------------------------------------------------------------
 
     async def count_units(self, org: uuid.UUID, project: uuid.UUID, f: UnitFilters) -> int:
@@ -426,6 +594,7 @@ class InventoryRepository:
         self, org: uuid.UUID, project: uuid.UUID, f: UnitFilters, group_by: str
     ) -> list[tuple[str, str, int]]:
         """One grouped query: (key, label, count)."""
+        key: Any
         if group_by == "status":
             key = EFFECTIVE_STATUS
             statement = select(key, key, func.count()).select_from(Unit)
@@ -440,6 +609,10 @@ class InventoryRepository:
                 )
             )
             group = (Tower.id, Tower.name, Tower.sort_order)
+        elif group_by == "allocation":
+            key = func.coalesce(Unit.allocation, "unassigned")
+            statement = select(key, key, func.count()).select_from(Unit)
+            group = (key,)
         else:
             statement = (
                 select(UnitType.id, UnitType.name, func.count())
@@ -454,8 +627,10 @@ class InventoryRepository:
             )
             group = (UnitType.id, UnitType.name, UnitType.sort_order)
         statement = apply_unit_filters(statement.where(_mine(org, project)), f).group_by(*group)
-        if group_by != "status":
+        if group_by in {"tower", "unit_type"}:
             statement = statement.order_by(group[2], group[1])
+        elif group_by == "allocation":
+            statement = statement.order_by(group[0])
         rows = (await self.session.execute(statement)).all()
         return [(str(r[0]), str(r[1]), int(r[2])) for r in rows]
 

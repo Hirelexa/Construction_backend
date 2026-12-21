@@ -37,11 +37,14 @@ from app.modules.outreach.router import router as outreach_router
 from app.modules.owners.router import router as owners_router
 from app.modules.partners.portal_router import router as partner_portal_router
 from app.modules.partners.router import router as partners_router
+from app.modules.planning.router import router as planning_router
 from app.modules.preferences.router import router as preferences_router
 from app.modules.projects.router import router as projects_router
+from app.modules.readiness.router import router as readiness_router
 from app.modules.sales.router import router as sales_router
 from app.modules.search.router import router as search_router
 from app.modules.voice.router import router as voice_router
+from app.modules.workflows.router import router as workflows_router
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
@@ -51,7 +54,10 @@ api_router.include_router(logo_router)
 api_router.include_router(access_router)
 api_router.include_router(projects_router)
 api_router.include_router(foundation_router)
+api_router.include_router(workflows_router)
+api_router.include_router(readiness_router)
 api_router.include_router(inventory_router)
+api_router.include_router(planning_router)
 api_router.include_router(finance_router)
 api_router.include_router(lead_sources_router)
 api_router.include_router(org_leads_router)

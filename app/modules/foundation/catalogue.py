@@ -114,6 +114,107 @@ FLOOR_CONFIGURATION = Register(
     "status",
 )
 
+DESIGN_DELIVERABLES = Register(
+    "design-deliverables",
+    "design deliverable",
+    m.DesignDeliverable,
+    s.DesignDeliverableIn,
+    s.DesignDeliverableOut,
+    ("name", "discipline", "consultant", "drawing_reference"),
+    "status",
+)
+DESIGN_FREEZES = Register(
+    "design-freezes",
+    "design freeze",
+    m.DesignFreeze,
+    s.DesignFreezeIn,
+    s.DesignFreezeOut,
+    ("name", "scope", "approver"),
+    "status",
+)
+SPECIFICATION_GROUPS = Register(
+    "specification-groups",
+    "specification group",
+    m.SpecificationGroup,
+    s.SpecificationGroupIn,
+    s.SpecificationGroupOut,
+    ("name", "description"),
+    None,
+)
+SPECIFICATION_ITEMS = Register(
+    "specification-items",
+    "specification",
+    m.SpecificationItem,
+    s.SpecificationItemIn,
+    s.SpecificationItemOut,
+    ("name", "spec_group", "grade_material", "boq_reference"),
+    "status",
+)
+BOQ_MAPPINGS = Register(
+    "boq-mappings",
+    "BOQ mapping",
+    m.BoqMapping,
+    s.BoqMappingIn,
+    s.BoqMappingOut,
+    ("boq_reference", "material_requirement", "procurement_code"),
+    "status",
+)
+ROOM_SCHEDULES = Register(
+    "room-schedules",
+    "room",
+    m.RoomSchedule,
+    s.RoomScheduleIn,
+    s.RoomScheduleOut,
+    ("name", "floor_finish", "wall_finish"),
+    "status",
+)
+UNIT_CONFIGURATIONS = Register(
+    "unit-configurations",
+    "unit configuration",
+    m.UnitConfiguration,
+    s.UnitConfigurationIn,
+    s.UnitConfigurationOut,
+    ("floor_plan_reference", "target_segment", "specification_package"),
+    "status",
+)
+OPENING_SCHEDULES = Register(
+    "opening-schedules",
+    "opening",
+    m.OpeningSchedule,
+    s.OpeningScheduleIn,
+    s.OpeningScheduleOut,
+    ("name", "material", "applicable_room", "drawing_reference"),
+    "status",
+)
+TEAM_ROLES = Register(
+    "team-roles",
+    "team role",
+    m.TeamRole,
+    s.TeamRoleIn,
+    s.TeamRoleOut,
+    ("name", "department"),
+    None,
+    numbered=False,
+)
+TEAM_MEMBERS = Register(
+    "team-members",
+    "team member",
+    m.TeamMember,
+    s.TeamMemberIn,
+    s.TeamMemberOut,
+    ("access_scope", "responsibilities"),
+    "status",
+)
+TEAM_RESPONSIBILITIES = Register(
+    "team-responsibilities",
+    "responsibility",
+    m.TeamResponsibility,
+    s.TeamResponsibilityIn,
+    s.TeamResponsibilityOut,
+    ("process", "area"),
+    None,
+)
+
 REGISTERS = (
     PARCELS,
     OWNERS,
@@ -125,4 +226,15 @@ REGISTERS = (
     FOLLOW_UPS,
     AREA_STATEMENT,
     FLOOR_CONFIGURATION,
+    DESIGN_DELIVERABLES,
+    DESIGN_FREEZES,
+    SPECIFICATION_GROUPS,
+    SPECIFICATION_ITEMS,
+    BOQ_MAPPINGS,
+    ROOM_SCHEDULES,
+    OPENING_SCHEDULES,
+    UNIT_CONFIGURATIONS,
+    TEAM_ROLES,
+    TEAM_MEMBERS,
+    TEAM_RESPONSIBILITIES,
 )

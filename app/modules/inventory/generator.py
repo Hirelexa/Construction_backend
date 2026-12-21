@@ -9,14 +9,16 @@ and is not part of the request, so generated flats start as ``North``; edit a fl
 
 import uuid
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.inventory.models import BuildingFloor, ParkingArea, ParkingSlot, Tower
+from app.modules.inventory.planning_models import InventoryBatch
 from app.modules.inventory.repository import InventoryRepository
 from app.modules.inventory.schemas import StructureGenerate, StructureGenerated
 from app.modules.inventory.service import _conflict_from, parking_area_name
@@ -51,6 +53,8 @@ class StructureGenerator:
         bays: list[ParkingSlot] = []
         rows: list[dict[str, Any]] = []
         floors: list[BuildingFloor] = []
+        batch_id = uuid.uuid4() if data.batch else None
+        inventory_number = await self.repo.next_inventory_number(org, project_id)
         for plan in data.towers:
             tower = Tower(
                 id=uuid.uuid4(),
@@ -116,9 +120,37 @@ class StructureGenerator:
                             "floor_rise_amount": Decimal(0),
                             "view_charge_amount": Decimal(0),
                             "status": "not_released",
+                            "inventory_number": inventory_number,
+                            "generation_batch_id": batch_id,
                         }
                     )
+                    inventory_number += 1
+        batch: InventoryBatch | None = None
+        if data.batch:
+            batch_number = await self.session.scalar(
+                select(func.max(InventoryBatch.number)).where(
+                    InventoryBatch.organization_id == org,
+                    InventoryBatch.project_id == project_id,
+                )
+            )
+            batch = InventoryBatch(
+                id=cast(uuid.UUID, batch_id),
+                organization_id=org,
+                project_id=project_id,
+                number=(batch_number or 0) + 1,
+                scope_label=data.batch.scope_label,
+                tower_ids=[tower.id for tower in towers],
+                floor_from=1,
+                floor_to=max((tower.floors for tower in towers), default=0) or None,
+                source_baseline=data.batch.source_baseline,
+                configuration_version=data.batch.configuration_version,
+                baseline_version=data.batch.baseline_version,
+                unit_count=len(rows),
+                status="draft",
+            )
         try:
+            if batch:
+                await self.repo.add_all([batch])
             await self.repo.add_all(towers)
             await self.repo.add_all(areas)
             await self.repo.add_all(floors)
@@ -136,7 +168,12 @@ class StructureGenerator:
         except IntegrityError as exc:
             await self.session.rollback()
             raise _conflict_from(exc) from exc
-        return StructureGenerated(towers=len(towers), flats=len(rows), parking_bays=len(bays))
+        return StructureGenerated(
+            towers=len(towers),
+            flats=len(rows),
+            parking_bays=len(bays),
+            batch_id=batch_id,
+        )
 
     async def _check_request(
         self, org: uuid.UUID, project_id: uuid.UUID, data: StructureGenerate

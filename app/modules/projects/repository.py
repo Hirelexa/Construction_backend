@@ -30,6 +30,21 @@ DATA_TABLES = (
     "invoices",
     "payments",
     "spend_entries",
+    "inventory_batches",
+    "mortgages",
+    "mortgage_units",
+    "cost_codes",
+    "finance_configurations",
+    "wbs_packages",
+    "schedule_baselines",
+    "schedule_activities",
+    "activity_dependencies",
+    "schedule_milestones",
+    "budget_versions",
+    "budget_lines",
+    "feasibility_scenarios",
+    "ownership_allocations",
+    "price_configurations",
 )
 
 

@@ -152,3 +152,19 @@ class FloorType(StrEnum):
     REFUGE = "refuge"
     AMENITY = "amenity"
     TERRACE = "terrace"
+
+
+class OpeningType(StrEnum):
+    DOOR = "door"
+    WINDOW = "window"
+    VENTILATOR = "ventilator"
+
+
+class BoqLinkStatus(StrEnum):
+    PENDING = "pending"
+    LINKED = "linked"
+
+
+class TeamMemberStatus(StrEnum):
+    ACTIVE = "active"
+    INACTIVE = "inactive"

@@ -1,12 +1,13 @@
 """Public helpers for other modules to connect accounts with employee records."""
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hrms.models import Employee
+from app.modules.hrms.models import Department, Employee
 from app.modules.hrms.repository import HrmsRepository
 
 # Same prefix the HRMS service gives employees it creates (EMP-0001, ...).
@@ -98,3 +99,71 @@ async def link_contractor_user(
         ),
         {"contractor": contractor_id, "account": account_id, "org": organization_id},
     )
+
+
+@dataclass(frozen=True)
+class EmployeeBrief:
+    """What other modules show of an employee: the HRMS stays the master of the record."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+    department: str | None
+    active: bool
+
+
+async def employee_briefs(
+    session: AsyncSession, organization_id: uuid.UUID, employee_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, EmployeeBrief]:
+    """The code, name, department and whether still employed, for the employees asked for that
+    belong to the organization (an id of another organization is simply missing)."""
+    if not employee_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            Employee.id,
+            Employee.employee_code,
+            Employee.full_name,
+            Department.name,
+            Employee.status,
+        )
+        .outerjoin(
+            Department,
+            (Department.id == Employee.department_id)
+            & (Department.organization_id == Employee.organization_id),
+        )
+        .where(Employee.organization_id == organization_id, Employee.id.in_(employee_ids))
+    )
+    return {
+        row.id: EmployeeBrief(
+            id=row.id,
+            code=row.employee_code,
+            name=row.full_name,
+            department=row.name,
+            active=row.status == "active",
+        )
+        for row in rows
+    }
+
+
+async def employee_exists(
+    session: AsyncSession, organization_id: uuid.UUID, employee_id: uuid.UUID
+) -> bool:
+    return employee_id in await employee_briefs(session, organization_id, {employee_id})
+
+
+async def employee_user_ids(
+    session: AsyncSession, organization_id: uuid.UUID, employee_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """The login of each current employee who has one (employee id -> user id)."""
+    if not employee_ids:
+        return {}
+    rows = await session.execute(
+        select(Employee.id, Employee.user_id).where(
+            Employee.organization_id == organization_id,
+            Employee.id.in_(employee_ids),
+            Employee.user_id.is_not(None),
+            Employee.status == "active",
+        )
+    )
+    return {employee_id: user_id for employee_id, user_id in rows if user_id is not None}
