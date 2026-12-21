@@ -1814,3 +1814,78 @@ async def test_a_road_is_checked(api: AsyncClient, site: Site, bad: dict[str, An
     road = {"name": "Road", "x1_m": "0", "y1_m": "0", "x2_m": "40", "y2_m": "0", **bad}
     body = {"towers": [{"tower_id": site.towers["A"], "x_m": "0", "y_m": "0"}], "roads": [road]}
     assert (await call(api, "PUT", site.path("/towers/layout"), json=body)).status_code == 422
+
+
+def _square(x: int, y: int, size: int) -> list[list[str]]:
+    return [
+        [str(x), str(y)],
+        [str(x + size), str(y)],
+        [str(x + size), str(y + size)],
+        [str(x), str(y + size)],
+    ]
+
+
+async def test_the_boundary_and_amenities_are_saved_with_the_plan(
+    api: AsyncClient, site: Site
+) -> None:
+    here = [{"tower_id": site.towers["A"], "x_m": "0", "y_m": "0"}]
+    wall = {"kind": "boundary", "name": "Site boundary", "points": _square(-100, -100, 200)}
+    court = {
+        "kind": "amenity",
+        "category": "court",
+        "name": "Basketball court",
+        "points": [["30", "30"], ["58", "30"], ["58", "45"], ["30", "45"]],
+    }
+    park = {
+        "kind": "amenity",
+        "category": "park",
+        "name": "Central park",
+        "points": _square(-60, 20, 30),
+    }
+    path = site.path("/towers/layout")
+    await ok(await call(api, "PUT", path, json={"towers": here, "shapes": [wall, court, park]}))
+    shapes = (await ok(await call(api, "GET", site.path("/structure"))))["site_shapes"]
+    by_name = {s["name"]: s for s in shapes}
+    assert set(by_name) == {"Site boundary", "Basketball court", "Central park"}
+    assert by_name["Basketball court"]["category"] == "court"
+    assert by_name["Basketball court"]["points"][1] == ["58.00", "30.00"]
+    assert by_name["Site boundary"]["kind"] == "boundary"
+
+    # Saving the buildings without the shapes leaves them alone; a list replaces them all.
+    await ok(await call(api, "PUT", path, json={"towers": here}))
+    structure = await ok(await call(api, "GET", site.path("/structure")))
+    assert len(structure["site_shapes"]) == 3
+    await ok(await call(api, "PUT", path, json={"towers": here, "shapes": [court]}))
+    structure = await ok(await call(api, "GET", site.path("/structure")))
+    assert [s["name"] for s in structure["site_shapes"]] == ["Basketball court"]
+    await ok(await call(api, "PUT", path, json={"towers": here, "shapes": []}))
+    assert (await ok(await call(api, "GET", site.path("/structure"))))["site_shapes"] == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"points": [["0", "0"], ["10", "0"]]},  # two corners
+        {"points": [["0", "0"], ["10", "0"], ["20", "0"]]},  # in a line: no area
+        {"points": [["0", "0"], ["10", "0"], ["10", "0"], ["10", "10"]]},  # a repeated corner
+        {"points": [["0", "0"], ["10", "10"], ["10", "0"], ["0", "10"]]},  # sides cross (a bow tie)
+        {"points": [["0", "0"], ["2001", "0"], ["0", "10"]]},
+        {"category": "casino"},
+        {"kind": "wall"},
+        {"name": ""},
+        {"colour": "green"},
+    ],
+)
+async def test_a_drawn_shape_is_checked(api: AsyncClient, site: Site, bad: dict[str, Any]) -> None:
+    shape = {"kind": "amenity", "name": "Park", "points": _square(0, 0, 10), **bad}
+    body = {"towers": [{"tower_id": site.towers["A"], "x_m": "0", "y_m": "0"}], "shapes": [shape]}
+    assert (await call(api, "PUT", site.path("/towers/layout"), json=body)).status_code == 422
+
+
+async def test_a_project_has_only_one_boundary(api: AsyncClient, site: Site) -> None:
+    wall = {"kind": "boundary", "name": "Wall", "points": _square(0, 0, 50)}
+    body = {
+        "towers": [{"tower_id": site.towers["A"], "x_m": "0", "y_m": "0"}],
+        "shapes": [wall, {**wall, "name": "Second wall"}],
+    }
+    assert (await call(api, "PUT", site.path("/towers/layout"), json=body)).status_code == 422
