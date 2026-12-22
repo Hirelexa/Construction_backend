@@ -384,6 +384,10 @@ class DesignDeliverable(NumberedRow):
     actual_date: Mapped[date | None] = mapped_column(Date)
     drawing_reference: Mapped[str | None] = mapped_column(String(120))
     document_url: Mapped[str | None] = mapped_column(String(500))
+    document_key: Mapped[str | None] = mapped_column(String(100))  # the uploaded file's storage key
+    document_name: Mapped[str | None] = mapped_column(String(255))
+    document_type: Mapped[str | None] = mapped_column(String(100))
+    document_size: Mapped[int | None] = mapped_column(Integer)
     freeze_baseline: Mapped[str | None] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(20))
     remarks: Mapped[str | None] = mapped_column(Text)
