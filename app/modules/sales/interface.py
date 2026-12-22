@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.leads.interface import lead_names
@@ -428,3 +428,20 @@ async def rematch_plans_for_booking(
     for row in plans:
         count += await service.rematch(organization_id, project_id, row.id)
     return count
+
+
+async def plan_for_month(
+    session: AsyncSession, org: uuid.UUID, project_id: uuid.UUID, month: Any
+) -> tuple[uuid.UUID, str] | None:
+    """The newest live sales plan (id, currency) whose dates cover a month, for the marketing import."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT id, currency FROM sales_plans WHERE project_id = :p AND organization_id = :o"
+                " AND status NOT IN ('cancelled', 'rejected', 'superseded')"
+                " AND date_from <= :m AND date_to >= :m ORDER BY created_at DESC LIMIT 1"
+            ),
+            {"p": project_id, "o": org, "m": month},
+        )
+    ).first()
+    return None if row is None else (row.id, row.currency)

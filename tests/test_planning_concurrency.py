@@ -14,7 +14,7 @@ import os
 import subprocess
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -725,6 +725,25 @@ async def test_forecast_recalculations_requested_together_share_one_job_and_run_
     )
     status = (await api(conc, "GET", f"/forecast-jobs/{job}")).json()
     assert status["status"] == "succeeded"
+    # A record another module owns changes (a loan is entered): no event is raised, the workers find
+    # it. Three workers sweeping together queue and run exactly one fresh forecast.
+    await sql(
+        conc,
+        "insert into investments (organization_id, project_id, kind, source_name, amount, invested_on, interest_rate)"
+        " select organization_id, id, 'loan', 'Late Bank', 5000000, current_date, 9 from projects where id = :p",
+        p=conc["site"].project,
+    )
+    swept = await asyncio.gather(*[worker() for _ in range(3)])
+    assert sum(r["refreshed"] for r in swept) == 1, swept
+    assert sum(r["succeeded"] for r in swept) == 1, swept
+    forecasts = await scalar(
+        conc, "select count(*) from cashflow_forecasts where scenario_id = :s", s=scenario["id"]
+    )
+    assert forecasts == 2
+    again = await asyncio.gather(
+        *[worker() for _ in range(3)]
+    )  # nothing moved since: nothing to do
+    assert sum(r["refreshed"] + r["succeeded"] for r in again) == 0, again
 
 
 async def test_outbox_events_are_consumed_once_by_concurrent_processors(

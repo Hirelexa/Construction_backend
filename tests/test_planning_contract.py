@@ -210,7 +210,7 @@ def test_every_older_operation_is_still_there_and_unchanged(runtime: dict[str, A
     assert not set(before["components"]["schemas"]) - set(runtime["components"]["schemas"])
 
 
-SUPPLEMENT_FILE = DOCS / "rc2-supplement-1.json"
+EXTENSION_FILES = (DOCS / "openapi_rc3.json", DOCS / "openapi_rc3_1.json")
 
 
 def test_only_the_rc2_operations_and_the_published_supplement_were_added(
@@ -218,23 +218,26 @@ def test_only_the_rc2_operations_and_the_published_supplement_were_added(
 ) -> None:
     before = {(m, p) for (m, p) in operations(json.loads(BEFORE_FILE.read_text()))}
     added = {key for key in operations(runtime) if key not in before}
-    supplement = json.loads(SUPPLEMENT_FILE.read_text())
-    assert added == set(operations(rc2)) | set(operations(supplement))
-    assert not set(operations(rc2)) & set(operations(supplement))  # RC2 itself is not extended
+    published = [json.loads(f.read_text()) for f in EXTENSION_FILES]
+    assert added == set(operations(rc2)).union(*(set(operations(d)) for d in published))
+    for doc in published:
+        assert not set(operations(rc2)) & set(operations(doc))  # RC2 itself is not extended
+    assert not set(operations(published[0])) & set(operations(published[1]))  # RC3.1 is separate
 
 
 def test_the_supplement_describes_exactly_what_is_served(runtime: dict[str, Any]) -> None:
-    supplement = json.loads(SUPPLEMENT_FILE.read_text())
     served = operations(runtime)
     problems: list[str] = []
-    for key, op in operations(supplement).items():
-        mine = served[key]
-        if body_shape(mine, runtime) != body_shape(op, supplement):
-            problems.append(f"{key}: request body differs from the published supplement")
-        if response_shape(mine, runtime) != response_shape(op, supplement):
-            problems.append(f"{key}: response differs from the published supplement")
-        if params(mine, runtime) != params(op, supplement):
-            problems.append(f"{key}: parameters differ from the published supplement")
+    for file in EXTENSION_FILES:
+        supplement = json.loads(file.read_text())
+        for key, op in operations(supplement).items():
+            mine = served[key]
+            if body_shape(mine, runtime) != body_shape(op, supplement):
+                problems.append(f"{key}: request body differs from {file.name}")
+            if response_shape(mine, runtime) != response_shape(op, supplement):
+                problems.append(f"{key}: response differs from {file.name}")
+            if params(mine, runtime) != params(op, supplement):
+                problems.append(f"{key}: parameters differ from {file.name}")
     assert not problems, "\n".join(problems)
 
 

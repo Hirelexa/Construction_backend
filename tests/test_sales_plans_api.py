@@ -288,7 +288,9 @@ async def test_a_second_active_plan_over_the_same_days_is_refused_and_a_revision
     clash = await act(api, fin, rival, "activate", who=PM)
     assert clash.status_code == 409
 
-    revision = await ok(await act(api, fin, first, "revise", who=ADMIN))
+    refused = await act(api, fin, first, "revise", who=ADMIN)
+    assert refused.status_code == 422  # a revision always says why
+    revision = await ok(await act(api, fin, first, "revise", who=ADMIN, reason="Rates revised"))
     assert revision["status"] == "draft"
     assert revision["baseline_id"] == first["id"]
     body = draft(fin, plan, owner)

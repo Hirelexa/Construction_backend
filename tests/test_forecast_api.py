@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from httpx import AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.forecast.service import process_pending
@@ -124,9 +125,17 @@ async def run(
     assert queued.status_code == 202, queued.text
     job_id = queued.json()["job_id"]
     async with inv.tamper(session, app_role):
-        await process_pending(session)
+        counts = await process_pending(session)
     job = await ok(await call(api, "GET", fin.path(f"/forecast-jobs/{job_id}"), VIEWER))
-    assert job["status"] == "succeeded", job
+    detail = ""
+    if job["status"] != "succeeded":
+        async with inv.tamper(session, app_role):
+            detail = str(
+                await session.scalar(
+                    text("select error::text from forecast_jobs where id = :i"), {"i": job_id}
+                )
+            )
+    assert job["status"] == "succeeded", f"{counts} {detail}"
     assert job["progress"] == 100
     return dict(
         await ok(
@@ -154,7 +163,7 @@ async def test_a_job_publishes_a_forecast_anchored_to_the_reconciled_opening(
     # What has no date or falls after the range is kept apart, not forced into the last month.
     assert forecast["totals"]["unscheduled_in"] != "0.00"
     sources = {s["source"]: s for s in forecast["source_status"]}
-    assert sources["purchase_orders"]["status"] == "missing"
+    assert sources["procurement"]["status"] == "missing"
     assert sources["opening_balance"]["status"] == "current"
     entries = await ok(
         await call(api, "GET", fin.path(f"/cashflow-forecasts/{forecast['id']}/entries"), VIEWER,

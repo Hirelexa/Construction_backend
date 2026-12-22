@@ -1024,6 +1024,108 @@
     "title": "AllocationIn",
     "type": "object"
    },
+   "AllocationInput": {
+    "additionalProperties": false,
+    "properties": {
+     "month": {
+      "format": "date",
+      "title": "Month",
+      "type": "string"
+     },
+     "party_id": {
+      "format": "uuid",
+      "title": "Party Id",
+      "type": "string"
+     },
+     "party_kind": {
+      "enum": [
+       "salesperson",
+       "channel_partner"
+      ],
+      "title": "Party Kind",
+      "type": "string"
+     },
+     "units": {
+      "maximum": 100000.0,
+      "minimum": 0.0,
+      "title": "Units",
+      "type": "integer"
+     },
+     "value": {
+      "anyOf": [
+       {
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "string"
+       }
+      ],
+      "title": "Value"
+     }
+    },
+    "required": [
+     "month",
+     "party_kind",
+     "party_id",
+     "units",
+     "value"
+    ],
+    "title": "AllocationInput",
+    "type": "object"
+   },
+   "AllocationOut": {
+    "additionalProperties": false,
+    "properties": {
+     "month": {
+      "format": "date",
+      "title": "Month",
+      "type": "string"
+     },
+     "party_id": {
+      "format": "uuid",
+      "title": "Party Id",
+      "type": "string"
+     },
+     "party_kind": {
+      "enum": [
+       "salesperson",
+       "channel_partner"
+      ],
+      "title": "Party Kind",
+      "type": "string"
+     },
+     "party_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Party Name"
+     },
+     "units": {
+      "title": "Units",
+      "type": "integer"
+     },
+     "value": {
+      "title": "Value",
+      "type": "string"
+     }
+    },
+    "required": [
+     "month",
+     "party_kind",
+     "party_id",
+     "party_name",
+     "units",
+     "value"
+    ],
+    "title": "AllocationOut",
+    "type": "object"
+   },
    "AllocationRead": {
     "properties": {
      "default_activity_id": {
@@ -1128,6 +1230,30 @@
      "status"
     ],
     "title": "AllocationRead",
+    "type": "object"
+   },
+   "AllocationSet": {
+    "additionalProperties": false,
+    "properties": {
+     "allocations": {
+      "items": {
+       "$ref": "#/components/schemas/AllocationInput"
+      },
+      "maxItems": 2000,
+      "title": "Allocations",
+      "type": "array"
+     },
+     "expected_version": {
+      "minimum": 1.0,
+      "title": "Expected Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "expected_version",
+     "allocations"
+    ],
+    "title": "AllocationSet",
     "type": "object"
    },
    "AllocationUpdate": {
@@ -6265,6 +6391,20 @@
     "title": "Body_replace_document_api_v1_documents__document_id__replace_post",
     "type": "object"
    },
+   "Body_uploadDisputeDocument": {
+    "properties": {
+     "file": {
+      "contentMediaType": "application/octet-stream",
+      "title": "File",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file"
+    ],
+    "title": "Body_uploadDisputeDocument",
+    "type": "object"
+   },
    "Body_uploadPlanningFile": {
     "properties": {
      "file": {
@@ -11194,6 +11334,50 @@
     "title": "CashReconciliation",
     "type": "object"
    },
+   "CategoryAmounts": {
+    "additionalProperties": false,
+    "properties": {
+     "actual": {
+      "title": "Actual",
+      "type": "string"
+     },
+     "approved": {
+      "title": "Approved",
+      "type": "string"
+     },
+     "certified": {
+      "title": "Certified",
+      "type": "string"
+     },
+     "committed": {
+      "title": "Committed",
+      "type": "string"
+     },
+     "overdue": {
+      "title": "Overdue",
+      "type": "string"
+     },
+     "planned": {
+      "title": "Planned",
+      "type": "string"
+     },
+     "scheduled": {
+      "title": "Scheduled",
+      "type": "string"
+     }
+    },
+    "required": [
+     "planned",
+     "committed",
+     "certified",
+     "approved",
+     "scheduled",
+     "overdue",
+     "actual"
+    ],
+    "title": "CategoryAmounts",
+    "type": "object"
+   },
    "Certificate": {
     "additionalProperties": false,
     "properties": {
@@ -14170,6 +14354,272 @@
     ],
     "title": "ConsiderationType",
     "type": "string"
+   },
+   "Consolidated": {
+    "additionalProperties": false,
+    "properties": {
+     "completeness": {
+      "title": "Completeness",
+      "type": "string"
+     },
+     "different_grain": {
+      "items": {
+       "format": "uuid",
+       "type": "string"
+      },
+      "title": "Different Grain",
+      "type": "array"
+     },
+     "grain": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Grain"
+     },
+     "periods": {
+      "items": {
+       "$ref": "#/components/schemas/ConsolidatedPeriod"
+      },
+      "title": "Periods",
+      "type": "array"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/ConsolidatedProject"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "scenario_kind": {
+      "title": "Scenario Kind",
+      "type": "string"
+     },
+     "without_forecast": {
+      "items": {
+       "format": "uuid",
+       "type": "string"
+      },
+      "title": "Without Forecast",
+      "type": "array"
+     }
+    },
+    "required": [
+     "scenario_kind",
+     "grain",
+     "completeness",
+     "projects",
+     "without_forecast",
+     "different_grain",
+     "periods"
+    ],
+    "title": "Consolidated",
+    "type": "object"
+   },
+   "ConsolidatedPeriod": {
+    "additionalProperties": false,
+    "properties": {
+     "closing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Closing"
+     },
+     "end": {
+      "format": "date",
+      "title": "End",
+      "type": "string"
+     },
+     "incomplete": {
+      "title": "Incomplete",
+      "type": "boolean"
+     },
+     "net": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Net"
+     },
+     "opening": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Opening"
+     },
+     "projects": {
+      "title": "Projects",
+      "type": "integer"
+     },
+     "start": {
+      "format": "date",
+      "title": "Start",
+      "type": "string"
+     },
+     "total_in": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total In"
+     },
+     "total_out": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total Out"
+     }
+    },
+    "required": [
+     "start",
+     "end",
+     "projects",
+     "opening",
+     "total_in",
+     "total_out",
+     "net",
+     "closing",
+     "incomplete"
+    ],
+    "title": "ConsolidatedPeriod",
+    "type": "object"
+   },
+   "ConsolidatedProject": {
+    "additionalProperties": false,
+    "properties": {
+     "closing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Closing"
+     },
+     "completeness": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Completeness"
+     },
+     "computed_at": {
+      "format": "date-time",
+      "title": "Computed At",
+      "type": "string"
+     },
+     "first_breach": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "First Breach"
+     },
+     "forecast_id": {
+      "format": "uuid",
+      "title": "Forecast Id",
+      "type": "string"
+     },
+     "opening": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Opening"
+     },
+     "project_id": {
+      "format": "uuid",
+      "title": "Project Id",
+      "type": "string"
+     },
+     "project_name": {
+      "title": "Project Name",
+      "type": "string"
+     },
+     "stale": {
+      "title": "Stale",
+      "type": "boolean"
+     },
+     "total_in": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total In"
+     },
+     "total_out": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total Out"
+     }
+    },
+    "required": [
+     "project_id",
+     "project_name",
+     "forecast_id",
+     "computed_at",
+     "completeness",
+     "stale",
+     "opening",
+     "total_in",
+     "total_out",
+     "closing",
+     "first_breach"
+    ],
+    "title": "ConsolidatedProject",
+    "type": "object"
    },
    "ContactPerson": {
     "properties": {
@@ -21668,6 +22118,83 @@
     "title": "DisbursementCreate",
     "type": "object"
    },
+   "DisputeDocument": {
+    "additionalProperties": false,
+    "properties": {
+     "document_id": {
+      "format": "uuid",
+      "title": "Document Id",
+      "type": "string"
+     },
+     "file_name": {
+      "title": "File Name",
+      "type": "string"
+     },
+     "media_type": {
+      "title": "Media Type",
+      "type": "string"
+     },
+     "scan_status": {
+      "title": "Scan Status",
+      "type": "string"
+     },
+     "size_bytes": {
+      "title": "Size Bytes",
+      "type": "integer"
+     },
+     "uploaded_at": {
+      "format": "date-time",
+      "title": "Uploaded At",
+      "type": "string"
+     },
+     "uploaded_by": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Uploaded By"
+     }
+    },
+    "required": [
+     "document_id",
+     "file_name",
+     "media_type",
+     "size_bytes",
+     "scan_status",
+     "uploaded_by",
+     "uploaded_at"
+    ],
+    "title": "DisputeDocument",
+    "type": "object"
+   },
+   "DisputeDocumentPage": {
+    "additionalProperties": false,
+    "properties": {
+     "followup_id": {
+      "format": "uuid",
+      "title": "Followup Id",
+      "type": "string"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/DisputeDocument"
+      },
+      "title": "Items",
+      "type": "array"
+     }
+    },
+    "required": [
+     "followup_id",
+     "items"
+    ],
+    "title": "DisputeDocumentPage",
+    "type": "object"
+   },
    "Document": {
     "additionalProperties": false,
     "properties": {
@@ -25044,6 +25571,123 @@
     "title": "ExceptionItemPage",
     "type": "object"
    },
+   "ExclusionInput": {
+    "additionalProperties": false,
+    "properties": {
+     "note": {
+      "anyOf": [
+       {
+        "maxLength": 300,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
+     },
+     "reason": {
+      "enum": [
+       "owner_reserved",
+       "litigation",
+       "design_hold",
+       "management_hold",
+       "handed_over",
+       "not_for_sale",
+       "other"
+      ],
+      "title": "Reason",
+      "type": "string"
+     },
+     "unit_id": {
+      "format": "uuid",
+      "title": "Unit Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "unit_id",
+     "reason"
+    ],
+    "title": "ExclusionInput",
+    "type": "object"
+   },
+   "ExclusionOut": {
+    "additionalProperties": false,
+    "properties": {
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
+     },
+     "reason": {
+      "enum": [
+       "owner_reserved",
+       "litigation",
+       "design_hold",
+       "management_hold",
+       "handed_over",
+       "not_for_sale",
+       "other"
+      ],
+      "title": "Reason",
+      "type": "string"
+     },
+     "tower_id": {
+      "format": "uuid",
+      "title": "Tower Id",
+      "type": "string"
+     },
+     "unit_id": {
+      "format": "uuid",
+      "title": "Unit Id",
+      "type": "string"
+     },
+     "unit_number": {
+      "title": "Unit Number",
+      "type": "string"
+     }
+    },
+    "required": [
+     "unit_id",
+     "unit_number",
+     "tower_id",
+     "reason",
+     "note"
+    ],
+    "title": "ExclusionOut",
+    "type": "object"
+   },
+   "ExclusionSet": {
+    "additionalProperties": false,
+    "properties": {
+     "exclusions": {
+      "items": {
+       "$ref": "#/components/schemas/ExclusionInput"
+      },
+      "maxItems": 5000,
+      "title": "Exclusions",
+      "type": "array"
+     },
+     "expected_version": {
+      "minimum": 1.0,
+      "title": "Expected Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "expected_version",
+     "exclusions"
+    ],
+    "title": "ExclusionSet",
+    "type": "object"
+   },
    "ExpectedInflow": {
     "properties": {
      "amount": {
@@ -25667,6 +26311,42 @@
      "margin_percent"
     ],
     "title": "FeasibilityScenarioOut",
+    "type": "object"
+   },
+   "FeedStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "dependency_missing": {
+      "title": "Dependency Missing",
+      "type": "boolean"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
+     },
+     "source": {
+      "title": "Source",
+      "type": "string"
+     },
+     "status": {
+      "title": "Status",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "status",
+     "reason",
+     "dependency_missing"
+    ],
+    "title": "FeedStatus",
     "type": "object"
    },
    "FileLinkOut": {
@@ -26905,6 +27585,217 @@
      "exceptions"
     ],
     "title": "Forecast",
+    "type": "object"
+   },
+   "ForecastRun": {
+    "additionalProperties": false,
+    "properties": {
+     "as_of": {
+      "format": "date",
+      "title": "As Of",
+      "type": "string"
+     },
+     "closing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Closing"
+     },
+     "completeness": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Completeness"
+     },
+     "computed_at": {
+      "format": "date-time",
+      "title": "Computed At",
+      "type": "string"
+     },
+     "forecast_id": {
+      "format": "uuid",
+      "title": "Forecast Id",
+      "type": "string"
+     },
+     "job_sequence": {
+      "title": "Job Sequence",
+      "type": "integer"
+     },
+     "scenario_id": {
+      "format": "uuid",
+      "title": "Scenario Id",
+      "type": "string"
+     },
+     "stale": {
+      "title": "Stale",
+      "type": "boolean"
+     },
+     "total_in": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total In"
+     },
+     "total_out": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total Out"
+     }
+    },
+    "required": [
+     "forecast_id",
+     "scenario_id",
+     "computed_at",
+     "as_of",
+     "job_sequence",
+     "completeness",
+     "total_in",
+     "total_out",
+     "closing",
+     "stale"
+    ],
+    "title": "ForecastRun",
+    "type": "object"
+   },
+   "ForecastRunPage": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/ForecastRun"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_cursor": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Cursor"
+     }
+    },
+    "required": [
+     "items",
+     "next_cursor"
+    ],
+    "title": "ForecastRunPage",
+    "type": "object"
+   },
+   "ForecastSettingsOut": {
+    "additionalProperties": false,
+    "properties": {
+     "contractor_payment_days": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contractor Payment Days"
+     },
+     "project_id": {
+      "format": "uuid",
+      "title": "Project Id",
+      "type": "string"
+     },
+     "restricted_cash_percent": {
+      "title": "Restricted Cash Percent",
+      "type": "string"
+     },
+     "saved": {
+      "title": "Saved",
+      "type": "boolean"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project_id",
+     "version",
+     "contractor_payment_days",
+     "restricted_cash_percent",
+     "saved"
+    ],
+    "title": "ForecastSettingsOut",
+    "type": "object"
+   },
+   "ForecastSettingsPatch": {
+    "additionalProperties": false,
+    "properties": {
+     "clear_contractor_payment_days": {
+      "default": false,
+      "title": "Clear Contractor Payment Days",
+      "type": "boolean"
+     },
+     "contractor_payment_days": {
+      "anyOf": [
+       {
+        "maximum": 365.0,
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contractor Payment Days"
+     },
+     "expected_version": {
+      "minimum": 1.0,
+      "title": "Expected Version",
+      "type": "integer"
+     },
+     "restricted_cash_percent": {
+      "anyOf": [
+       {
+        "maximum": 100.0,
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Restricted Cash Percent"
+     }
+    },
+    "required": [
+     "expected_version"
+    ],
+    "title": "ForecastSettingsPatch",
     "type": "object"
    },
    "ForecastTotals": {
@@ -38241,6 +39132,74 @@
     "title": "Measure",
     "type": "object"
    },
+   "Measures": {
+    "additionalProperties": false,
+    "properties": {
+     "actual_in": {
+      "title": "Actual In",
+      "type": "string"
+     },
+     "actual_out": {
+      "title": "Actual Out",
+      "type": "string"
+     },
+     "closing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Closing"
+     },
+     "committed_out": {
+      "title": "Committed Out",
+      "type": "string"
+     },
+     "expected_in": {
+      "title": "Expected In",
+      "type": "string"
+     },
+     "opening": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Opening"
+     },
+     "projected_out": {
+      "title": "Projected Out",
+      "type": "string"
+     },
+     "reconciles": {
+      "title": "Reconciles",
+      "type": "boolean"
+     },
+     "unscheduled_out": {
+      "title": "Unscheduled Out",
+      "type": "string"
+     }
+    },
+    "required": [
+     "opening",
+     "actual_in",
+     "expected_in",
+     "actual_out",
+     "committed_out",
+     "projected_out",
+     "unscheduled_out",
+     "closing",
+     "reconciles"
+    ],
+    "title": "Measures",
+    "type": "object"
+   },
    "MemberOut": {
     "description": "A user, or a pending invitation (``kind`` says which; pending ones are \"invited\").",
     "properties": {
@@ -39265,6 +40224,61 @@
      }
     },
     "title": "ModuleRoleUpdate",
+    "type": "object"
+   },
+   "MonthCover": {
+    "additionalProperties": false,
+    "properties": {
+     "channel_partner_units": {
+      "title": "Channel Partner Units",
+      "type": "integer"
+     },
+     "channel_partner_value": {
+      "title": "Channel Partner Value",
+      "type": "string"
+     },
+     "month": {
+      "format": "date",
+      "title": "Month",
+      "type": "string"
+     },
+     "planned_units": {
+      "title": "Planned Units",
+      "type": "integer"
+     },
+     "planned_value": {
+      "title": "Planned Value",
+      "type": "string"
+     },
+     "salesperson_units": {
+      "title": "Salesperson Units",
+      "type": "integer"
+     },
+     "salesperson_value": {
+      "title": "Salesperson Value",
+      "type": "string"
+     },
+     "unallocated_channel_partner_units": {
+      "title": "Unallocated Channel Partner Units",
+      "type": "integer"
+     },
+     "unallocated_salesperson_units": {
+      "title": "Unallocated Salesperson Units",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "month",
+     "planned_units",
+     "planned_value",
+     "salesperson_units",
+     "salesperson_value",
+     "channel_partner_units",
+     "channel_partner_value",
+     "unallocated_salesperson_units",
+     "unallocated_channel_partner_units"
+    ],
+    "title": "MonthCover",
     "type": "object"
    },
    "MonthlyContractor": {
@@ -41793,6 +42807,262 @@
      "result"
     ],
     "title": "Outcome",
+    "type": "object"
+   },
+   "OutflowEntry": {
+    "additionalProperties": false,
+    "properties": {
+     "actual_on": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Actual On"
+     },
+     "amount": {
+      "title": "Amount",
+      "type": "string"
+     },
+     "basis": {
+      "title": "Basis",
+      "type": "string"
+     },
+     "category": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Category"
+     },
+     "contract_due_on": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contract Due On"
+     },
+     "expected_on": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected On"
+     },
+     "explanation": {
+      "title": "Explanation",
+      "type": "string"
+     },
+     "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+     },
+     "remaining": {
+      "title": "Remaining",
+      "type": "string"
+     },
+     "source_id": {
+      "format": "uuid",
+      "title": "Source Id",
+      "type": "string"
+     },
+     "source_type": {
+      "title": "Source Type",
+      "type": "string"
+     },
+     "source_version": {
+      "title": "Source Version",
+      "type": "integer"
+     },
+     "stage": {
+      "title": "Stage",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "source_type",
+     "source_id",
+     "source_version",
+     "stage",
+     "category",
+     "basis",
+     "amount",
+     "remaining",
+     "contract_due_on",
+     "expected_on",
+     "actual_on",
+     "explanation"
+    ],
+    "title": "OutflowEntry",
+    "type": "object"
+   },
+   "OutflowEntryPage": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/OutflowEntry"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_cursor": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Cursor"
+     }
+    },
+    "required": [
+     "items",
+     "next_cursor"
+    ],
+    "title": "OutflowEntryPage",
+    "type": "object"
+   },
+   "OutflowSource": {
+    "additionalProperties": false,
+    "properties": {
+     "entries": {
+      "title": "Entries",
+      "type": "integer"
+     },
+     "feed": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Feed"
+     },
+     "in_range": {
+      "$ref": "#/components/schemas/CategoryAmounts"
+     },
+     "outside_range": {
+      "title": "Outside Range",
+      "type": "string"
+     },
+     "source_type": {
+      "title": "Source Type",
+      "type": "string"
+     },
+     "stage": {
+      "title": "Stage",
+      "type": "string"
+     },
+     "unscheduled": {
+      "title": "Unscheduled",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source_type",
+     "feed",
+     "stage",
+     "in_range",
+     "unscheduled",
+     "outside_range",
+     "entries"
+    ],
+    "title": "OutflowSource",
+    "type": "object"
+   },
+   "OutflowSummary": {
+    "additionalProperties": false,
+    "properties": {
+     "completeness": {
+      "title": "Completeness",
+      "type": "string"
+     },
+     "feeds": {
+      "items": {
+       "$ref": "#/components/schemas/FeedStatus"
+      },
+      "title": "Feeds",
+      "type": "array"
+     },
+     "forecast_id": {
+      "format": "uuid",
+      "title": "Forecast Id",
+      "type": "string"
+     },
+     "measures": {
+      "$ref": "#/components/schemas/Measures"
+     },
+     "missing_dependencies": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Missing Dependencies",
+      "type": "array"
+     },
+     "partial_sources": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Partial Sources",
+      "type": "array"
+     },
+     "project_id": {
+      "format": "uuid",
+      "title": "Project Id",
+      "type": "string"
+     },
+     "shortage": {
+      "$ref": "#/components/schemas/Shortage"
+     },
+     "sources": {
+      "items": {
+       "$ref": "#/components/schemas/OutflowSource"
+      },
+      "title": "Sources",
+      "type": "array"
+     },
+     "totals": {
+      "$ref": "#/components/schemas/CategoryAmounts"
+     }
+    },
+    "required": [
+     "forecast_id",
+     "project_id",
+     "completeness",
+     "missing_dependencies",
+     "partial_sources",
+     "feeds",
+     "sources",
+     "totals",
+     "measures",
+     "shortage"
+    ],
+    "title": "OutflowSummary",
     "type": "object"
    },
    "OvertimeDecision": {
@@ -49718,6 +50988,52 @@
     "title": "PlanAction",
     "type": "object"
    },
+   "PlanAllocations": {
+    "additionalProperties": false,
+    "properties": {
+     "editable": {
+      "title": "Editable",
+      "type": "boolean"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/AllocationOut"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "months": {
+      "items": {
+       "$ref": "#/components/schemas/MonthCover"
+      },
+      "title": "Months",
+      "type": "array"
+     },
+     "plan_id": {
+      "format": "uuid",
+      "title": "Plan Id",
+      "type": "string"
+     },
+     "status": {
+      "title": "Status",
+      "type": "string"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "plan_id",
+     "version",
+     "status",
+     "editable",
+     "items",
+     "months"
+    ],
+    "title": "PlanAllocations",
+    "type": "object"
+   },
    "PlanDraft": {
     "additionalProperties": false,
     "properties": {
@@ -49783,6 +51099,52 @@
      "lines"
     ],
     "title": "PlanDraft",
+    "type": "object"
+   },
+   "PlanExclusions": {
+    "additionalProperties": false,
+    "properties": {
+     "editable": {
+      "title": "Editable",
+      "type": "boolean"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/ExclusionOut"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "plan_id": {
+      "format": "uuid",
+      "title": "Plan Id",
+      "type": "string"
+     },
+     "reasons": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Reasons",
+      "type": "array"
+     },
+     "status": {
+      "title": "Status",
+      "type": "string"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "plan_id",
+     "version",
+     "status",
+     "editable",
+     "reasons",
+     "items"
+    ],
+    "title": "PlanExclusions",
     "type": "object"
    },
    "PlanLine": {
@@ -55248,6 +56610,129 @@
     "title": "RefundCreate",
     "type": "object"
    },
+   "RefundLink": {
+    "additionalProperties": false,
+    "properties": {
+     "amount": {
+      "title": "Amount",
+      "type": "string"
+     },
+     "booking_id": {
+      "format": "uuid",
+      "title": "Booking Id",
+      "type": "string"
+     },
+     "currency": {
+      "title": "Currency",
+      "type": "string"
+     },
+     "customer_name": {
+      "title": "Customer Name",
+      "type": "string"
+     },
+     "payment_amount": {
+      "title": "Payment Amount",
+      "type": "string"
+     },
+     "payment_id": {
+      "format": "uuid",
+      "title": "Payment Id",
+      "type": "string"
+     },
+     "receipt_number": {
+      "title": "Receipt Number",
+      "type": "string"
+     },
+     "received_on": {
+      "format": "date",
+      "title": "Received On",
+      "type": "string"
+     },
+     "refund_id": {
+      "format": "uuid",
+      "title": "Refund Id",
+      "type": "string"
+     },
+     "settlement_id": {
+      "format": "uuid",
+      "title": "Settlement Id",
+      "type": "string"
+     },
+     "status": {
+      "title": "Status",
+      "type": "string"
+     },
+     "unit_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Unit Id"
+     },
+     "unit_number": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Unit Number"
+     }
+    },
+    "required": [
+     "refund_id",
+     "status",
+     "amount",
+     "currency",
+     "settlement_id",
+     "booking_id",
+     "customer_name",
+     "unit_id",
+     "unit_number",
+     "payment_id",
+     "receipt_number",
+     "payment_amount",
+     "received_on"
+    ],
+    "title": "RefundLink",
+    "type": "object"
+   },
+   "RefundLinkPage": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/RefundLink"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_cursor": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Cursor"
+     }
+    },
+    "required": [
+     "items",
+     "next_cursor"
+    ],
+    "title": "RefundLinkPage",
+    "type": "object"
+   },
    "RefundPage": {
     "additionalProperties": false,
     "properties": {
@@ -56677,6 +58162,166 @@
     ],
     "title": "ReviewStatus",
     "type": "string"
+   },
+   "RevisionEntry": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "title": "Action",
+      "type": "string"
+     },
+     "actor_id": {
+      "anyOf": [
+       {
+        "format": "uuid",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Actor Id"
+     },
+     "occurred_at": {
+      "format": "date-time",
+      "title": "Occurred At",
+      "type": "string"
+     },
+     "plan_id": {
+      "format": "uuid",
+      "title": "Plan Id",
+      "type": "string"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
+     },
+     "sales_value": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sales Value"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Status"
+     },
+     "units": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Units"
+     },
+     "units_delta": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Units Delta"
+     },
+     "value_delta": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Value Delta"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "plan_id",
+     "version",
+     "status",
+     "action",
+     "reason",
+     "actor_id",
+     "occurred_at",
+     "units",
+     "sales_value",
+     "units_delta",
+     "value_delta"
+    ],
+    "title": "RevisionEntry",
+    "type": "object"
+   },
+   "RevisionHistory": {
+    "additionalProperties": false,
+    "properties": {
+     "family_id": {
+      "format": "uuid",
+      "title": "Family Id",
+      "type": "string"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/RevisionEntry"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_cursor": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Cursor"
+     },
+     "plan_ids": {
+      "items": {
+       "format": "uuid",
+       "type": "string"
+      },
+      "title": "Plan Ids",
+      "type": "array"
+     }
+    },
+    "required": [
+     "family_id",
+     "plan_ids",
+     "items",
+     "next_cursor"
+    ],
+    "title": "RevisionHistory",
+    "type": "object"
    },
    "RiskStatus": {
     "enum": [
@@ -64034,6 +65679,52 @@
      }
     },
     "title": "ShiftUpdate",
+    "type": "object"
+   },
+   "Shortage": {
+    "additionalProperties": false,
+    "properties": {
+     "first_breach": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "First Breach"
+     },
+     "minimum_available": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Minimum Available"
+     },
+     "peak_gap": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Peak Gap"
+     }
+    },
+    "required": [
+     "first_breach",
+     "peak_gap",
+     "minimum_available"
+    ],
+    "title": "Shortage",
     "type": "object"
    },
    "SignatureOut": {
@@ -82367,6 +84058,94 @@
     "summary": "Switch Organization",
     "tags": [
      "auth"
+    ]
+   }
+  },
+  "/api/v1/cashflow-consolidated": {
+   "get": {
+    "operationId": "getConsolidatedForecast",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "scenario_kind",
+      "required": false,
+      "schema": {
+       "default": "baseline",
+       "title": "Scenario Kind",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Consolidated"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Consolidated",
+    "tags": [
+     "rc3"
     ]
    }
   },
@@ -126123,6 +127902,248 @@
     ]
    }
   },
+  "/api/v1/projects/{project_id}/cashflow-forecast-runs": {
+   "get": {
+    "operationId": "listForecastRuns",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 300,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Cursor"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "scenario_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Scenario Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ForecastRunPage"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Forecast Runs",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/cashflow-forecasts/latest": {
+   "get": {
+    "description": "RC3: the newest forecast of the project (or one scenario); no id to remember.",
+    "operationId": "getLatestForecast",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "scenario_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Scenario Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Forecast"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Latest Forecast",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   }
+  },
   "/api/v1/projects/{project_id}/cashflow-forecasts/recalculate": {
    "post": {
     "operationId": "recalculate",
@@ -126569,6 +128590,299 @@
     ]
    }
   },
+  "/api/v1/projects/{project_id}/cashflow-forecasts/{id}/outflow-entries": {
+   "get": {
+    "operationId": "listOutflowEntries",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 300,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Cursor"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "source_type",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Source Type"
+      }
+     },
+     {
+      "in": "query",
+      "name": "source_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Source Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "category",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Category"
+      }
+     },
+     {
+      "in": "query",
+      "name": "basis",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Basis"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OutflowEntryPage"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Outflow Entries",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/cashflow-forecasts/{id}/outflows": {
+   "get": {
+    "description": "RC3: outflows by how far each has got (planned to cleared), per source, with completeness.",
+    "operationId": "getOutflowSummary",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OutflowSummary"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Outflow Summary",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   }
+  },
   "/api/v1/projects/{project_id}/collection-followups": {
    "get": {
     "operationId": "listFollowups",
@@ -126831,6 +129145,232 @@
     "summary": "Create Followup",
     "tags": [
      "collections"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/collection-followups/{followup_id}/documents": {
+   "get": {
+    "operationId": "listDisputeDocuments",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "followup_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Followup Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DisputeDocumentPage"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Dispute Documents",
+    "tags": [
+     "rc3"
+    ]
+   },
+   "post": {
+    "operationId": "uploadDisputeDocument",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "followup_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Followup Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "minLength": 8,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_uploadDisputeDocument"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "413": {
+      "description": "Too large"
+     },
+     "415": {
+      "description": "Unsupported type"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Upload Dispute Document",
+    "tags": [
+     "rc3"
     ]
    }
   },
@@ -135558,6 +138098,210 @@
     "summary": "Update Scenario",
     "tags": [
      "forecast"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/forecast-settings": {
+   "get": {
+    "operationId": "getForecastSettings",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ForecastSettingsOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Forecast Settings",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   },
+   "patch": {
+    "operationId": "updateForecastSettings",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "minLength": 8,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ForecastSettingsPatch"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ForecastSettingsOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Update Forecast Settings",
+    "tags": [
+     "forecast",
+     "rc3"
     ]
    }
   },
@@ -168241,6 +170985,174 @@
     ]
    }
   },
+  "/api/v1/projects/{project_id}/refund-links": {
+   "get": {
+    "operationId": "listRefundLinks",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 300,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Cursor"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "refund_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Refund Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "booking_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Booking Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "payment_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Payment Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RefundLinkPage"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Refund Links",
+    "tags": [
+     "rc3"
+    ]
+   }
+  },
   "/api/v1/projects/{project_id}/refund-requests": {
    "get": {
     "operationId": "listRefunds",
@@ -169921,6 +172833,450 @@
     ]
    }
   },
+  "/api/v1/projects/{project_id}/sales-plans/{plan_id}/allocations": {
+   "get": {
+    "operationId": "getPlanAllocations",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "plan_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Plan Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PlanAllocations"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Allocations",
+    "tags": [
+     "rc3"
+    ]
+   },
+   "put": {
+    "operationId": "setPlanAllocations",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "plan_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Plan Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "minLength": 8,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AllocationSet"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PlanAllocations"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Set Allocations",
+    "tags": [
+     "rc3"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/sales-plans/{plan_id}/inventory-exclusions": {
+   "get": {
+    "operationId": "getPlanExclusions",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "plan_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Plan Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PlanExclusions"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Exclusions",
+    "tags": [
+     "rc3"
+    ]
+   },
+   "put": {
+    "operationId": "setPlanExclusions",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "plan_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Plan Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "minLength": 8,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ExclusionSet"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PlanExclusions"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Set Exclusions",
+    "tags": [
+     "rc3"
+    ]
+   }
+  },
   "/api/v1/projects/{project_id}/sales-plans/{plan_id}/performance": {
    "get": {
     "operationId": "salesPerformance",
@@ -170113,6 +173469,133 @@
     "summary": "Sales Performance",
     "tags": [
      "sales_planning"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/sales-plans/{plan_id}/revisions": {
+   "get": {
+    "operationId": "listPlanRevisions",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "plan_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Plan Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 300,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Cursor"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RevisionHistory"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Revisions",
+    "tags": [
+     "rc3"
     ]
    }
   },

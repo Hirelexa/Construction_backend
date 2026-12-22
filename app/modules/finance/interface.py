@@ -338,3 +338,20 @@ async def finance_table(
         ["Invoice", "Booking", "Bucket", "Due", "Outstanding", "Promised", "Disputed"],
         out,
     )  # fmt: skip
+
+
+async def check_collection_rows(
+    session: Any, org: Any, project_id: Any, actor_id: Any, rows: list[dict[str, Any]]
+) -> Any:
+    """Collection workbook rows split into accepted and refused (no money is posted)."""
+    from app.modules.finance.rcv_import import check_followup_rows
+
+    return await check_followup_rows(session, org, project_id, actor_id, rows)
+
+
+async def create_collection_followups(
+    session: Any, caller: Any, project_id: Any, rows: list[dict[str, Any]]
+) -> list[Any]:
+    from app.modules.finance.rcv_import import create_followups
+
+    return await create_followups(session, caller, project_id, rows)

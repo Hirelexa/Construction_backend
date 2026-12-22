@@ -165,8 +165,8 @@ class CashService:
                 )
                 percent = await self.session.scalar(
                     text(
-                        "SELECT value FROM finance_configurations WHERE project_id = :p AND"
-                        " organization_id = :o AND key = 'restricted_cash_percent'"
+                        "SELECT restricted_cash_percent FROM forecast_settings WHERE project_id = :p"
+                        " AND organization_id = :o"
                     ),
                     {"p": project_id, "o": org},
                 )

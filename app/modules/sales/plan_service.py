@@ -331,6 +331,15 @@ class SalesPlanService:
                 },
             )
         }
+        excluded: dict[uuid.UUID, str] = {}
+        if exclude_plan is not None:
+            excluded = {
+                r.unit_id: r.reason
+                for r in await self.session.execute(
+                    text("SELECT unit_id, reason FROM sales_plan_exclusions WHERE plan_id = :p"),
+                    {"p": exclude_plan},
+                )
+            }
         type_ids = {
             r.id
             for r in await self.session.execute(
@@ -418,6 +427,14 @@ class SalesPlanService:
                         conflicts.append(
                             issue(
                                 "unit_sold", "The flat is already sold.", field=f"{where}.unit_id"
+                            )
+                        )
+                    if line.unit_id in excluded:
+                        conflicts.append(
+                            issue(
+                                "unit_excluded",
+                                f"The flat is excluded from this plan ({excluded[line.unit_id]}).",
+                                field=f"{where}.unit_id",
                             )
                         )
                     if unit.allocation not in (None, "developer"):
@@ -942,6 +959,8 @@ class SalesPlanService:
         self, caller: ModuleCaller, row: SalesPlan, body: c.PlanAction
     ) -> SalesPlan:
         """Copy an active plan into a new draft that points at the approved baseline."""
+        if not body.reason or not body.reason.strip():
+            raise UnprocessableError("Give the reason for the revision.")
         lines = await self._lines(row.id)
         root = row.baseline_id or row.id
         copy = SalesPlan(

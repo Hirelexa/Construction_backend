@@ -44,6 +44,16 @@ PLAN_STATES = (
     "cancelled",
     "rejected",
 )
+ALLOCATION_KINDS = ("salesperson", "channel_partner")
+EXCLUSION_REASONS = (
+    "owner_reserved",
+    "litigation",
+    "design_hold",
+    "management_hold",
+    "handed_over",
+    "not_for_sale",
+    "other",
+)
 MATCH_KINDS = ("exact_unit", "tower_configuration", "tower", "unmatched")
 LINK_STATES = ("matched", "cancelled")
 
@@ -225,3 +235,65 @@ class SalesPlanFulfilment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     agreement_value: Mapped[Decimal] = mapped_column(Numeric(16, 2), server_default="0")
     assignee_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     channel_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+class SalesPlanAllocation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """What one salesperson or channel partner is asked to sell in one month of a draft plan. The
+    party is a user or a partner (checked by the service); the plan's month total is the ceiling."""
+
+    __tablename__ = "sales_plan_allocations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["plan_id", "project_id", "organization_id"],
+            ["sales_plans.id", "sales_plans.project_id", "sales_plans.organization_id"],
+            ondelete="CASCADE",
+            name="fk_sales_plan_allocations_plan_id_sales_plans",
+        ),
+        UniqueConstraint(
+            "plan_id", "month", "party_kind", "party_id", name="uq_sales_plan_allocations_party"
+        ),
+        CheckConstraint(f"party_kind IN ({_sql(ALLOCATION_KINDS)})", name="party_kind"),
+        CheckConstraint("extract(day FROM month) = 1", name="month"),
+        CheckConstraint("units >= 0 AND value >= 0", name="amounts"),
+        Index("ix_sales_plan_allocations_plan", "plan_id", "month"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    plan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    month: Mapped[date] = mapped_column(Date)
+    party_kind: Mapped[str] = mapped_column(String(15))
+    party_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    units: Mapped[int] = mapped_column(Integer)
+    value: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    created_by: Mapped[uuid.UUID | None] = _user()
+
+
+class SalesPlanExclusion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A unit the plan does not count on selling, and why (inventory held back from the plan)."""
+
+    __tablename__ = "sales_plan_exclusions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["plan_id", "project_id", "organization_id"],
+            ["sales_plans.id", "sales_plans.project_id", "sales_plans.organization_id"],
+            ondelete="CASCADE",
+            name="fk_sales_plan_exclusions_plan_id_sales_plans",
+        ),
+        ForeignKeyConstraint(
+            ["unit_id", "organization_id"],
+            ["units.id", "units.organization_id"],
+            name="fk_sales_plan_exclusions_unit_id_units",
+        ),
+        UniqueConstraint("plan_id", "unit_id", name="uq_sales_plan_exclusions_unit"),
+        CheckConstraint(f"reason IN ({_sql(EXCLUSION_REASONS)})", name="reason"),
+        Index("ix_sales_plan_exclusions_plan", "plan_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    plan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    unit_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    reason: Mapped[str] = mapped_column(String(20))
+    note: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[uuid.UUID | None] = _user()
