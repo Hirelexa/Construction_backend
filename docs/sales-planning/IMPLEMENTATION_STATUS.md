@@ -7,9 +7,9 @@ hashes and the operation list: `manifest.json`; route by route: `ROUTE_MAP.md`.
 
 | | Before | After |
 |---|---|---|
-| Operations | 872 | 940 (the 68 RC2 operations added, nothing removed) |
-| Alembic head | 0119 | 0120 |
-| Runtime export sha256 | `6b1c899b…d797d02` | `10c09906…cc04a` |
+| Operations | 872 | 960 (68 RC2 + 20 RC3 operations added, nothing removed) |
+| Alembic head | 0119 | 0122 |
+| Runtime export sha256 | `6b1c899b…a797d02` | `785a0da4…c106f07` |
 
 ## Decisions that follow the runtime-validation report
 - `Performance` → `SalesPlanPerformance`, `RowIssue` → `PlanningImportRowIssue`; every other RC2 name
@@ -66,24 +66,56 @@ Replays of a keyed write return the stored answer; a changed body under the same
 | XLSX import (sales): explicit period year, mapping, typed validation, preview, draft-only confirm, formulas not run, summary rows ignored | done |
 | Exports sanitized, permission-scoped, private storage | done |
 
+## Gap resolution (RC3, migration 0122)
+Everything below is implemented and has an automated test. RC2 is untouched (68/68 operations, sha256 in
+`manifest.json`); RC3 is `openapi_rc3.json` (20 operations that are not in RC2). See `rc2-to-rc3-changelog.md`.
+
+| # | Gap reported by the frontend | Resolution | Test |
+|---|---|---|---|
+| 1 | server-side marketing Excel import | `previewImport`/`confirmImport` `kind=marketing` -> one draft plan, nothing spent | `test_planning_import_kinds_api.py` |
+| 2 | customer collection Excel import | `kind=receivables` -> collection follow-ups; refuses paid/unknown/duplicate/amount-mismatch rows; no money posted | same |
+| 3 | dispute document attachments | `uploadDisputeDocument`, `listDisputeDocuments`; purpose `dispute_evidence`, sniffed, scanned, download needs a clean scan | `test_rc3_api.py` |
+| 4 | refund linkage | `listRefundLinks`: customer, booking, flat, original receipt | `test_rc3_api.py` |
+| 5 | latest forecast | `getLatestForecast` by project and optional scenario | `test_rc3_api.py` |
+| 6 | notification deep links | server writes the frontend routes, with `focus=<record>` / `/crm/sales/planning/<id>` | `test_planning_automation.py` |
+| 7 | certification permissions | `certification:view/certify/revoke/adjust` gate every certificate and adjustment operation; legacy milestone approval needs none of them | `test_planning_supplement_api.py`, `test_permissions.py` |
+| 8 | salesperson and channel-partner targets | `getPlanAllocations`/`setPlanAllocations` (capped by the plan's month totals, per kind) | `test_rc3_api.py` |
+| 9 | inventory exclusion reasons | `getPlanExclusions`/`setPlanExclusions`, seven reasons, blocking `unit_excluded` | `test_rc3_api.py` |
+| 10 | revision history with mandatory reasons | `listPlanRevisions`; `revise` needs a reason (sales and marketing plans) | `test_rc3_api.py`, `test_sales_plans_api.py` |
+| 11 | budget drafts on approval | done in the first follow-up pass (once per plan version and month) | `test_planning_automation.py` |
+| 12 | reminder consent and templates | done in the first follow-up pass | `test_planning_automation.py` |
+| 13 | notification read state | existing notifications module; reading never resolves an action | `test_planning_automation.py` |
+| 14 | independent-session concurrency | `tests/test_planning_concurrency.py`, own database, committed data | same |
+| 15 | forecast worker | `app.cli run-forecasts`; run live on the demo database | `test_planning_automation.py`, live run |
+
+A live demo backend with synthetic data is described in `frontend-integration-guide.md`
+(`scripts/seed_planning_demo.py`); module-by-module flow and its protections are in
+`MODULE_INTERRELATIONS.md`.
+
+## First follow-up pass (migration 0121 and supplement 1)
+| Item | State |
+|---|---|
+| RBAC: keys for every module, `PERMISSION_MATRIX.md`, `grant-planning-roles` (dry run by default, idempotent, sensitive keys only with `--allow-sensitive`, never touches real users' roles unless a mapping names them), `/planning-access` and `/planning-permission-catalogue` for the frontend | done |
+| Action centre = the exception queue: create, assign, escalate (`escalate-actions`), resolve for sales plans, marketing budgets, payment verification, milestone certification, collections, refunds, reserve breaches (cash shortage); notification read state stays in the notifications module, separate from action and approval state | done |
+| Marketing budget drafts on final sales-plan approval (funnel targets, monthly targets, reviewer action); replay creates no duplicate; approved versions untouched; spends nothing | done |
+| Milestone certification: reference, evidence, versions (append-only), revision, revocation, history, affected agreements/invoice/demand preview, financial impact; issued invoices change only through adjustment proposals | done |
+| Reminders: consent, approved template, payment status, outstanding, dispute, cancellation and preference re-checked at dispatch; duplicates prevented; external adapters stay disabled | done |
+| Cash reconciliation: recorded, verified, bank-cleared, unreconciled, allocated, unallocated, available, restricted, with a breakdown of differences; legacy API unchanged; a payment is never counted twice | done |
+| Forecast worker `run-forecasts`: dedupe, retry with backoff, recovery of lost workers, stale detection, concurrent-run protection; example schedule in `deploy/planning-schedule.example.crontab` (not activated) | done |
+| Real multi-session concurrency tests (`-m concurrency`, own database): unit bookings, payment submissions, allocations, milestone approvals, invoice and demand generation, refund requests, forecast recalculation | done |
+| Frontend gaps: owner lookup, opening cash source (existing `/bank-accounts`), permission catalogue, booking id mapping, affected-agreements preview. New operations are in `openapi_rc3.json`; RC2 itself is unchanged | done |
+
 ## Not done or only partly done (be careful before relying on these)
-- Import kinds `marketing` and `receivables` return 422 "not available yet"; only `sales` imports.
 - No live feeds for purchase/work orders, certified bills, vendor payments or payroll: the forecast
-  reports them `missing` in `source_status` and its notices; the approved budget (no dates) appears as
-  unscheduled spending. Outflows are therefore **incomplete** until those feeds exist.
-- Certificates come from approved project milestones (`milestone.approved`); there is no separate
-  certificate registry, WBS integration or revocation path yet (a re-certification is the next version).
-- Rebuilds are whole-forecast, not period-incremental; repeated requests are coalesced.
-- Forecast jobs need the worker: `uv run python -m app.cli run-forecasts` every minute. Files need
-  `scan-documents` (it now also scans planning files).
-- Notification read-state, budget draft creation on plan approval, HRMS/payroll adapters and customer-facing
-  authorised-customer views are not built.
-- Reminder policy: only the dispute check was added to the legacy reminder run; consent and
-  template re-checks at dispatch are not implemented (no live sends exist).
-- Concurrency is protected by advisory locks, unique/exclusion constraints and `FOR UPDATE`, but the
-  test harness shares one transaction, so true multi-session races are **not** exercised by tests.
-- Existing organizations keep their roles as set: grant the new keys on the Roles screen (the
-  frontend's permission catalogue must also learn them; `tests/test_permissions.py` records the list).
+  reports them `missing` in `source_status`; outflows are therefore **incomplete** until those exist.
+- Forecast rebuilds are whole-forecast (coalesced, and reused when the input fingerprint is unchanged);
+  period-incremental recalculation is not implemented.
+- Forecast jobs need the worker (`uv run python -m app.cli run-forecasts`, every minute) and files need
+  `scan-documents`. No production schedule is activated.
+- HRMS/payroll adapters and customer-facing authorised views are not built.
+- Existing organizations keep their roles as set; apply the documented mapping deliberately.
+- Pre-existing test failures (16 in the clean baseline, unrelated to this work) are listed in `README.md`;
+  the cost-sheet test is order-dependent and also fails on baseline in isolation.
 
 ## Migration 0120 (additive)
 31 tables, `sales_targets.plan_id`, 4 approval subjects, `btree_gist`, RLS on every new table,
@@ -92,4 +124,4 @@ down to 0119 and back, and by the drift test. Rollback: `alembic downgrade 0119`
 approval workflows and requests first; the downgrade refuses otherwise).
 
 ## Verification actually run
-See `README.md` in this folder for the commands and results.
+Measured results with commands: `test-results.md` (full suite 16 failed / 3373 passed, 13 identical to the clean-baseline failures; the leak-probe test also fails on clean f70d631 here; RC3, contract, migration, RLS and concurrency tests pass; ruff, format and strict mypy clean).

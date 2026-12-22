@@ -190,6 +190,8 @@ async def test_an_action_is_assigned_notified_and_resolved_through_its_source_an
         notes = (await ok(await call(api, "GET", "/notifications", PM)))["items"]
         mine = next(n for n in notes if n["kind"] == "sales_plan_review")
         assert mine["read_at"] is None
+        # The link is the frontend's own route for the record, not a module path.
+        assert mine["link"] == f"/crm/sales/planning/{sales['id']}"
         await ok(await call(api, "POST", f"/notifications/{mine['id']}/read", PM))
         still = (await ok(await call(api, "GET", fin.path("/planning-exceptions"), VIEWER)))[
             "items"
@@ -445,7 +447,7 @@ async def test_role_grants_are_explicit_idempotent_dry_by_default_and_never_auto
     ):
         async with inv.tamper(session, app_role):
             with pytest.raises(
-                Exception, match="sensitive|Administrator|not a planning|mapping must"
+                Exception, match=r"sensitive|Administrator|not a planning|mapping must"
             ):
                 await apply_mapping(
                     session, uuid.UUID(fin.org), bad, apply=True, allow_sensitive=False

@@ -35,7 +35,13 @@ from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 SEVERITIES = ("info", "warning", "blocking")
 EXCEPTION_STATUSES = ("open", "assigned", "resolved")
-FILE_PURPOSES = ("import_xlsx", "payment_proof", "settlement_evidence", "export")
+FILE_PURPOSES = (
+    "import_xlsx",
+    "payment_proof",
+    "settlement_evidence",
+    "dispute_evidence",
+    "export",
+)
 SCAN_STATES = ("pending", "clean", "infected")
 EVENT_STATES = ("pending", "processed", "failed", "ignored")
 

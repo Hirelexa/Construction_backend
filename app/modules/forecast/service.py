@@ -829,6 +829,28 @@ class ForecastService:
         await require_project(self.session, caller.organization_id, project_id)
         return await self._live_dto(await self._forecast(caller.organization_id, project_id, fid))
 
+    async def latest_forecast(
+        self, caller: ModuleCaller, project_id: uuid.UUID, scenario_id: uuid.UUID | None
+    ) -> c.Forecast:
+        """The newest calculation of a project (and scenario): the one a screen should open."""
+        org = caller.organization_id
+        await require_project(self.session, org, project_id)
+        stmt = select(CashflowForecast).where(
+            CashflowForecast.organization_id == org, CashflowForecast.project_id == project_id
+        )
+        if scenario_id is not None:
+            stmt = stmt.where(CashflowForecast.scenario_id == scenario_id)
+        row = await self.session.scalar(
+            stmt.order_by(
+                CashflowForecast.job_sequence.desc(),
+                CashflowForecast.computed_at.desc(),
+                CashflowForecast.id.desc(),
+            ).limit(1)
+        )
+        if row is None:
+            raise NotFoundError("No forecast has been calculated yet; recalculate first.")
+        return await self._live_dto(row)
+
     def _entry_dto(self, e: ForecastEntry) -> c.Entry:
         return c.Entry(
             id=e.id,

@@ -119,6 +119,22 @@ async def get_forecast_job(
     return await service.get_job(caller, project_id, job_id)
 
 
+@router.get(
+    "/cashflow-forecasts/latest",
+    response_model=c.Forecast,
+    operation_id="getLatestForecast",
+    tags=["rc3"],
+)
+async def get_latest_forecast(
+    project_id: uuid.UUID,
+    service: Service,
+    caller: Annotated[ModuleCaller, View],
+    scenario_id: uuid.UUID | None = None,
+) -> c.Forecast:
+    """RC3: the newest forecast of the project (or one scenario); no id to remember."""
+    return await service.latest_forecast(caller, project_id, scenario_id)
+
+
 @router.get("/cashflow-forecasts/{id}", response_model=c.Forecast, operation_id="getForecast")
 async def get_forecast(
     project_id: uuid.UUID,

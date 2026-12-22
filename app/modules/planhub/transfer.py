@@ -25,16 +25,30 @@ from app.core.files import FileStorage, new_key
 from app.core.tables import XLSX_TYPE, Table, to_pdf, to_xlsx
 from app.core.xlsx import read_rows
 from app.modules.auth.dependencies import ModuleCaller
-from app.modules.finance.interface import finance_table
+from app.modules.finance.interface import (
+    check_collection_rows,
+    create_collection_followups,
+    finance_table,
+)
 from app.modules.forecast.interface import forecast_table
-from app.modules.marketing.interface import marketing_plan_table
+from app.modules.marketing.interface import (
+    check_marketing_draft,
+    create_draft_marketing_plan,
+    marketing_plan_table,
+)
+from app.modules.planhub import transfer_kinds as tk
 from app.modules.planhub.audit import add_audit
 from app.modules.planhub.files import claim_file
 from app.modules.planhub.idempotency import Idempotency, Stored
 from app.modules.planhub.models import PlanningFile, PlanningImport
 from app.modules.planhub.settings import load_settings
 from app.modules.planhub.support import project_today, require_project
-from app.modules.sales.interface import create_draft_plan, plan_conflicts, sales_plan_table
+from app.modules.sales.interface import (
+    create_draft_plan,
+    plan_conflicts,
+    plan_for_month,
+    sales_plan_table,
+)
 
 MAX_ROWS = 2000
 SALES_FIELDS = {
@@ -110,12 +124,10 @@ class TransferService:
         await require_project(self.session, org, project_id)
 
         async def work() -> tuple[int, c.ImportPreview]:
-            if body.kind != "sales":
-                raise UnprocessableError(
-                    f"Importing {body.kind} workbooks is not available yet; import a sales plan."
-                )
             file = await self._file(org, project_id, body.document_id)
             raw = b"".join([chunk async for chunk in self.storage.stream(file.storage_key)])
+            if body.kind != "sales":
+                return await self._preview_other(caller, project_id, body, file, raw)
             rows, errors = self._read_sales(raw, body)
             towers = {
                 self._tower_key(r.name): r.id
@@ -267,6 +279,72 @@ class TransferService:
             payload=body.model_dump(mode="json"),
             work=work,
         )
+
+    async def _preview_other(
+        self,
+        caller: ModuleCaller,
+        project_id: uuid.UUID,
+        body: c.ImportInput,
+        file: PlanningFile,
+        raw: bytes,
+    ) -> tuple[int, c.ImportPreview]:
+        """Marketing and collection workbooks: the same preview record, a different reader."""
+        org = caller.organization_id
+        accepted: list[dict[str, Any]]
+        if body.kind == "marketing":
+            parsed, errors = tk.read_marketing(raw, body)
+            plan = await plan_for_month(self.session, org, project_id, body.first_month)
+            if plan is None:
+                errors.append(
+                    tk._issue(
+                        1,
+                        "sales_plan_missing",
+                        "No sales plan covers that month; create one first.",
+                    )
+                )
+            draft = None
+            if plan is not None and not errors:
+                draft, more = await tk.marketing_draft(
+                    self.session, org, parsed, plan, body.first_month
+                )
+                errors.extend(more)
+            accepted = []
+            if draft is not None and not errors:
+                funnel = await check_marketing_draft(
+                    self.session, org, project_id, c.MarketingDraft.model_validate(draft)
+                )
+                errors.extend(
+                    c.PlanningImportRowIssue(row=1, issue=w)
+                    for w in funnel.warnings
+                    if w.severity == "blocking"
+                )
+                if not errors:
+                    accepted = [draft]
+        else:
+            rows, errors = tk.read_receivables(raw, body)
+            accepted, more_errors = await check_collection_rows(
+                self.session, org, project_id, caller.context.actor_id, rows
+            )
+            errors.extend(more_errors)
+        rejected = len({e.row for e in errors})
+        digest = hashlib.sha256(
+            json.dumps(
+                [file.sha256, body.kind, body.first_month.isoformat(), accepted,
+                 [e.model_dump(mode="json") for e in errors]],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()  # fmt: skip
+        record = PlanningImport(
+            organization_id=org, project_id=project_id, document_id=file.id, kind=body.kind,
+            first_month=body.first_month, source_digest=digest, rows=accepted,
+            errors=[e.model_dump(mode="json") for e in errors], created_by=caller.context.actor_id,
+        )  # fmt: skip
+        self.session.add(record)
+        await self.session.flush()
+        return 200, c.ImportPreview(
+            preview_id=record.id, source_digest=digest, accepted_rows=len(accepted),
+            rejected_rows=rejected, errors=errors, totals=None,
+        )  # fmt: skip
 
     @staticmethod
     def _draft(
@@ -456,12 +534,21 @@ class TransferService:
                 self.session, org, project_id, file.id, ("import_xlsx",),
                 resource_type="planning_import", resource_id=rec.id,
             )  # fmt: skip
-            settings = await load_settings(self.session, org, project_id)
-            draft = self._draft(
-                caller, rec.first_month, rec.rows, file.file_name, settings.currency
-            )
-            plan = await create_draft_plan(self.session, caller, project_id, draft)
-            result = c.ImportResult(draft_ids=[plan.id], issues=[])
+            if rec.kind == "marketing":
+                made = await create_draft_marketing_plan(
+                    self.session, caller, project_id, c.MarketingDraft.model_validate(rec.rows[0])
+                )
+                result = c.ImportResult(draft_ids=[made.id], issues=[])
+            elif rec.kind == "receivables":
+                ids = await create_collection_followups(self.session, caller, project_id, rec.rows)
+                result = c.ImportResult(draft_ids=ids, issues=[])
+            else:
+                settings = await load_settings(self.session, org, project_id)
+                draft = self._draft(
+                    caller, rec.first_month, rec.rows, file.file_name, settings.currency
+                )
+                plan = await create_draft_plan(self.session, caller, project_id, draft)
+                result = c.ImportResult(draft_ids=[plan.id], issues=[])
             rec.confirmed_at = _now()
             rec.result = result.model_dump(mode="json")
             add_audit(

@@ -9,6 +9,7 @@ from app.modules.auth.flows_router import router as auth_flows_router
 from app.modules.auth.logo_router import router as logo_router
 from app.modules.auth.router import router as auth_router
 from app.modules.automations.router import router as automations_router
+from app.modules.finance.rc3_router import router as finance_rc3_router
 from app.modules.finance.rcv_router import router as finance_rcv_router
 from app.modules.finance.rcv_supplement_router import router as finance_supplement_router
 from app.modules.finance.router import router as finance_router
@@ -46,6 +47,7 @@ from app.modules.planning.router import router as planning_router
 from app.modules.preferences.router import router as preferences_router
 from app.modules.projects.router import router as projects_router
 from app.modules.readiness.router import router as readiness_router
+from app.modules.sales.plan_rc3_router import router as sales_plan_rc3_router
 from app.modules.sales.plan_router import router as sales_plan_router
 from app.modules.sales.router import router as sales_router
 from app.modules.search.router import router as search_router
@@ -68,6 +70,7 @@ api_router.include_router(planhub_router)
 api_router.include_router(finance_router)
 api_router.include_router(finance_rcv_router)
 api_router.include_router(finance_supplement_router)
+api_router.include_router(finance_rc3_router)
 api_router.include_router(forecast_router)
 api_router.include_router(lead_sources_router)
 api_router.include_router(org_leads_router)
@@ -78,6 +81,7 @@ api_router.include_router(campaigns_router)
 api_router.include_router(scoring_router)
 api_router.include_router(sales_router)
 api_router.include_router(sales_plan_router)
+api_router.include_router(sales_plan_rc3_router)
 api_router.include_router(marketing_router)
 api_router.include_router(marketing_plan_router)
 api_router.include_router(analytics_router)

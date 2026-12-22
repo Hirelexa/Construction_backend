@@ -58,3 +58,21 @@ async def generate_budget_drafts(
     from app.modules.marketing.plan_service import generate_budget_drafts as run
 
     return await run(session, organization_id, project_id, sales_plan_id, version, actor_id)
+
+
+async def check_marketing_draft(
+    session: AsyncSession, org: uuid.UUID, project_id: uuid.UUID, draft: Any
+) -> Any:
+    """The funnel of a draft with every problem in its warnings (nothing is saved)."""
+    from app.modules.marketing.plan_service import MarketingPlanService
+
+    return await MarketingPlanService(session)._check(org, project_id, draft)
+
+
+async def create_draft_marketing_plan(
+    session: AsyncSession, caller: Any, project_id: uuid.UUID, draft: Any
+) -> Any:
+    """A draft marketing plan, in the caller's transaction. It spends nothing."""
+    from app.modules.marketing.plan_service import MarketingPlanService
+
+    return await MarketingPlanService(session).create_row(caller, project_id, draft)

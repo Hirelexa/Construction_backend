@@ -210,7 +210,7 @@ def test_every_older_operation_is_still_there_and_unchanged(runtime: dict[str, A
     assert not set(before["components"]["schemas"]) - set(runtime["components"]["schemas"])
 
 
-SUPPLEMENT_FILE = DOCS / "rc2-supplement-1.json"
+SUPPLEMENT_FILE = DOCS / "openapi_rc3.json"
 
 
 def test_only_the_rc2_operations_and_the_published_supplement_were_added(
