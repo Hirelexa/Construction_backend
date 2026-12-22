@@ -616,7 +616,8 @@ async def run_forecasts(settings: Settings) -> str:
             counts = await process_forecast_jobs(session)
         return (
             f"Forecast jobs: {counts['succeeded']} done, {counts['failed']} failed or retrying, "
-            f"{counts['recovered']} recovered from a lost worker."
+            f"{counts['recovered']} recovered from a lost worker, "
+            f"{counts['refreshed']} refreshed because their records changed."
         )
     finally:
         await engine.dispose()

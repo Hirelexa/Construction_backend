@@ -2,9 +2,9 @@
  "api_version": "0.1.0",
  "base_commit": "f70d631",
  "design_rc2_sha256": "63bf2cf1819d8c9eeb619070c99054bb88f59b94b2c88c44d4effc78dcc761c9",
- "head_commit_at_export": "8d5584fe9f53e732bd72ebb4808cce5c06a316ee",
- "migration_head": "0122",
- "operations_after": 960,
+ "head_commit_at_export": "2d758a2779417e323561da72c23797bbb4da2887",
+ "migration_head": "0123",
+ "operations_after": 966,
  "operations_before": 872,
  "rc2_operations": [
   "actBilling",
@@ -76,6 +76,15 @@
   "updateScenario",
   "uploadPlanningFile"
  ],
+ "rc3_1_operations": [
+  "getConsolidatedForecast",
+  "getForecastSettings",
+  "getOutflowSummary",
+  "listForecastRuns",
+  "listOutflowEntries",
+  "updateForecastSettings"
+ ],
+ "rc3_1_sha256": "846a87295a9f888f94a8b8395fba6dd25ad1e1bd310230d7fd67d13c3ee22603",
  "rc3_operations": [
   "actAdjustment",
   "actCertificate",
@@ -98,7 +107,7 @@
   "setPlanExclusions",
   "uploadDisputeDocument"
  ],
- "rc3_sha256": "c429da0fc230424ad7d7baa2118880d1f3270d0457181a01264763c5bc283279",
- "runtime_after_sha256": "785a0da49ec30c82143d3f7ddf57d5a2686be81620aa97acf96dcbcdbc106f07",
+ "rc3_sha256": "5fa8f0d5d4e64837e4de56ad0503a5ec79a2e30681f6c064bdec6fd6ff19af2a",
+ "runtime_after_sha256": "d5e07c493e8e88079e9c344995e0a18586fa2e67d84a5c1dfe98c195ed7d3278",
  "runtime_before_sha256": "6b1c899b51345d9f843acfef7821b545a71de043d7b6922aa14355691a797d02"
 }

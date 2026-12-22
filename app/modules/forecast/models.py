@@ -211,6 +211,11 @@ class ForecastEntry(UUIDPrimaryKeyMixin, Base):
         ),
         CheckConstraint("direction IN ('in', 'out')", name="direction"),
         CheckConstraint(
+            "category IS NULL OR category IN ('planned', 'committed', 'certified', 'approved',"
+            " 'scheduled', 'actual', 'overdue')",
+            name="category",
+        ),
+        CheckConstraint(
             "basis IN ('actual', 'expected', 'unscheduled', 'outside_range')", name="basis"
         ),
         CheckConstraint("amount >= 0 AND remaining >= 0", name="amounts"),
@@ -236,9 +241,38 @@ class ForecastEntry(UUIDPrimaryKeyMixin, Base):
     expected_on: Mapped[date | None] = mapped_column(Date)
     actual_on: Mapped[date | None] = mapped_column(Date)
     remaining: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    category: Mapped[str | None] = mapped_column(String(12))
     booking_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     tower_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     replaces_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     explanation: Mapped[str] = mapped_column(String(2000))
     basis: Mapped[str] = mapped_column(String(15))
     cohort: Mapped[date | None] = mapped_column(Date)
+
+
+class ForecastSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """What the forecast cannot read from another module: how long after a contractor bill's period
+    it is paid (none recorded means unpaid bills stay undated) and the share of cash held back."""
+
+    __tablename__ = "forecast_settings"
+    __table_args__ = (
+        _project_fk("forecast_settings"),
+        UniqueConstraint("project_id", name="uq_forecast_settings_project_id"),
+        CheckConstraint("version >= 1", name="version"),
+        CheckConstraint(
+            "contractor_payment_days IS NULL OR contractor_payment_days BETWEEN 0 AND 365",
+            name="contractor_payment_days",
+        ),
+        CheckConstraint(
+            "restricted_cash_percent BETWEEN 0 AND 100", name="restricted_cash_percent"
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    contractor_payment_days: Mapped[int | None] = mapped_column(Integer)
+    restricted_cash_percent: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), server_default="0", default=Decimal(0)
+    )
+    updated_by: Mapped[uuid.UUID | None] = _user()

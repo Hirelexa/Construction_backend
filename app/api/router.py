@@ -13,6 +13,7 @@ from app.modules.finance.rc3_router import router as finance_rc3_router
 from app.modules.finance.rcv_router import router as finance_rcv_router
 from app.modules.finance.rcv_supplement_router import router as finance_supplement_router
 from app.modules.finance.router import router as finance_router
+from app.modules.forecast.router import rc3_router as forecast_rc3_router
 from app.modules.forecast.router import router as forecast_router
 from app.modules.foundation.router import router as foundation_router
 from app.modules.hrms.billing_router import router as hrms_billing_router
@@ -72,6 +73,7 @@ api_router.include_router(finance_rcv_router)
 api_router.include_router(finance_supplement_router)
 api_router.include_router(finance_rc3_router)
 api_router.include_router(forecast_router)
+api_router.include_router(forecast_rc3_router)
 api_router.include_router(lead_sources_router)
 api_router.include_router(org_leads_router)
 api_router.include_router(leads_router)

@@ -30,6 +30,7 @@ from app.modules.forecast.models import (
     ForecastJob,
     ForecastScenario,
 )
+from app.modules.forecast.outflows import OUTFLOW_SOURCES
 from app.modules.planhub.interface import (
     Idempotency,
     StaleVersionError,
@@ -40,6 +41,7 @@ from app.modules.planhub.interface import (
     require_project,
     resolve_issue,
 )
+from app.modules.planhub.models import PlanningAudit
 
 MAX_PERIODS = 400
 MAX_ATTEMPTS = 3
@@ -357,6 +359,13 @@ class ForecastService:
             for s in loaded.statuses
         )
         missing = [s.source for s in loaded.statuses if s.status == "missing"]
+        partial = [
+            s.source
+            for s in loaded.statuses
+            if s.status == "partial" and s.source in OUTFLOW_SOURCES
+        ]
+        missing_outflows = [s for s in missing if s in OUTFLOW_SOURCES]
+        completeness = "incomplete" if missing_outflows else "partial" if partial else "complete"
         period_issues = ("Not included (no feed yet): " + ", ".join(missing),) if missing else ()
         result = eng.compute_periods(
             entries,
@@ -479,6 +488,9 @@ class ForecastService:
             exceptions=exceptions,
             summary={
                 "fingerprint": fingerprint or await self.inputs_fingerprint(org, project_id),
+                "completeness": completeness,
+                "missing_dependencies": missing_outflows,
+                "partial_sources": partial,
                 "peak_gap": str(funding.peak_gap) if funding.peak_gap is not None else None,
                 "first_breach": funding.first_breach.isoformat() if funding.first_breach else None,
                 "minimum_available": str(funding.minimum_available)
@@ -515,6 +527,7 @@ class ForecastService:
                         explanation=e.explanation or e.stage,
                         basis=e.basis,
                         cohort=e.cohort,
+                        category=e.category,
                     )
                 )
             await self.session.flush()
@@ -680,6 +693,27 @@ class ForecastService:
                     "   WHERE project_id = :p AND organization_id = :o),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM expenses"
                     "   WHERE project_id = :p AND organization_id = :o),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM forecast_settings"
+                    "   WHERE project_id = :p AND organization_id = :o),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM contractor_payments"
+                    "   WHERE organization_id = :o),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM contractor_invoices"
+                    "   WHERE organization_id = :o),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM labour_cost_entries"
+                    "   WHERE project_id = :p AND organization_id = :o),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM hrms_pay_runs"
+                    "   WHERE organization_id = :o),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM hrms_salary_structures"
+                    "   WHERE organization_id = :o),"
+                    " (SELECT count(*)::text FROM employee_projects WHERE project_id = :p AND organization_id = :o),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM marketing_plans"
+                    "   WHERE project_id = :p AND organization_id = :o),"
+                    " (SELECT count(*) || ':' || coalesce(sum(amount)::text, '') FROM spend_entries"
+                    "   WHERE project_id = :p AND organization_id = :o AND voided_at IS NULL),"
+                    " (SELECT count(*) || ':' || coalesce(sum(amount)::text, '') FROM investments"
+                    "   WHERE project_id = :p AND organization_id = :o AND voided_at IS NULL),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM refund_requests"
+                    "   WHERE project_id = :p AND organization_id = :o),"
                     " (SELECT count(*) || ':' || coalesce(max(occurred_at)::text, '') FROM planning_audit"
                     "   WHERE project_id = :p AND organization_id = :o"
                     "   AND source_type <> ALL(ARRAY['forecast_job', 'planning_file', 'planning_export']))"
@@ -769,6 +803,23 @@ class ForecastService:
             return False
         job.status, job.progress, job.result_id = "succeeded", 100, forecast.id
         job.error, job.locked_at = None, None
+        self.session.add(
+            PlanningAudit(
+                organization_id=job.organization_id,
+                project_id=job.project_id,
+                actor_id=job.requested_by,
+                source_type="forecast_job",
+                source_id=job.id,
+                source_version=max(1, job.attempts),
+                action="published",
+                detail={
+                    "forecast_id": str(forecast.id),
+                    "completeness": forecast.summary.get("completeness"),
+                    "reused": same is not None,
+                    "attempts": job.attempts,
+                },
+            )
+        )
         job.finished_at = datetime.now(UTC)
         await self.session.commit()
         return True
@@ -1121,7 +1172,7 @@ async def process_pending(session: AsyncSession, *, limit: int = 20) -> dict[str
     waiting ones out, oldest first. A failed job waits and is tried again; see ``run_job``."""
     from app.db.tenancy import bind_tenant
 
-    counts = {"succeeded": 0, "failed": 0, "recovered": 0}
+    counts = {"succeeded": 0, "failed": 0, "recovered": 0, "refreshed": 0}
     now = datetime.now(UTC)
     stuck = await session.scalars(
         select(ForecastJob).where(
@@ -1133,6 +1184,7 @@ async def process_pending(session: AsyncSession, *, limit: int = 20) -> dict[str
         job.error = {"code": "worker_lost", "message": "The worker stopped; the job was requeued."}
         counts["recovered"] += 1
     await session.commit()
+    counts["refreshed"] = await sweep_stale(session)  # new jobs are worked out in this same pass
     ids = list(
         await session.scalars(
             select(ForecastJob.id)
@@ -1154,3 +1206,41 @@ async def process_pending(session: AsyncSession, *, limit: int = 20) -> dict[str
         done = await ForecastService(session).run_job(job_id)
         counts["succeeded" if done else "failed"] += 1
     return counts
+
+
+async def sweep_stale(session: AsyncSession, *, limit: int = 50) -> int:
+    """Queue a fresh run for each project whose latest forecast no longer matches the records it
+    reads. Records from other modules (contractor bills, payroll, spend, loans) raise no event, so
+    the scheduled worker looks for them. Bounded per run, oldest forecast first; a burst of changes
+    is one job (the queue coalesces equal requests)."""
+    from sqlalchemy.dialects.postgresql import distinct_on
+
+    from app.db.tenancy import bind_tenant
+    from app.modules.forecast.interface import refresh_forecasts
+
+    latest = (
+        select(CashflowForecast)
+        .ext(distinct_on(CashflowForecast.project_id))
+        .order_by(
+            CashflowForecast.project_id,
+            CashflowForecast.job_sequence.desc(),
+            CashflowForecast.computed_at.desc(),
+        )
+        .subquery()
+    )
+    rows = list(
+        await session.scalars(
+            select(CashflowForecast)
+            .join(latest, CashflowForecast.id == latest.c.id)
+            .order_by(CashflowForecast.computed_at)
+            .limit(limit)
+        )
+    )
+    queued = 0
+    for row in rows:
+        await bind_tenant(session, row.organization_id)
+        service = ForecastService(session)
+        if await service.stale_reason(row) is not None:
+            queued += await refresh_forecasts(session, row.organization_id, row.project_id)
+            await session.commit()
+    return queued

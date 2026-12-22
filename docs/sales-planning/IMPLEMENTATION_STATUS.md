@@ -7,9 +7,9 @@ hashes and the operation list: `manifest.json`; route by route: `ROUTE_MAP.md`.
 
 | | Before | After |
 |---|---|---|
-| Operations | 872 | 960 (68 RC2 + 20 RC3 operations added, nothing removed) |
-| Alembic head | 0119 | 0122 |
-| Runtime export sha256 | `6b1c899b…a797d02` | `785a0da4…c106f07` |
+| Operations | 872 | 966 (68 RC2 + 20 RC3 + 6 RC3.1, nothing removed) |
+| Alembic head | 0119 | 0123 |
+| Runtime export sha256 | `6b1c899b…a797d02` | `0ca3044f…c154d84` |
 
 ## Decisions that follow the runtime-validation report
 - `Performance` → `SalesPlanPerformance`, `RowIssue` → `PlanningImportRowIssue`; every other RC2 name
@@ -65,6 +65,28 @@ Replays of a keyed write return the stored answer; a changed body under the same
 | Marketing spend already in Finance reports (verified) so it is read once, not linked twice | done |
 | XLSX import (sales): explicit period year, mapping, typed validation, preview, draft-only confirm, formulas not run, summary rows ignored | done |
 | Exports sanitized, permission-scoped, private storage | done |
+
+## Cash flow outflows (RC3.1, migration 0123)
+Forecast outflows now come from the ERP's own records (`outflow-integration.md`, `rc3-to-rc3_1-changelog.md`).
+
+| Requirement | State |
+|---|---|
+| 1-2 Procurement, purchase orders, supplier payment schedules | **no such module in this ERP**: reported `missing` (named dependency), forecast `incomplete`, never zero |
+| 3 Contractor and subcontractor certified bills | done: stages committed (claimed), certified (`records_verified`), approved, scheduled (queued payment), actual, overdue; retention undated and `committed` |
+| 4 Vendor invoices | contractor bills only; other vendor invoices `missing` (no accounts-payable module); vendor payments entered as expenses are counted as paid |
+| 5 Payroll | done: pay runs (paid / approved) and, for months without a run, salary structures as `planned`; organization-level payroll is split over assigned projects, unassigned pay is reported |
+| 6 Site labour, contractor wages | unbilled labour `committed`; billed muster rolls not counted twice; wage registers deliberately not counted (the contractor's bill covers them) |
+| 7-8 Project expenses, marketing | actual expenses and spend (as before); approved marketing budget less spend as `planned` |
+| 9 Customer refunds | approved / actual; a settled refund already entered as a refund expense is counted once |
+| 10 Loans | simple monthly interest as `planned`; principal repayment `missing` (no schedule exists) |
+| 11 Other liabilities | `missing`: statutory fees, land consideration and legal obligations carry no amounts or paid status |
+| Double counting | one chain per bill (paid / queued / payable); labour vs bill by muster roll; expense vs contractor payment by reference and amount; refund vs refund expense |
+| Categories | planned, committed, certified, approved, scheduled, actual, overdue on every entry; `getOutflowSummary` keeps actual, committed and projected apart and checks opening + in - out = closing |
+| Project-wise and consolidated | per project as before; `getConsolidatedForecast` adds the latest forecast of each project (unknown stays unknown) |
+| Shortage alerts, drill-down, scenarios, audit history | reserve-breach action (existing) with first breach and peak gap in the summary; `listOutflowEntries`; scenarios apply cost multiplier and payable shift to outflows; `listForecastRuns` and a `forecast_job` audit row per publication |
+| Recalculation when sources change | the worker's stale sweep (fingerprint of every source read) queues one fresh run; tested for a change in another module's records |
+| Jobs: scheduling, retry, concurrency, duplicates, recovery | retry with back-off, lost-worker recovery, coalesced duplicates (existing tests) plus three workers sweeping one change: one refresh, one run, then nothing |
+| Settings | `forecast-settings` (contractor payment days, restricted cash share); previously unsettable |
 
 ## Gap resolution (RC3, migration 0122)
 Everything below is implemented and has an automated test. RC2 is untouched (68/68 operations, sha256 in

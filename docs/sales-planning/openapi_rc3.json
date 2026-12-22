@@ -2329,7 +2329,7 @@
   }
  },
  "info": {
-  "description": "Operations added after RC2 (supplement 1 and the RC3 gap operations). RC2 itself is unchanged and all 68 RC2 operations are served as designed.",
+  "description": "Operations added after RC2 (supplement 1 and the RC3 gap operations). RC2 is unchanged and all 68 RC2 operations are served as designed.",
   "title": "Bonsai SP-CF RC3 extensions (additive to RC2)",
   "version": "1.0.0-rc.3"
  },

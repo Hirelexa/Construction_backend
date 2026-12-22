@@ -24,6 +24,32 @@ from app.modules.planhub.service import PLANNING_PREFIXES
 
 DOCS = Path("docs/sales-planning")
 METHODS = ("get", "post", "put", "patch", "delete")
+# The operations published as RC3 before the outflow work. They are frozen: later additions are
+# published separately (openapi_rc3_1.json) so the frontend can tell what was added when.
+RC3_FROZEN = frozenset(
+    {
+        "actAdjustment",
+        "actCertificate",
+        "cashReconciliation",
+        "certificateImpact",
+        "createCertificate",
+        "getCertificate",
+        "getLatestForecast",
+        "getPlanAllocations",
+        "getPlanExclusions",
+        "listAdjustments",
+        "listCertificates",
+        "listDisputeDocuments",
+        "listPlanRevisions",
+        "listRefundLinks",
+        "lookupPlanningUsers",
+        "planningPermissionCatalogue",
+        "previewCertificate",
+        "setPlanAllocations",
+        "setPlanExclusions",
+        "uploadDisputeDocument",
+    }
+)
 SOURCES = (
     "app/modules/sales/plan_router.py",
     "app/modules/marketing/plan_router.py",
@@ -91,7 +117,7 @@ def tested_operations(ops: dict[str, tuple[str, str, dict[str, Any]]]) -> dict[s
     sources = {p.name: p.read_text() for p in Path("tests").glob("test_*.py")}
     out: dict[str, list[str]] = {}
     for op_id, (method, path, _) in ops.items():
-        tail = path.replace("/api/v1/projects/{project_id}", "")
+        tail = path.replace("/api/v1/projects/{project_id}", "").replace("/api/v1", "")
         rx = re.escape(tail)
         rx = re.sub(r"\\\{[^}]*\\\}", r"[^\\n]*?", rx)
         pattern = re.compile(
@@ -119,30 +145,45 @@ def main() -> None:
     ops_after, ops_before, ops_rc2 = operations(runtime), operations(before), operations(rc2)
     added = sorted(set(ops_after) - set(ops_before))
     supplement_ids = sorted(set(added) - set(ops_rc2))
-    # The supplement: only the additive operations that are not in RC2, with what they reference.
-    paths: dict[str, Any] = {}
-    for op_id in supplement_ids:
-        method, path, op = ops_after[op_id]
-        paths.setdefault(path, {})[method.lower()] = op
-    refs: set[str] = set()
-    pending = [json.dumps(paths)]
+    rc3_ids = [i for i in supplement_ids if i in RC3_FROZEN]
+    rc31_ids = [i for i in supplement_ids if i not in RC3_FROZEN]
     schemas = runtime["components"]["schemas"]
-    while pending:
-        for name in re.findall(r"#/components/schemas/([\w.\-]+)", pending.pop()):
-            if name not in refs and name in schemas:
-                refs.add(name)
-                pending.append(json.dumps(schemas[name]))
-    supplement = {
-        "openapi": runtime["openapi"],
-        "info": {
-            "title": "Bonsai SP-CF RC3 extensions (additive to RC2)",
-            "version": "1.0.0-rc.3",
-            "description": "Operations added after RC2 (supplement 1 and the RC3 gap operations). RC2 itself is unchanged and all 68 RC2 operations are served as designed.",
-        },
-        "paths": paths,
-        "components": {"schemas": {n: schemas[n] for n in sorted(refs)}},
-    }
-    (DOCS / "openapi_rc3.json").write_text(json.dumps(supplement, indent=1, sort_keys=True) + "\n")
+
+    def extension(ids: list[str], title: str, version: str, about: str, target_name: str) -> None:
+        """Only the operations in ``ids`` with every schema they reference, as their own file."""
+        paths: dict[str, Any] = {}
+        for op_id in ids:
+            method, path, op = ops_after[op_id]
+            paths.setdefault(path, {})[method.lower()] = op
+        refs: set[str] = set()
+        pending = [json.dumps(paths)]
+        while pending:
+            for name in re.findall(r"#/components/schemas/([\w.\-]+)", pending.pop()):
+                if name not in refs and name in schemas:
+                    refs.add(name)
+                    pending.append(json.dumps(schemas[name]))
+        doc = {
+            "openapi": runtime["openapi"],
+            "info": {"title": title, "version": version, "description": about},
+            "paths": paths,
+            "components": {"schemas": {n: schemas[n] for n in sorted(refs)}},
+        }
+        (DOCS / target_name).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+
+    extension(
+        rc3_ids,
+        "Bonsai SP-CF RC3 extensions (additive to RC2)",
+        "1.0.0-rc.3",
+        "Operations added after RC2 (supplement 1 and the RC3 gap operations). RC2 is unchanged and all 68 RC2 operations are served as designed.",
+        "openapi_rc3.json",
+    )
+    extension(
+        rc31_ids,
+        "Bonsai SP-CF RC3.1 outflow extensions (additive to RC2 and RC3)",
+        "1.0.0-rc.3.1",
+        "Operations added for cash flow outflows: outflows by stage of commitment, forecast runs, forecast settings and the consolidated forecast. RC2 and RC3 are unchanged.",
+        "openapi_rc3_1.json",
+    )
     perms = route_permissions()
     covered = tested_operations({k: v for k, v in ops_after.items() if k in added})
     head = subprocess.run(
@@ -154,6 +195,7 @@ def main() -> None:
     manifest = {
         "design_rc2_sha256": sha(rc2_file),
         "rc3_sha256": sha(DOCS / "openapi_rc3.json"),
+        "rc3_1_sha256": sha(DOCS / "openapi_rc3_1.json"),
         "runtime_before_sha256": sha(DOCS / "openapi.pre-change.json"),
         "runtime_after_sha256": sha(target),
         "base_commit": "f70d631",
@@ -162,8 +204,9 @@ def main() -> None:
         "operations_before": len(ops_before),
         "operations_after": len(ops_after),
         "rc2_operations": sorted(ops_rc2),
-        "rc3_operations": supplement_ids,
-        "migration_head": "0122",
+        "rc3_operations": rc3_ids,
+        "rc3_1_operations": rc31_ids,
+        "migration_head": "0123",
     }
     (DOCS / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
     for old in ("contract-manifest.json", "rc2-supplement-1.json", "PERMISSION_MATRIX.md"):
@@ -184,7 +227,7 @@ def main() -> None:
         " Partially implemented: **none** at the schema level; functional gaps are in"
         " `IMPLEMENTATION_STATUS.md` (for example only the `sales` import kind).",
         f"- Operations before this work: {len(ops_before)}; now: {len(ops_after)}"
-        f" (+{len(ops_after) - len(ops_before)}: {len(ops_rc2)} RC2 + {len(supplement_ids)} in RC3).",
+        f" (+{len(ops_after) - len(ops_before)}: {len(ops_rc2)} RC2 + {len(rc3_ids)} in RC3 and {len(rc31_ids)} in RC3.1).",
         "- Request and response schema differences against RC2: **none** except the documented 3.1 encoding of the"
         " multipart file part (`uploadPlanningFile`: `contentMediaType` for `format: binary`).",
         "- Enum differences: **none** (enums are part of the compared shapes).",
@@ -215,7 +258,7 @@ def main() -> None:
     ]
     for op_id in sorted(added):
         method, path, _ = ops_after[op_id]
-        tail = path.replace("/api/v1/projects/{project_id}", "")
+        tail = path.replace("/api/v1/projects/{project_id}", "").replace("/api/v1", "")
         used = "; ".join(
             EXISTING[u]
             for k, us in USES.items()
@@ -224,7 +267,7 @@ def main() -> None:
         )
         files = ", ".join(covered.get(op_id, [])) or "**none found**"
         lines.append(
-            f"| {op_id} | {method} {tail} | {'yes' if op_id in ops_rc2 else 'RC3'} | {used or 'new code'} | {files} |"
+            f"| {op_id} | {method} {tail} | {'yes' if op_id in ops_rc2 else ('RC3' if op_id in RC3_FROZEN else 'RC3.1')} | {used or 'new code'} | {files} |"
         )
     (DOCS / "contract-validation.md").write_text("\n".join(lines) + "\n")
 
@@ -256,10 +299,13 @@ def main() -> None:
         for name in (
             "openapi.json",
             "openapi_rc3.json",
+            "openapi_rc3_1.json",
             "manifest.json",
             "contract-validation.md",
             "permissions-matrix.md",
             "rc2-to-rc3-changelog.md",
+            "rc3-to-rc3_1-changelog.md",
+            "outflow-integration.md",
             "frontend-integration-guide.md",
             "test-results.md",
         ):

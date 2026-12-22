@@ -8,9 +8,11 @@ Branch `feat/sales-planning-payments-cashflow-be`, nothing pushed. Local, synthe
   security is exercised by the test suite under a restricted role, not by this demo).
 * Start / stop (from `Construction_backend`, with `ENVIRONMENT=local` and `DATABASE_URL` pointing at the demo
   database): `uv run uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8099`.
-* Forecast worker: `uv run python -m app.cli run-forecasts` (the demo does not schedule it; run it after
-  `recalculate`, or use the cron example `deploy/planning-schedule.example.crontab`, which is **not** activated).
-* Vite: set the API base to `http://127.0.0.1:8099`; the server was started with `CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173`; to serve the app from another origin restart it with that variable changed.
+* Forecast worker: a local loop (`run-forecasts` then `process-outbox`, every 60 seconds, log
+  `/private/tmp/claude-501/demo_worker.log`) is running for this demo only, so `recalculate` jobs finish within a
+  minute and a forecast refreshes itself when a source record changes. Stop it with `pkill -f demo_worker_loop`. The
+  cron example `deploy/planning-schedule.example.crontab` is for review and is **not** activated anywhere.
+* Vite: set the API base to `http://127.0.0.1:8099`; the server was started with `CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173`; to serve the app from another origin restart it with that variable changed. The frontend's `.env` already points at this URL and it runs on `127.0.0.1:5173`, which is allowed.
 
 ## Signing in (no secrets are stored here)
 `POST /api/v1/auth/login` with `{"email", "password"}` returns `access_token`; send it as
@@ -57,6 +59,17 @@ The first booking has a 500,000.00 demand and a 200,000.00 receipt (reference `S
 * Notification links are your routes already; keep `resolveNotificationLink` as a fallback for old rows.
 * Reading a notification (`POST /notifications/{id}/read`) never completes an action or approval; those are
   decided only through the planning approval and exception operations.
+
+## Outflows (RC3.1, `openapi_rc3_1.json`)
+Outflows now come from the ERP; read `outflow-integration.md` for what is counted and what is missing, and
+`rc3-to-rc3_1-changelog.md` for the six new operations. Demo project: contractor bills in every stage, unbilled
+labour, paid and approved pay runs, a marketing budget, a loan and expenses (one entered twice on purpose to show
+the same cash counted once). The forecast says `incomplete`: procurement, supplier schedules, vendor invoices,
+other liabilities and loan repayments do not exist in this ERP. Show `completeness`, `missing_dependencies` and
+each feed's `reason`; never present a missing feed as zero.
+
+**Login throttling:** 5 sign-ins a minute and 40 a day per account. Sign in once per user, keep the access token
+(15 minutes) and use `POST /auth/refresh`. The demo database's counters were cleared on 2026-12-22.
 
 ## Readiness
 Every operation of RC2 (68) and RC3 (see `manifest.json`) is implemented and exercised by an automated test
