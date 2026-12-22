@@ -445,7 +445,7 @@ async def test_role_grants_are_explicit_idempotent_dry_by_default_and_never_auto
     ):
         async with inv.tamper(session, app_role):
             with pytest.raises(
-                Exception, match="sensitive|Administrator|not a planning|mapping must"
+                Exception, match=r"sensitive|Administrator|not a planning|mapping must"
             ):
                 await apply_mapping(
                     session, uuid.UUID(fin.org), bad, apply=True, allow_sensitive=False
