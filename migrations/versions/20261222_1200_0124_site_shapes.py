@@ -4,9 +4,9 @@ site_shapes: a shape drawn on the site plan, in metres: the wall round the proje
 an amenity such as a park or a basketball court, with its name and its corners in order. Row level
 security by organization, like the other project tables.
 
-Revision ID: 0122
-Revises: 0121
-Create Date: 2026-12-21 15:00:00.000000
+Revision ID: 0124
+Revises: 0123
+Create Date: 2026-12-22 12:00:00.000000
 """
 
 from collections.abc import Sequence
@@ -16,8 +16,8 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 
-revision: str = '0122'
-down_revision: str | None = '0121'
+revision: str = '0124'
+down_revision: str | None = '0123'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -25,7 +25,7 @@ TABLE = 'site_shapes'
 
 
 def upgrade() -> None:
-    # A database that ran this as 0120, before the planning migrations took that number, has the table.
+    # A database that ran this under an earlier number already has the table.
     if sa.inspect(op.get_bind()).has_table(TABLE):
         return
     op.create_table(
