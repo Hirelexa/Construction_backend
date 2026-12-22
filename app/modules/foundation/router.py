@@ -9,20 +9,31 @@ add, replace and remove.
 import uuid
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse
+from app.core.files import MAX_MULTIPART_BYTES, FileStorage, content_disposition
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, record_audit, require_permission
+from app.core.storage import document_storage
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    SettingsDep,
+    record_audit,
+    require_permission,
+)
 from app.modules.foundation import schemas as s
 from app.modules.foundation.catalogue import (
+    DESIGN_DELIVERABLES,
     REGISTERS,
     TEAM_MEMBERS,
     TEAM_RESPONSIBILITIES,
     TEAM_ROLES,
     Register,
 )
+from app.modules.foundation.deliverable_files import INLINE, DeliverableFiles
 from app.modules.foundation.service import AuditHook, FoundationService
 
 router = APIRouter(
@@ -43,6 +54,14 @@ def get_service(session: SessionDep) -> FoundationService:
 
 
 ServiceDep = Annotated[FoundationService, Depends(get_service)]
+
+
+def get_files(session: SessionDep, settings: SettingsDep) -> DeliverableFiles:
+    storage: FileStorage = document_storage(settings)
+    return DeliverableFiles(session, storage)
+
+
+FilesDep = Annotated[DeliverableFiles, Depends(get_files)]
 Search = Annotated[str | None, Query(max_length=100)]
 StatusFilter = Annotated[str | None, Query(max_length=30)]
 
@@ -144,9 +163,16 @@ def _add_register_routes(reg: Register) -> None:
         auth: CurrentAuth,
         session: SessionDep,
         client: ClientDep,
+        files: FilesDep,
     ) -> Response:
         audit = _audit_for(reg, session, auth, client)
+        stored = None
+        if reg is DESIGN_DELIVERABLES:
+            found = await service.repo.get(reg, auth.organization.id, project_id, row_id)
+            stored = found.document_key if found else None
         await service.delete(reg, auth.organization.id, project_id, row_id, audit)
+        if stored:
+            await files.storage.delete(stored)
         return Response(status_code=status_code_no_content)
 
     # The body of an add and of a replace is this register's input shape.
@@ -266,6 +292,86 @@ async def deliverable_revisions(
     """The revisions and statuses a design deliverable has had, newest first."""
     rows = await service.deliverable_revisions(auth.organization.id, project_id, row_id)
     return [s.DeliverableRevisionOut.model_validate(row) for row in rows]
+
+
+_FILE_ERRORS: dict[int | str, dict[str, Any]] = {
+    413: {"model": ErrorResponse},
+    415: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+}
+_DOC_PATH = "/{project_id}/design-deliverables/{row_id}/document"
+
+
+@router.post(
+    _DOC_PATH,
+    response_model=s.DesignDeliverableOut,
+    dependencies=[Manager],
+    responses=_FILE_ERRORS,
+)
+async def upload_deliverable_document(
+    project_id: uuid.UUID,
+    row_id: uuid.UUID,
+    file: Annotated[UploadFile, File()],
+    files: FilesDep,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> s.DesignDeliverableOut:
+    """Attach a drawing or document (PDF, PNG, JPEG, .doc or .docx) to a design deliverable."""
+    raw = await file.read(MAX_MULTIPART_BYTES + 1)
+    row = await files.upload(auth.organization.id, project_id, row_id, raw, file.filename)
+    item = s.DesignDeliverableOut.model_validate(row)
+    await service.decorate(DESIGN_DELIVERABLES, auth.organization.id, project_id, [item])
+    return item
+
+
+@router.get(
+    _DOC_PATH,
+    response_class=StreamingResponse,
+    dependencies=[Manager],
+    responses={200: {"description": "The uploaded file."}},
+)
+async def get_deliverable_document(
+    project_id: uuid.UUID,
+    row_id: uuid.UUID,
+    files: FilesDep,
+    auth: CurrentAuth,
+    download: bool = False,
+) -> StreamingResponse:
+    """The uploaded file. PDFs and images show inline; Word files are always downloaded."""
+    row, chunks = await files.open(auth.organization.id, project_id, row_id)
+    media = row.document_type or "application/octet-stream"
+    inline = media in INLINE and not download
+    return StreamingResponse(
+        chunks,
+        media_type=media,
+        headers={
+            "Content-Disposition": content_disposition(
+                "inline" if inline else "attachment", row.document_name or "document"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.delete(
+    _DOC_PATH,
+    response_model=s.DesignDeliverableOut,
+    dependencies=[Manager],
+)
+async def remove_deliverable_document(
+    project_id: uuid.UUID,
+    row_id: uuid.UUID,
+    files: FilesDep,
+    service: ServiceDep,
+    auth: CurrentAuth,
+) -> s.DesignDeliverableOut:
+    """Take the uploaded file off a design deliverable (its link stays)."""
+    row = await files.remove(auth.organization.id, project_id, row_id)
+    item = s.DesignDeliverableOut.model_validate(row)
+    await service.decorate(DESIGN_DELIVERABLES, auth.organization.id, project_id, [item])
+    return item
 
 
 @router.get(

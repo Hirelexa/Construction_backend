@@ -2064,3 +2064,60 @@ async def test_only_a_manager_changes_whether_the_sale_is_held_back(api: AsyncCl
     assert (await call(api, "PUT", url, BETA, json=body)).status_code == 404
     for bad in ({}, {"block_release": True, "extra": 1}, {"block_release": "maybe"}):
         assert (await call(api, "PUT", url, json=bad)).status_code == 422
+
+
+async def test_a_design_deliverable_takes_an_uploaded_document(
+    api: AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    import io
+    import zipfile
+
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "storage_dir", str(tmp_path))
+    pid = await new_project(api)
+    made = await ok(
+        await add(api, pid, "design-deliverables", {"name": "GFC", "discipline": "MEP"}), 201
+    )
+    url = f"/projects/{pid}/design-deliverables/{made['id']}/document"
+    assert made["document_name"] is None
+
+    pdf = b"%PDF-1.4\n% test\n"
+    out = await ok(
+        await call(api, "POST", url, files={"file": ("plan.pdf", pdf, "application/pdf")})
+    )
+    assert (out["document_name"], out["document_type"], out["document_size"]) == (
+        "plan.pdf",
+        "application/pdf",
+        len(pdf),
+    )
+    shown = await call(api, "GET", url)
+    assert shown.status_code == 200
+    assert shown.content == pdf
+    assert shown.headers["content-disposition"].startswith("inline")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", "<w/>")
+    word = await ok(
+        await call(api, "POST", url, files={"file": ("spec.docx", buf.getvalue(), "x/y")})
+    )
+    assert word["document_type"].endswith("wordprocessingml.document")
+    got = await call(api, "GET", url)
+    assert got.headers["content-disposition"].startswith("attachment")
+
+    bad = await call(
+        api, "POST", url, files={"file": ("run.exe", b"MZ\x90\x00", "application/pdf")}
+    )
+    assert bad.status_code == 415
+    assert (
+        await call(api, "POST", url, files={"file": ("a.pdf", b"", "application/pdf")})
+    ).status_code == 422
+    assert (
+        await call(api, "POST", url, VIEWER, files={"file": ("a.pdf", pdf, "x/y")})
+    ).status_code == 403
+
+    gone = await ok(await call(api, "DELETE", url))
+    assert gone["document_name"] is None
+    assert (await call(api, "GET", url)).status_code == 404
