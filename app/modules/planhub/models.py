@@ -40,6 +40,7 @@ FILE_PURPOSES = (
     "payment_proof",
     "settlement_evidence",
     "dispute_evidence",
+    "debt_evidence",
     "export",
 )
 SCAN_STATES = ("pending", "clean", "infected")

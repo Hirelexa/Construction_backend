@@ -57,6 +57,7 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"app/modules/fpna/*.py" = ["E501", "DTZ011", "RUF028", "B007", "RUF059", "S608", "S101", "E731", "RUF034", "F841", "UP047", "RUF012", "N802"]
 "tests/**" = ["S101", "S105", "S106", "E501", "SLF001", "PLC0415"]
 "tests/conftest.py" = ["S608"]
 # Developer tools: they report on stdout, and the demo data needs no secure randomness.

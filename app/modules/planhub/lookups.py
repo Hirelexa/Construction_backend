@@ -38,6 +38,16 @@ SENSITIVE = frozenset(
         "sales_planning:activate",
         "marketing_planning:approve",
         "planning:configure",
+        "fpna_budget:act",
+        "fpna_transfer:act",
+        "fpna_revenue:act",
+        "fpna_debt:act",
+        "fpna_debt:record",
+        "fpna_bank:act",
+        "fpna_close:act",
+        "fpna_close:reopen",
+        "fpna_reconcile:resolve",
+        "fpna_report:export",
     }
 )
 VERBS = {

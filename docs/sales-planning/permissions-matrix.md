@@ -26,6 +26,41 @@ a mapping without `--allow-sensitive`.
 | forecast:create | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
 | forecast:edit | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
 | forecast:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_access:organization | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_access:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_approval:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_audit:view | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_bank:act ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_bank:match | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_bank:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_budget:act ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_budget:edit | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_budget:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_cash:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_close:act ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_close:prepare | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_close:reopen ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_close:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_dashboard:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_debt:act ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_debt:create | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_debt:record ! | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_debt:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_forecast:create | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_forecast:run | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_forecast:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_insight:review | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_insight:run | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_insight:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_reconcile:resolve ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_reconcile:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_report:export ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_revenue:act ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_revenue:edit | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_revenue:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_transfer:act ! | ● | ● |  |  |  |  |  |  |  |  |  |  |  |
+| fpna_transfer:create | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| fpna_transfer:view | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
 | loans:action | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
 | loans:create | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |
 | loans:request ! | ● | ● |  | ● |  |  |  |  |  |  |  |  |  |

@@ -716,7 +716,7 @@ class ForecastService:
                     "   WHERE project_id = :p AND organization_id = :o),"
                     " (SELECT count(*) || ':' || coalesce(max(occurred_at)::text, '') FROM planning_audit"
                     "   WHERE project_id = :p AND organization_id = :o"
-                    "   AND source_type <> ALL(ARRAY['forecast_job', 'planning_file', 'planning_export']))"
+                    "   AND source_type <> ALL(ARRAY['forecast_job', 'planning_file', 'planning_export', 'fpna_forecast_job', 'fpna_export', 'fpna_insight', 'fpna_scenario']))"
                 ),
                 {"p": project_id, "o": org},
             )
@@ -1172,7 +1172,14 @@ async def process_pending(session: AsyncSession, *, limit: int = 20) -> dict[str
     waiting ones out, oldest first. A failed job waits and is tried again; see ``run_job``."""
     from app.db.tenancy import bind_tenant
 
-    counts = {"succeeded": 0, "failed": 0, "recovered": 0, "refreshed": 0}
+    counts = {
+        "succeeded": 0,
+        "failed": 0,
+        "recovered": 0,
+        "refreshed": 0,
+        "fpna_done": 0,
+        "fpna_failed": 0,
+    }
     now = datetime.now(UTC)
     stuck = await session.scalars(
         select(ForecastJob).where(
@@ -1185,6 +1192,11 @@ async def process_pending(session: AsyncSession, *, limit: int = 20) -> dict[str
         counts["recovered"] += 1
     await session.commit()
     counts["refreshed"] = await sweep_stale(session)  # new jobs are worked out in this same pass
+    from app.modules.fpna.svc_forecast import process_jobs as process_fpna_jobs
+
+    fpna = await process_fpna_jobs(session)
+    counts["fpna_done"] = fpna["succeeded"]
+    counts["fpna_failed"] = fpna["failed"]
     ids = list(
         await session.scalars(
             select(ForecastJob.id)

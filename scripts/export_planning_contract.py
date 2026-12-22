@@ -143,7 +143,12 @@ def main() -> None:
     rc2_file = DOCS / "Bonsai_Sales_Payments_Cashflow_OpenAPI_rc2.json"
     rc2 = json.loads(rc2_file.read_text())
     ops_after, ops_before, ops_rc2 = operations(runtime), operations(before), operations(rc2)
-    added = sorted(set(ops_after) - set(ops_before))
+    # RC4 (financial planning) has its own contract and checker; upstream design-deliverable routes are not ours.
+    added = sorted(
+        k
+        for k in set(ops_after) - set(ops_before)
+        if not k.startswith("rc4") and "design-deliverables" not in ops_after[k][1]
+    )
     supplement_ids = sorted(set(added) - set(ops_rc2))
     rc3_ids = [i for i in supplement_ids if i in RC3_FROZEN]
     rc31_ids = [i for i in supplement_ids if i not in RC3_FROZEN]
@@ -206,7 +211,7 @@ def main() -> None:
         "rc2_operations": sorted(ops_rc2),
         "rc3_operations": rc3_ids,
         "rc3_1_operations": rc31_ids,
-        "migration_head": "0123",
+        "migration_head": "0125",
     }
     (DOCS / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
     for old in ("contract-manifest.json", "rc2-supplement-1.json", "PERMISSION_MATRIX.md"):

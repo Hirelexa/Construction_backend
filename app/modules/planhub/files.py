@@ -11,9 +11,10 @@ import io
 import uuid
 import zipfile
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import planning_contract as c
@@ -34,13 +35,16 @@ from app.modules.planhub.idempotency import Idempotency, Stored
 from app.modules.planhub.models import PlanningFile
 from app.modules.planhub.support import require_project
 
-Purpose = Literal["import_xlsx", "payment_proof", "settlement_evidence", "dispute_evidence"]
+Purpose = Literal[
+    "import_xlsx", "payment_proof", "settlement_evidence", "dispute_evidence", "debt_evidence"
+]
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ALLOWED: dict[str, frozenset[str]] = {
     "import_xlsx": frozenset({XLSX}),
     "payment_proof": frozenset({"application/pdf", "image/png", "image/jpeg"}),
     "settlement_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
     "dispute_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
+    "debt_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
     "export": frozenset({XLSX, "application/pdf"}),
 }
 # who may put a file of this purpose in, and who may read it back
@@ -49,12 +53,14 @@ UPLOAD_PERMISSION = {
     "payment_proof": "payment_evidence:create",
     "settlement_evidence": "payment_evidence:action",
     "dispute_evidence": "collections:action",
+    "debt_evidence": "fpna_debt:record",
 }
 READ_PERMISSION = {
     "import_xlsx": "planning:import",
     "payment_proof": "payment_evidence:view",
     "settlement_evidence": "payment_evidence:view",
     "dispute_evidence": "collections:view",
+    "debt_evidence": "fpna_debt:view",
     "export": "planning:export",
 }
 MAX_ZIP_ENTRIES = 2000
@@ -173,7 +179,23 @@ class PlanningFiles:
         org = caller.organization_id
         await require_project(self.session, org, project_id)
         row = await self._row(org, project_id, document_id)
-        if not caller.can(READ_PERMISSION[row.purpose]):
+        needed = READ_PERMISSION[row.purpose]
+        if row.purpose == "export":
+            # A financial planning export is read with its own grant and only until it expires.
+            limit = (
+                await self.session.execute(
+                    text(
+                        "SELECT expires_at FROM fpna_export_files"
+                        " WHERE document_id = :d AND organization_id = :o"
+                    ),
+                    {"d": row.id, "o": org},
+                )
+            ).first()
+            if limit is not None:
+                needed = "fpna_report:export"
+                if limit.expires_at < datetime.now(UTC):
+                    raise NotFoundError("The file is no longer available.")
+        if not caller.can(needed):
             raise ForbiddenError
         if row.scan_status != "clean":
             raise ConflictError(
