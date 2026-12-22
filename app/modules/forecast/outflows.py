@@ -384,13 +384,22 @@ async def _payroll(
         )
     ).all()
     if not slips and not structures:
-        out.statuses.append(
-            Status(
-                "payroll",
-                "missing",
-                "Dependency: no pay runs or salary structures exist in the HRMS.",
+        if mine:  # people are assigned to the project but nothing says what they are paid
+            out.statuses.append(
+                Status(
+                    "payroll",
+                    "missing",
+                    "Dependency: no pay runs or salary structures exist for the assigned employees.",
+                )
             )
-        )
+        else:
+            out.statuses.append(
+                Status(
+                    "payroll",
+                    "partial",
+                    "No employee is assigned to this project, so no payroll is attributed to it.",
+                )
+            )
         return
     runs: dict[uuid.UUID, dict[str, Any]] = {}
     unassigned = Decimal(0)

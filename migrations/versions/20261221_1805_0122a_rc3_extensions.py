@@ -1,11 +1,11 @@
 """rc3 extensions
 
 Additive: salesperson and channel-partner allocations of a draft sales plan, units excluded from a plan
-with a reason, and the dispute_evidence file purpose. Rollback: ``alembic downgrade 0121`` (planning
+with a reason, and the dispute_evidence file purpose. Rollback: ``alembic downgrade 0122`` (planning
 files of that purpose are removed first, the allocation and exclusion rows are dropped).
 
-Revision ID: 0122
-Revises: 0121
+Revision ID: 0122a
+Revises: 0122
 Create Date: 2026-12-21 18:05:22.991724
 """
 
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0122'
-down_revision: str | None = '0121'
+revision: str = '0122a'
+down_revision: str | None = '0122'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

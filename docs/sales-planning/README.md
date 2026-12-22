@@ -26,7 +26,7 @@ operations RC3 adds to RC2), `rc2-to-rc3-changelog.md`, `manifest.json` (hashes,
 other database); see `frontend-integration-guide.md`.
 
 ## Rollback
-`alembic downgrade 0122->0121` drops the allocation and exclusion tables and the dispute-file purpose;
+`alembic downgrade 0122a->0122` drops the allocation and exclusion tables and the dispute-file purpose;
 `alembic downgrade 0119` after deleting planning approval workflows/requests. Planning tables are dropped;
 legacy invoices, receipts and targets are untouched, except that a downgrade keeps invoices a batch already
 issued (they are ordinary invoices). Targets published by a plan stay as ordinary targets once `plan_id` is dropped.

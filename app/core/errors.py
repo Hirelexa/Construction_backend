@@ -88,6 +88,13 @@ class ConflictError(AppError):
     message = "The request conflicts with the current state of the resource."
 
 
+class LockedPeriodError(ConflictError):
+    """The month is closed for financial planning: nothing in it changes until it is reopened."""
+
+    code = "locked_period"
+    message = "That period is closed. Ask for it to be reopened or use an open-period adjustment."
+
+
 class UnprocessableError(AppError):
     status_code = 422
     code = "unprocessable"
@@ -137,9 +144,30 @@ async def _handle_http_exception(request: Request, exc: Exception) -> JSONRespon
     return _response(request, http_exc.status_code, code, str(http_exc.detail))
 
 
+def _locked_period(exc: BaseException | None) -> str | None:
+    """The database refuses a write into a closed month with ``locked_period: <words>``."""
+    while exc is not None:
+        text = str(getattr(exc, "orig", exc))
+        if "locked_period:" in text:
+            return text.split("locked_period:", 1)[1].strip().split("\n")[0][:300]
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
 async def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
+    words = _locked_period(exc)
+    if words is not None:
+        return _response(request, 409, "locked_period", words)
     logger.exception("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
-    return _response(request, 500, "internal_error", AppError.message)
+    response = _response(request, 500, "internal_error", AppError.message)
+    # A 500 is built outside the CORS middleware, so the browser would hide its real status and
+    # call it a network failure; give it the same headers a normal answer to this origin gets.
+    origin = request.headers.get("origin")
+    if origin and origin in getattr(request.app.state, "cors_origins", ()):
+        response.headers["access-control-allow-origin"] = origin
+        response.headers["access-control-allow-credentials"] = "true"
+        response.headers.append("vary", "Origin")
+    return response
 
 
 def register_exception_handlers(app: FastAPI) -> None:

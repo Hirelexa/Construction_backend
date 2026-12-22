@@ -47,6 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Innermost: refuses an oversized upload before its body is read (inside CORS, so the browser
     # can read the 413, and inside the request id middleware, so the error carries the id).
     app.add_middleware(UploadLimitMiddleware, max_bytes=MAX_MULTIPART_BYTES)
+    app.state.cors_origins = tuple(settings.cors_origins)
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,

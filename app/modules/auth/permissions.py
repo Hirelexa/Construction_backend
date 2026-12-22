@@ -90,6 +90,25 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
         "upload",
         "download",
     ),
+    # Financial planning, budgets, treasury and forecasting (RC4). Preparing and deciding
+    # are separate grants; the workflow still checks the assigned level and refuses self-approval.
+    "fpna_access": ("view", "organization"),
+    "fpna_dashboard": ("view",),
+    "fpna_budget": ("view", "edit", "act"),
+    "fpna_transfer": ("view", "create", "act"),
+    "fpna_revenue": ("view", "edit", "act"),
+    "fpna_cash": ("view",),
+    "fpna_debt": ("view", "create", "record", "act"),
+    "fpna_bank": ("view", "match", "act"),
+    "fpna_reconcile": ("view", "resolve"),
+    "fpna_forecast": ("view", "create", "run"),
+    "fpna_insight": ("view", "run", "review"),
+    "fpna_close": ("view", "prepare", "act", "reopen"),
+    "fpna_approval": ("view",),
+    "fpna_audit": ("view",),
+    "fpna_report": ("export",),
+    # RC4.1: lenders, the sources that map to budget lines and their availability.
+    "fpna_setup": ("view", "manage"),
     "hrms": (
         "view",
         "manage",
@@ -183,6 +202,33 @@ _ACCOUNTS_PLANNING = frozenset(
         "planning:download",
     }
 )
+# What the Accounts role may prepare in financial planning; it decides nothing there.
+_ACCOUNTS_FPNA = frozenset(
+    {
+        "fpna_access:view",
+        "fpna_dashboard:view",
+        "fpna_budget:view",
+        "fpna_budget:edit",
+        "fpna_transfer:view",
+        "fpna_transfer:create",
+        "fpna_revenue:view",
+        "fpna_revenue:edit",
+        "fpna_cash:view",
+        "fpna_debt:view",
+        "fpna_debt:create",
+        "fpna_debt:record",
+        "fpna_bank:view",
+        "fpna_bank:match",
+        "fpna_reconcile:view",
+        "fpna_forecast:view",
+        "fpna_forecast:create",
+        "fpna_forecast:run",
+        "fpna_insight:view",
+        "fpna_close:view",
+        "fpna_close:prepare",
+        "fpna_approval:view",
+    }
+)
 _ADMIN_PERMISSIONS = ("users:invite", "users:manage", "roles:manage", "audit:view")
 
 MODULE_PERMISSIONS: frozenset[str] = frozenset(
@@ -249,7 +295,8 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
         description="Invoices, payments and reconciliation.",
         permissions=frozenset(k for k in MODULE_PERMISSIONS if k.startswith("finance:"))
         | {"dashboard:view", "owners:view"}
-        | _ACCOUNTS_PLANNING,
+        | _ACCOUNTS_PLANNING
+        | _ACCOUNTS_FPNA,
     ),
     DefaultRole(
         name=MEMBER,
