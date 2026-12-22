@@ -407,6 +407,33 @@ class MarketingPlanService:
             detail={"status": row.status},
         )
 
+    async def create_row(
+        self, caller: ModuleCaller, project_id: uuid.UUID, draft: c.MarketingDraft
+    ) -> MarketingPlan:
+        """A draft plan inside the caller's transaction (also used by the workbook import)."""
+        org = caller.organization_id
+        funnel = await self._check(org, project_id, draft)
+        self._refuse(funnel)
+        row = MarketingPlan(
+            organization_id=org,
+            project_id=project_id,
+            sales_plan_id=draft.sales_plan_id,
+            month=draft.month,
+            currency=draft.currency,
+            target=draft.target,
+            rates=draft.rates.model_dump(mode="json"),
+            pipeline=draft.pipeline.model_dump(mode="json"),
+            cycle_days=draft.cycle_days,
+            funnel=funnel.model_dump(mode="json"),
+            created_by=caller.context.actor_id,
+        )
+        self.session.add(row)
+        await self.session.flush()
+        self._write_channels(row, draft.channels)
+        await self.session.flush()
+        await self._save_version(caller, row, "created", None)
+        return row
+
     async def create(
         self,
         caller: ModuleCaller,
@@ -418,27 +445,7 @@ class MarketingPlanService:
         await require_project(self.session, org, project_id)
 
         async def work() -> tuple[int, c.MarketingPlan]:
-            funnel = await self._check(org, project_id, draft)
-            self._refuse(funnel)
-            row = MarketingPlan(
-                organization_id=org,
-                project_id=project_id,
-                sales_plan_id=draft.sales_plan_id,
-                month=draft.month,
-                currency=draft.currency,
-                target=draft.target,
-                rates=draft.rates.model_dump(mode="json"),
-                pipeline=draft.pipeline.model_dump(mode="json"),
-                cycle_days=draft.cycle_days,
-                funnel=funnel.model_dump(mode="json"),
-                created_by=caller.context.actor_id,
-            )
-            self.session.add(row)
-            await self.session.flush()
-            self._write_channels(row, draft.channels)
-            await self.session.flush()
-            await self._save_version(caller, row, "created", None)
-            return 201, await self.dto(row, caller)
+            return 201, await self.dto(await self.create_row(caller, project_id, draft), caller)
 
         return await self.idem.run(
             organization_id=org,
@@ -672,6 +679,8 @@ class MarketingPlanService:
     async def _do_revise(
         self, caller: ModuleCaller, row: MarketingPlan, body: c.PlanAction
     ) -> MarketingPlan:
+        if not body.reason or not body.reason.strip():
+            raise UnprocessableError("Give the reason for the revision.")
         copy = MarketingPlan(
             organization_id=row.organization_id,
             project_id=row.project_id,

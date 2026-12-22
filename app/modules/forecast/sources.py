@@ -109,14 +109,26 @@ async def load(
     await _receivables(session, org, project_id, as_of, out)
     await _plan(session, org, project_id, sales_plan_id, as_of, date_to, units_per_month, out)
     await _loans(session, org, project_id, as_of, out)
+    from app.modules.forecast.outflows import load_outflows
+
+    same_cash = await load_outflows(
+        session,
+        org,
+        project_id,
+        as_of=as_of,
+        date_from=date_from,
+        date_to=date_to,
+        since=since,
+        out=out,
+    )
     await _refunds(session, org, project_id, as_of, out)
-    await _actual_outflows(session, org, project_id, since, as_of, out)
+    await _actual_outflows(session, org, project_id, since, as_of, out, skip=same_cash)
     await _financing(session, org, project_id, since, as_of, out)
     await _budget(session, org, project_id, out)
     percent = await session.scalar(
         text(
-            "SELECT value FROM finance_configurations WHERE project_id = :p AND organization_id = :o"
-            " AND key = 'restricted_cash_percent'"
+            "SELECT restricted_cash_percent FROM forecast_settings WHERE project_id = :p"
+            " AND organization_id = :o"
         ),
         {"p": project_id, "o": org},
     )
@@ -128,16 +140,9 @@ async def load(
         Status(
             "restricted_cash",
             "current",
-            "No restriction is configured." if percent is None else "Configured by the project.",
+            "No restriction is configured." if not percent else "Configured by the project.",
         )
     )
-    for source, why in (
-        ("purchase_orders", "Purchase and work orders are not connected."),
-        ("running_account_bills", "Certified bills are not connected."),
-        ("vendor_payments", "Vendor payments are not connected."),
-        ("payroll", "Payroll and contract labour are not connected."),
-    ):
-        out.statuses.append(Status(source, "missing", why))
     return out
 
 
@@ -457,15 +462,33 @@ async def _refunds(
     rows = (
         await session.execute(
             text(
-                "SELECT id, amount, status, updated_at FROM refund_requests WHERE project_id = :p"
+                "SELECT id, settlement_id, amount, status, updated_at FROM refund_requests WHERE project_id = :p"
                 " AND organization_id = :o AND status IN ('approved', 'settled', 'reconciled')"
             ),
             {"p": project_id, "o": org},
         )
     ).all()
+    recorded = [
+        (x.settlement_id, Decimal(x.amount))
+        for x in (
+            await session.execute(
+                text(
+                    "SELECT settlement_id, amount FROM expenses WHERE project_id = :p AND organization_id = :o"
+                    " AND voided_at IS NULL AND origin = 'refund'"
+                ),
+                {"p": project_id, "o": org},
+            )
+        ).all()
+    ]
+    counted_twice = 0
     for r in rows:
         paid = r.status in ("settled", "reconciled")
         when: datetime = r.updated_at
+        key = (r.settlement_id, Decimal(r.amount))
+        if paid and key in recorded:
+            recorded.remove(key)  # already an expense of the refund head: paid cash counted once
+            counted_twice += 1
+            continue
         out.obligations.append(
             Obligation(
                 id=r.id,
@@ -478,9 +501,18 @@ async def _refunds(
                 expected_on=None if paid else as_of,
                 explanation="refund " + ("paid" if paid else "approved, not yet paid"),
                 is_cash=paid,
+                category="actual" if paid else "approved",
             )
         )
-    out.statuses.append(Status("refunds", "current"))
+    out.statuses.append(
+        Status(
+            "refunds",
+            "current",
+            f"{counted_twice} settled refund(s) are already expenses of the refund head and are counted once."
+            if counted_twice
+            else None,
+        )
+    )
 
 
 async def _actual_outflows(
@@ -490,6 +522,7 @@ async def _actual_outflows(
     since: date,
     as_of: date,
     out: Loaded,
+    skip: set[uuid.UUID] | None = None,
 ) -> None:
     """Expenses and the marketing log, as paid. The Finance reports already count both, so each is
     read once here and nowhere else."""
@@ -504,7 +537,11 @@ async def _actual_outflows(
             {"p": project_id, "o": org, "a": since, "z": as_of},
         )
     ).all()
+    skipped = 0
     for e in rows:
+        if skip and e.id in skip:
+            skipped += 1  # the same cash as a contractor payment, counted there
+            continue
         out.obligations.append(
             Obligation(
                 id=e.id,
@@ -541,7 +578,15 @@ async def _actual_outflows(
                 is_cash=True,
             )
         )
-    out.statuses.append(Status("expenses", "current"))
+    out.statuses.append(
+        Status(
+            "expenses",
+            "current",
+            f"{skipped} expense(s) are the same cash as a contractor payment and are counted once."
+            if skipped
+            else None,
+        )
+    )
     out.statuses.append(Status("marketing_spend", "current"))
 
 

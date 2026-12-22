@@ -34,12 +34,13 @@ from app.modules.planhub.idempotency import Idempotency, Stored
 from app.modules.planhub.models import PlanningFile
 from app.modules.planhub.support import require_project
 
-Purpose = Literal["import_xlsx", "payment_proof", "settlement_evidence"]
+Purpose = Literal["import_xlsx", "payment_proof", "settlement_evidence", "dispute_evidence"]
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ALLOWED: dict[str, frozenset[str]] = {
     "import_xlsx": frozenset({XLSX}),
     "payment_proof": frozenset({"application/pdf", "image/png", "image/jpeg"}),
     "settlement_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
+    "dispute_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
     "export": frozenset({XLSX, "application/pdf"}),
 }
 # who may put a file of this purpose in, and who may read it back
@@ -47,11 +48,13 @@ UPLOAD_PERMISSION = {
     "import_xlsx": "planning:import",
     "payment_proof": "payment_evidence:create",
     "settlement_evidence": "payment_evidence:action",
+    "dispute_evidence": "collections:action",
 }
 READ_PERMISSION = {
     "import_xlsx": "planning:import",
     "payment_proof": "payment_evidence:view",
     "settlement_evidence": "payment_evidence:view",
+    "dispute_evidence": "collections:view",
     "export": "planning:export",
 }
 MAX_ZIP_ENTRIES = 2000

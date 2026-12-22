@@ -119,6 +119,22 @@ async def get_forecast_job(
     return await service.get_job(caller, project_id, job_id)
 
 
+@router.get(
+    "/cashflow-forecasts/latest",
+    response_model=c.Forecast,
+    operation_id="getLatestForecast",
+    tags=["rc3"],
+)
+async def get_latest_forecast(
+    project_id: uuid.UUID,
+    service: Service,
+    caller: Annotated[ModuleCaller, View],
+    scenario_id: uuid.UUID | None = None,
+) -> c.Forecast:
+    """RC3: the newest forecast of the project (or one scenario); no id to remember."""
+    return await service.latest_forecast(caller, project_id, scenario_id)
+
+
 @router.get("/cashflow-forecasts/{id}", response_model=c.Forecast, operation_id="getForecast")
 async def get_forecast(
     project_id: uuid.UUID,
@@ -206,3 +222,132 @@ async def financial_health(
     caller: Annotated[ModuleCaller, View],
 ) -> c.Health:
     return await service.health(caller, project_id, forecast_id)
+
+
+# --- RC3: outflows, runs and the consolidated forecast ------------------------------------------
+
+from app.modules.forecast.rc3 import (  # noqa: E402
+    Consolidated,
+    ForecastRunPage,
+    ForecastSettingsOut,
+    ForecastSettingsPatch,
+    OutflowEntryPage,
+    OutflowSummary,
+    Rc3Forecast,
+    Rc3Settings,
+)
+
+
+def _rc3(session: SessionDep) -> Rc3Forecast:
+    return Rc3Forecast(session)
+
+
+Rc3 = Annotated[Rc3Forecast, Depends(_rc3)]
+rc3_router = APIRouter(tags=["rc3"], responses=STANDARD_ERRORS)
+
+
+@router.get(
+    "/cashflow-forecasts/{id}/outflows",
+    response_model=OutflowSummary,
+    operation_id="getOutflowSummary",
+    tags=["rc3"],
+)
+async def get_outflow_summary(
+    project_id: uuid.UUID, id: uuid.UUID, service: Rc3, caller: Annotated[ModuleCaller, View]
+) -> OutflowSummary:
+    """RC3: outflows by how far each has got (planned to cleared), per source, with completeness."""
+    return await service.outflows(caller, project_id, id)
+
+
+@router.get(
+    "/cashflow-forecasts/{id}/outflow-entries",
+    response_model=OutflowEntryPage,
+    operation_id="listOutflowEntries",
+    tags=["rc3"],
+)
+async def list_outflow_entries(
+    project_id: uuid.UUID,
+    id: uuid.UUID,
+    service: Rc3,
+    caller: Annotated[ModuleCaller, View],
+    cursor: Cursor = None,
+    limit: Limit = 50,
+    source_type: str | None = None,
+    source_id: uuid.UUID | None = None,
+    category: str | None = None,
+    basis: str | None = None,
+) -> OutflowEntryPage:
+    return await service.outflow_entries(
+        caller,
+        project_id,
+        id,
+        cursor=cursor,
+        limit=limit,
+        source_type=source_type,
+        source_id=source_id,
+        category=category,
+        basis=basis,
+    )
+
+
+@router.get(
+    "/cashflow-forecast-runs",
+    response_model=ForecastRunPage,
+    operation_id="listForecastRuns",
+    tags=["rc3"],
+)
+async def list_forecast_runs(
+    project_id: uuid.UUID,
+    service: Rc3,
+    caller: Annotated[ModuleCaller, View],
+    cursor: Cursor = None,
+    limit: Limit = 50,
+    scenario_id: uuid.UUID | None = None,
+) -> ForecastRunPage:
+    return await service.runs(
+        caller, project_id, cursor=cursor, limit=limit, scenario_id=scenario_id
+    )
+
+
+@rc3_router.get(
+    "/cashflow-consolidated", response_model=Consolidated, operation_id="getConsolidatedForecast"
+)
+async def get_consolidated(
+    service: Rc3, caller: Annotated[ModuleCaller, View], scenario_kind: str = "baseline"
+) -> Consolidated:
+    return await service.consolidated(caller, scenario_kind=scenario_kind)
+
+
+def _settings(session: SessionDep) -> Rc3Settings:
+    return Rc3Settings(session)
+
+
+SettingsSvc = Annotated[Rc3Settings, Depends(_settings)]
+
+
+@router.get(
+    "/forecast-settings",
+    response_model=ForecastSettingsOut,
+    operation_id="getForecastSettings",
+    tags=["rc3"],
+)
+async def get_forecast_settings(
+    project_id: uuid.UUID, service: SettingsSvc, caller: Annotated[ModuleCaller, View]
+) -> ForecastSettingsOut:
+    return await service.get(caller, project_id)
+
+
+@router.patch(
+    "/forecast-settings",
+    response_model=ForecastSettingsOut,
+    operation_id="updateForecastSettings",
+    tags=["rc3"],
+)
+async def update_forecast_settings(
+    project_id: uuid.UUID,
+    body: ForecastSettingsPatch,
+    service: SettingsSvc,
+    caller: Annotated[ModuleCaller, Edit],
+    idempotency_key: IdemKey = None,
+) -> JSONResponse:
+    return respond(await service.update(caller, project_id, body, idempotency_key))

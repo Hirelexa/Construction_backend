@@ -55,6 +55,8 @@ class Obligation:
     cohort: date | None = None
     # A line that is cash already (a receipt) is actual by itself: it has no "remaining".
     is_cash: bool = False
+    # Outflows: how far the money has got (planned ... scheduled, overdue).
+    category: str | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,7 @@ class Entry:
     explanation: str
     basis: Basis
     cohort: date | None
+    category: str | None = None
 
 
 def _entry_id(forecast_id: uuid.UUID, obligation: uuid.UUID, basis: str) -> uuid.UUID:
@@ -115,7 +118,7 @@ def entries_of(
                     remaining=Decimal("0.00"),
                     explanation=ob.explanation,
                     basis="actual",
-                    **common,  # type: ignore[arg-type]
+                    **{**common, "category": "actual"},  # type: ignore[arg-type]
                 )
             )
             continue
@@ -129,7 +132,7 @@ def entries_of(
                     remaining=money(remaining),
                     explanation=ob.explanation or "settled",
                     basis="actual",
-                    **common,  # type: ignore[arg-type]
+                    **{**common, "category": "actual"},  # type: ignore[arg-type]
                 )
             )
         if remaining > 0:
@@ -149,7 +152,10 @@ def entries_of(
                     remaining=money(remaining),
                     explanation=ob.explanation,
                     basis=basis,
-                    **common,  # type: ignore[arg-type]
+                    **{
+                        **common,
+                        "category": ob.category or ("planned" if ob.direction == "out" else None),
+                    },  # type: ignore[arg-type]
                 )
             )
     return out

@@ -1,0 +1,1712 @@
+{
+ "components": {
+  "schemas": {
+   "CategoryAmounts": {
+    "additionalProperties": false,
+    "properties": {
+     "actual": {
+      "title": "Actual",
+      "type": "string"
+     },
+     "approved": {
+      "title": "Approved",
+      "type": "string"
+     },
+     "certified": {
+      "title": "Certified",
+      "type": "string"
+     },
+     "committed": {
+      "title": "Committed",
+      "type": "string"
+     },
+     "overdue": {
+      "title": "Overdue",
+      "type": "string"
+     },
+     "planned": {
+      "title": "Planned",
+      "type": "string"
+     },
+     "scheduled": {
+      "title": "Scheduled",
+      "type": "string"
+     }
+    },
+    "required": [
+     "planned",
+     "committed",
+     "certified",
+     "approved",
+     "scheduled",
+     "overdue",
+     "actual"
+    ],
+    "title": "CategoryAmounts",
+    "type": "object"
+   },
+   "Consolidated": {
+    "additionalProperties": false,
+    "properties": {
+     "completeness": {
+      "title": "Completeness",
+      "type": "string"
+     },
+     "different_grain": {
+      "items": {
+       "format": "uuid",
+       "type": "string"
+      },
+      "title": "Different Grain",
+      "type": "array"
+     },
+     "grain": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Grain"
+     },
+     "periods": {
+      "items": {
+       "$ref": "#/components/schemas/ConsolidatedPeriod"
+      },
+      "title": "Periods",
+      "type": "array"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/ConsolidatedProject"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "scenario_kind": {
+      "title": "Scenario Kind",
+      "type": "string"
+     },
+     "without_forecast": {
+      "items": {
+       "format": "uuid",
+       "type": "string"
+      },
+      "title": "Without Forecast",
+      "type": "array"
+     }
+    },
+    "required": [
+     "scenario_kind",
+     "grain",
+     "completeness",
+     "projects",
+     "without_forecast",
+     "different_grain",
+     "periods"
+    ],
+    "title": "Consolidated",
+    "type": "object"
+   },
+   "ConsolidatedPeriod": {
+    "additionalProperties": false,
+    "properties": {
+     "closing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Closing"
+     },
+     "end": {
+      "format": "date",
+      "title": "End",
+      "type": "string"
+     },
+     "incomplete": {
+      "title": "Incomplete",
+      "type": "boolean"
+     },
+     "net": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Net"
+     },
+     "opening": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Opening"
+     },
+     "projects": {
+      "title": "Projects",
+      "type": "integer"
+     },
+     "start": {
+      "format": "date",
+      "title": "Start",
+      "type": "string"
+     },
+     "total_in": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total In"
+     },
+     "total_out": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total Out"
+     }
+    },
+    "required": [
+     "start",
+     "end",
+     "projects",
+     "opening",
+     "total_in",
+     "total_out",
+     "net",
+     "closing",
+     "incomplete"
+    ],
+    "title": "ConsolidatedPeriod",
+    "type": "object"
+   },
+   "ConsolidatedProject": {
+    "additionalProperties": false,
+    "properties": {
+     "closing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Closing"
+     },
+     "completeness": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Completeness"
+     },
+     "computed_at": {
+      "format": "date-time",
+      "title": "Computed At",
+      "type": "string"
+     },
+     "first_breach": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "First Breach"
+     },
+     "forecast_id": {
+      "format": "uuid",
+      "title": "Forecast Id",
+      "type": "string"
+     },
+     "opening": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Opening"
+     },
+     "project_id": {
+      "format": "uuid",
+      "title": "Project Id",
+      "type": "string"
+     },
+     "project_name": {
+      "title": "Project Name",
+      "type": "string"
+     },
+     "stale": {
+      "title": "Stale",
+      "type": "boolean"
+     },
+     "total_in": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total In"
+     },
+     "total_out": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total Out"
+     }
+    },
+    "required": [
+     "project_id",
+     "project_name",
+     "forecast_id",
+     "computed_at",
+     "completeness",
+     "stale",
+     "opening",
+     "total_in",
+     "total_out",
+     "closing",
+     "first_breach"
+    ],
+    "title": "ConsolidatedProject",
+    "type": "object"
+   },
+   "ErrorBody": {
+    "properties": {
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "details": {
+      "anyOf": [
+       {
+        "items": {
+         "additionalProperties": true,
+         "type": "object"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Details"
+     },
+     "message": {
+      "title": "Message",
+      "type": "string"
+     },
+     "request_id": {
+      "title": "Request Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "message",
+     "request_id"
+    ],
+    "title": "ErrorBody",
+    "type": "object"
+   },
+   "ErrorResponse": {
+    "description": "OpenAPI model for error responses.",
+    "properties": {
+     "error": {
+      "$ref": "#/components/schemas/ErrorBody"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "title": "ErrorResponse",
+    "type": "object"
+   },
+   "FeedStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "dependency_missing": {
+      "title": "Dependency Missing",
+      "type": "boolean"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
+     },
+     "source": {
+      "title": "Source",
+      "type": "string"
+     },
+     "status": {
+      "title": "Status",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "status",
+     "reason",
+     "dependency_missing"
+    ],
+    "title": "FeedStatus",
+    "type": "object"
+   },
+   "ForecastRun": {
+    "additionalProperties": false,
+    "properties": {
+     "as_of": {
+      "format": "date",
+      "title": "As Of",
+      "type": "string"
+     },
+     "closing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Closing"
+     },
+     "completeness": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Completeness"
+     },
+     "computed_at": {
+      "format": "date-time",
+      "title": "Computed At",
+      "type": "string"
+     },
+     "forecast_id": {
+      "format": "uuid",
+      "title": "Forecast Id",
+      "type": "string"
+     },
+     "job_sequence": {
+      "title": "Job Sequence",
+      "type": "integer"
+     },
+     "scenario_id": {
+      "format": "uuid",
+      "title": "Scenario Id",
+      "type": "string"
+     },
+     "stale": {
+      "title": "Stale",
+      "type": "boolean"
+     },
+     "total_in": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total In"
+     },
+     "total_out": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Total Out"
+     }
+    },
+    "required": [
+     "forecast_id",
+     "scenario_id",
+     "computed_at",
+     "as_of",
+     "job_sequence",
+     "completeness",
+     "total_in",
+     "total_out",
+     "closing",
+     "stale"
+    ],
+    "title": "ForecastRun",
+    "type": "object"
+   },
+   "ForecastRunPage": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/ForecastRun"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_cursor": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Cursor"
+     }
+    },
+    "required": [
+     "items",
+     "next_cursor"
+    ],
+    "title": "ForecastRunPage",
+    "type": "object"
+   },
+   "ForecastSettingsOut": {
+    "additionalProperties": false,
+    "properties": {
+     "contractor_payment_days": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contractor Payment Days"
+     },
+     "project_id": {
+      "format": "uuid",
+      "title": "Project Id",
+      "type": "string"
+     },
+     "restricted_cash_percent": {
+      "title": "Restricted Cash Percent",
+      "type": "string"
+     },
+     "saved": {
+      "title": "Saved",
+      "type": "boolean"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project_id",
+     "version",
+     "contractor_payment_days",
+     "restricted_cash_percent",
+     "saved"
+    ],
+    "title": "ForecastSettingsOut",
+    "type": "object"
+   },
+   "ForecastSettingsPatch": {
+    "additionalProperties": false,
+    "properties": {
+     "clear_contractor_payment_days": {
+      "default": false,
+      "title": "Clear Contractor Payment Days",
+      "type": "boolean"
+     },
+     "contractor_payment_days": {
+      "anyOf": [
+       {
+        "maximum": 365.0,
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contractor Payment Days"
+     },
+     "expected_version": {
+      "minimum": 1.0,
+      "title": "Expected Version",
+      "type": "integer"
+     },
+     "restricted_cash_percent": {
+      "anyOf": [
+       {
+        "maximum": 100.0,
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Restricted Cash Percent"
+     }
+    },
+    "required": [
+     "expected_version"
+    ],
+    "title": "ForecastSettingsPatch",
+    "type": "object"
+   },
+   "Measures": {
+    "additionalProperties": false,
+    "properties": {
+     "actual_in": {
+      "title": "Actual In",
+      "type": "string"
+     },
+     "actual_out": {
+      "title": "Actual Out",
+      "type": "string"
+     },
+     "closing": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Closing"
+     },
+     "committed_out": {
+      "title": "Committed Out",
+      "type": "string"
+     },
+     "expected_in": {
+      "title": "Expected In",
+      "type": "string"
+     },
+     "opening": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Opening"
+     },
+     "projected_out": {
+      "title": "Projected Out",
+      "type": "string"
+     },
+     "reconciles": {
+      "title": "Reconciles",
+      "type": "boolean"
+     },
+     "unscheduled_out": {
+      "title": "Unscheduled Out",
+      "type": "string"
+     }
+    },
+    "required": [
+     "opening",
+     "actual_in",
+     "expected_in",
+     "actual_out",
+     "committed_out",
+     "projected_out",
+     "unscheduled_out",
+     "closing",
+     "reconciles"
+    ],
+    "title": "Measures",
+    "type": "object"
+   },
+   "OutflowEntry": {
+    "additionalProperties": false,
+    "properties": {
+     "actual_on": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Actual On"
+     },
+     "amount": {
+      "title": "Amount",
+      "type": "string"
+     },
+     "basis": {
+      "title": "Basis",
+      "type": "string"
+     },
+     "category": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Category"
+     },
+     "contract_due_on": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contract Due On"
+     },
+     "expected_on": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected On"
+     },
+     "explanation": {
+      "title": "Explanation",
+      "type": "string"
+     },
+     "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+     },
+     "remaining": {
+      "title": "Remaining",
+      "type": "string"
+     },
+     "source_id": {
+      "format": "uuid",
+      "title": "Source Id",
+      "type": "string"
+     },
+     "source_type": {
+      "title": "Source Type",
+      "type": "string"
+     },
+     "source_version": {
+      "title": "Source Version",
+      "type": "integer"
+     },
+     "stage": {
+      "title": "Stage",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "source_type",
+     "source_id",
+     "source_version",
+     "stage",
+     "category",
+     "basis",
+     "amount",
+     "remaining",
+     "contract_due_on",
+     "expected_on",
+     "actual_on",
+     "explanation"
+    ],
+    "title": "OutflowEntry",
+    "type": "object"
+   },
+   "OutflowEntryPage": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/OutflowEntry"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_cursor": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Cursor"
+     }
+    },
+    "required": [
+     "items",
+     "next_cursor"
+    ],
+    "title": "OutflowEntryPage",
+    "type": "object"
+   },
+   "OutflowSource": {
+    "additionalProperties": false,
+    "properties": {
+     "entries": {
+      "title": "Entries",
+      "type": "integer"
+     },
+     "feed": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Feed"
+     },
+     "in_range": {
+      "$ref": "#/components/schemas/CategoryAmounts"
+     },
+     "outside_range": {
+      "title": "Outside Range",
+      "type": "string"
+     },
+     "source_type": {
+      "title": "Source Type",
+      "type": "string"
+     },
+     "stage": {
+      "title": "Stage",
+      "type": "string"
+     },
+     "unscheduled": {
+      "title": "Unscheduled",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source_type",
+     "feed",
+     "stage",
+     "in_range",
+     "unscheduled",
+     "outside_range",
+     "entries"
+    ],
+    "title": "OutflowSource",
+    "type": "object"
+   },
+   "OutflowSummary": {
+    "additionalProperties": false,
+    "properties": {
+     "completeness": {
+      "title": "Completeness",
+      "type": "string"
+     },
+     "feeds": {
+      "items": {
+       "$ref": "#/components/schemas/FeedStatus"
+      },
+      "title": "Feeds",
+      "type": "array"
+     },
+     "forecast_id": {
+      "format": "uuid",
+      "title": "Forecast Id",
+      "type": "string"
+     },
+     "measures": {
+      "$ref": "#/components/schemas/Measures"
+     },
+     "missing_dependencies": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Missing Dependencies",
+      "type": "array"
+     },
+     "partial_sources": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Partial Sources",
+      "type": "array"
+     },
+     "project_id": {
+      "format": "uuid",
+      "title": "Project Id",
+      "type": "string"
+     },
+     "shortage": {
+      "$ref": "#/components/schemas/Shortage"
+     },
+     "sources": {
+      "items": {
+       "$ref": "#/components/schemas/OutflowSource"
+      },
+      "title": "Sources",
+      "type": "array"
+     },
+     "totals": {
+      "$ref": "#/components/schemas/CategoryAmounts"
+     }
+    },
+    "required": [
+     "forecast_id",
+     "project_id",
+     "completeness",
+     "missing_dependencies",
+     "partial_sources",
+     "feeds",
+     "sources",
+     "totals",
+     "measures",
+     "shortage"
+    ],
+    "title": "OutflowSummary",
+    "type": "object"
+   },
+   "Shortage": {
+    "additionalProperties": false,
+    "properties": {
+     "first_breach": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "First Breach"
+     },
+     "minimum_available": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Minimum Available"
+     },
+     "peak_gap": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Peak Gap"
+     }
+    },
+    "required": [
+     "first_breach",
+     "peak_gap",
+     "minimum_available"
+    ],
+    "title": "Shortage",
+    "type": "object"
+   }
+  }
+ },
+ "info": {
+  "description": "Operations added for cash flow outflows: outflows by stage of commitment, forecast runs, forecast settings and the consolidated forecast. RC2 and RC3 are unchanged.",
+  "title": "Bonsai SP-CF RC3.1 outflow extensions (additive to RC2 and RC3)",
+  "version": "1.0.0-rc.3.1"
+ },
+ "openapi": "3.1.0",
+ "paths": {
+  "/api/v1/cashflow-consolidated": {
+   "get": {
+    "operationId": "getConsolidatedForecast",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "scenario_kind",
+      "required": false,
+      "schema": {
+       "default": "baseline",
+       "title": "Scenario Kind",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Consolidated"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Consolidated",
+    "tags": [
+     "rc3"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/cashflow-forecast-runs": {
+   "get": {
+    "operationId": "listForecastRuns",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 300,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Cursor"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "scenario_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Scenario Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ForecastRunPage"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Forecast Runs",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/cashflow-forecasts/{id}/outflow-entries": {
+   "get": {
+    "operationId": "listOutflowEntries",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 300,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Cursor"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "source_type",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Source Type"
+      }
+     },
+     {
+      "in": "query",
+      "name": "source_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "format": "uuid",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Source Id"
+      }
+     },
+     {
+      "in": "query",
+      "name": "category",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Category"
+      }
+     },
+     {
+      "in": "query",
+      "name": "basis",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Basis"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OutflowEntryPage"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "List Outflow Entries",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/cashflow-forecasts/{id}/outflows": {
+   "get": {
+    "description": "RC3: outflows by how far each has got (planned to cleared), per source, with completeness.",
+    "operationId": "getOutflowSummary",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OutflowSummary"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Outflow Summary",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   }
+  },
+  "/api/v1/projects/{project_id}/forecast-settings": {
+   "get": {
+    "operationId": "getForecastSettings",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ForecastSettingsOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Get Forecast Settings",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   },
+   "patch": {
+    "operationId": "updateForecastSettings",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Project Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "minLength": 8,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ForecastSettingsPatch"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ForecastSettingsOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unauthorized"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Forbidden"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Not Found"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Conflict"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "Unprocessable Content"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Update Forecast Settings",
+    "tags": [
+     "forecast",
+     "rc3"
+    ]
+   }
+  }
+ }
+}

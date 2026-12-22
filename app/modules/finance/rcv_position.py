@@ -487,6 +487,56 @@ class PositionService:
         if known is None:
             raise UnprocessableError("The owner is not in this organization.")
 
+    async def create_row(
+        self, caller: ModuleCaller, project_id: uuid.UUID, body: c.FollowupCreate
+    ) -> CollectionFollowup:
+        """One follow-up, inside the caller's transaction (also used by the receivables import)."""
+        org = caller.organization_id
+        invoice = (
+            await self.session.execute(
+                text(
+                    "SELECT id, total_amount, received_amount FROM invoices WHERE id = :i"
+                    " AND project_id = :p AND organization_id = :o AND voided_at IS NULL"
+                ),
+                {"i": body.invoice_id, "p": project_id, "o": org},
+            )
+        ).first()
+        if invoice is None:
+            raise NotFoundError("Invoice not found.")
+        if invoice.received_amount >= invoice.total_amount:
+            raise ConflictError("The invoice is paid; there is nothing to follow up.")
+        await self._owner(org, body.owner_id)
+        row = CollectionFollowup(
+            organization_id=org,
+            project_id=project_id,
+            invoice_id=body.invoice_id,
+            owner_id=body.owner_id,
+            promise_on=body.promise_on,
+            next_on=body.next_on,
+            reason=body.reason,
+            created_by=caller.context.actor_id,
+        )
+        self.session.add(row)
+        try:
+            await self.session.flush()
+        except Exception as exc:
+            if "uq_collection_followups_live" in str(exc):
+                raise ConflictError("This invoice already has a follow-up in progress.") from exc
+            raise
+        add_audit(
+            self.session,
+            caller.context,
+            caller.client,
+            project_id=project_id,
+            source_type=SOURCE,
+            source_id=row.id,
+            source_version=row.version,
+            action="opened",
+            reason=body.reason[:300],
+        )
+        await self.session.flush()
+        return row
+
     async def create(
         self,
         caller: ModuleCaller,
@@ -498,52 +548,7 @@ class PositionService:
         await require_project(self.session, org, project_id)
 
         async def work() -> tuple[int, c.Followup]:
-            invoice = (
-                await self.session.execute(
-                    text(
-                        "SELECT id, total_amount, received_amount FROM invoices WHERE id = :i"
-                        " AND project_id = :p AND organization_id = :o AND voided_at IS NULL"
-                    ),
-                    {"i": body.invoice_id, "p": project_id, "o": org},
-                )
-            ).first()
-            if invoice is None:
-                raise NotFoundError("Invoice not found.")
-            if invoice.received_amount >= invoice.total_amount:
-                raise ConflictError("The invoice is paid; there is nothing to follow up.")
-            await self._owner(org, body.owner_id)
-            row = CollectionFollowup(
-                organization_id=org,
-                project_id=project_id,
-                invoice_id=body.invoice_id,
-                owner_id=body.owner_id,
-                promise_on=body.promise_on,
-                next_on=body.next_on,
-                reason=body.reason,
-                created_by=caller.context.actor_id,
-            )
-            self.session.add(row)
-            try:
-                await self.session.flush()
-            except Exception as exc:
-                if "uq_collection_followups_live" in str(exc):
-                    raise ConflictError(
-                        "This invoice already has a follow-up in progress."
-                    ) from exc
-                raise
-            add_audit(
-                self.session,
-                caller.context,
-                caller.client,
-                project_id=project_id,
-                source_type=SOURCE,
-                source_id=row.id,
-                source_version=row.version,
-                action="opened",
-                reason=body.reason[:300],
-            )
-            await self.session.flush()
-            return 201, await self.dto(row)
+            return 201, await self.dto(await self.create_row(caller, project_id, body))
 
         return await self.idem.run(
             organization_id=org,

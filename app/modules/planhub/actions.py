@@ -33,20 +33,31 @@ KINDS = {
     "payment_verification": (
         "payment_evidence:verify",
         "Verify a payment proof",
-        "/finance/payments",
+        "/crm/finance/payments",
     ),
-    "refund_approval": ("refunds:approve", "Decide a refund request", "/finance/refunds"),
+    "refund_approval": (
+        "refunds:approve",
+        "Decide a refund request",
+        "/crm/finance/payments?tab=refunds",
+    ),
     "certificate_review": (
         "certification:certify",
         "Review a construction certificate",
-        "/milestones/billing",
+        "/crm/milestones?tab=billing",
     ),
     "collection_overdue": (
         "collections:action",
         "Follow up an overdue demand",
-        "/finance/collections",
+        "/crm/finance/payments?tab=followups",
     ),
 }
+
+
+def deep_link(kind: str, base: str, source_id: uuid.UUID) -> str:
+    """The screen's own route, with the record to open (the app's routes, not module paths)."""
+    if kind == "sales_plan_review":
+        return f"{base}/{source_id}"  # /crm/sales/planning/:planId
+    return f"{base}{'&' if '?' in base else '?'}focus={source_id}"
 
 
 async def reviewer_for(
@@ -76,7 +87,8 @@ async def open_action(
     severity: str = "warning",
 ) -> PlanningException:
     """Create (or reopen) the one action for this source, assign it and tell the assignee."""
-    permission, title, link = KINDS[kind]
+    permission, title, base = KINDS[kind]
+    link = deep_link(kind, base, source_id)
     owner = await reviewer_for(session, organization_id, permission, not_user=requested_by)
     due = (today or datetime.now(UTC)).date() + timedelta(days=DEFAULT_DUE_DAYS)
     row = await raise_issue(
@@ -158,7 +170,7 @@ async def escalate_overdue(session: AsyncSession, *, limit: int = 200) -> int:
                 kind="action_escalated",
                 title="An action is overdue",
                 body=row.message[:280],
-                link="/planning/actions",
+                link="/crm/action-center",
                 project_id=row.project_id,
                 dedupe_key=f"escalated:{row.id}",
             )
