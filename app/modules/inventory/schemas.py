@@ -224,18 +224,77 @@ class SiteRoadOut(BaseModel):
     width_m: Decimal
 
 
+ShapeKind = Literal["boundary", "amenity"]
+ShapeCategory = Literal["park", "court", "pool", "play", "parking", "utility", "other"]
+Corner = tuple[Metres, Metres]
+
+
+def _crosses(a: Corner, b: Corner, c: Corner, d: Corner) -> bool:
+    """Whether the segment a-b crosses the segment c-d (touching at a shared corner is fine)."""
+
+    def side(p: Corner, q: Corner, r: Corner) -> int:
+        cross = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        return (cross > 0) - (cross < 0)
+
+    return side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
+
+
+class ShapePlace(Strict):
+    """A shape drawn on the site plan: the boundary wall, or an amenity with the name it is given
+    (\"Basketball court\") and the corners in order, in metres."""
+
+    kind: ShapeKind
+    category: ShapeCategory = "other"
+    name: Name60
+    points: Annotated[list[Corner], Field(min_length=3, max_length=60)]
+
+    @model_validator(mode="after")
+    def _a_real_shape(self) -> Self:
+        cents = Decimal("0.01")
+        self.points = [(x.quantize(cents), y.quantize(cents)) for x, y in self.points]
+        pts = self.points
+        n = len(pts)
+        if any(pts[i] == pts[(i + 1) % n] for i in range(n)):
+            raise ValueError("Two corners of a shape are in the same place")
+        area = sum(
+            pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n)
+        )
+        if area == 0:
+            raise ValueError("A shape needs an area")
+        for i in range(n):
+            for j in range(i + 1, n):
+                if j == i + 1 or (i == 0 and j == n - 1):
+                    continue
+                if _crosses(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n]):
+                    raise ValueError("The sides of a shape cross each other")
+        return self
+
+
+class SiteShapeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    kind: str
+    category: str
+    name: str
+    points: list[tuple[Decimal, Decimal]]
+
+
 class SiteLayoutSet(Strict):
     """The site plan of the project: where its buildings stand and its roads, saved together.
 
-    With no ``roads`` the roads are left as they are; with a list, it becomes the roads of the
-    project.
+    With no ``roads`` (or ``shapes``) these are left as they are; with a list, it becomes the roads
+    (or the boundary and amenities) of the project.
     """
 
     towers: Annotated[list[TowerPlace], Field(min_length=1, max_length=200)]
     roads: Annotated[list[RoadPlace], Field(max_length=200)] | None = None
+    # The wall round the project (at most one) and its amenities; None leaves them as they are.
+    shapes: Annotated[list[ShapePlace], Field(max_length=200)] | None = None
 
     @model_validator(mode="after")
     def _once_each(self) -> Self:
+        if self.shapes and sum(s.kind == "boundary" for s in self.shapes) > 1:
+            raise ValueError("A project has one boundary")
         ids = [t.tower_id for t in self.towers]
         if len(set(ids)) != len(ids):
             raise ValueError("A building appears more than once")
@@ -322,6 +381,7 @@ class StructureOut(BaseModel):
     parking_summary: list[ParkingLevelOut]
     floor_facilities: list[FloorFacilityOut] = []
     site_roads: list[SiteRoadOut] = []
+    site_shapes: list[SiteShapeOut] = []
 
 
 class ParkingPriceCreate(Strict):

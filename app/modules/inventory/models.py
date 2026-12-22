@@ -405,6 +405,43 @@ class SiteRoad(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     width_m: Mapped[Decimal] = mapped_column(Numeric(5, 2), server_default="6", default=6)
 
 
+SHAPE_CATEGORIES = ("park", "court", "pool", "play", "parking", "utility", "other")
+
+
+class SiteShape(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A drawn shape on the site plan, in metres from the middle of the site: the wall round the
+    project (``boundary``, at most one) or an amenity such as a park or a basketball court. The
+    corners are kept in order as a list of [x, y] pairs."""
+
+    __tablename__ = "site_shapes"
+    __table_args__ = (
+        CheckConstraint("kind IN ('boundary', 'amenity')", name="kind"),
+        CheckConstraint(
+            "category IN ('park', 'court', 'pool', 'play', 'parking', 'utility', 'other')",
+            name="category",
+        ),
+        Index(
+            "uq_site_shapes_boundary",
+            "project_id",
+            unique=True,
+            postgresql_where=text("kind = 'boundary'"),
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_site_shapes_project_id_projects",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(10))
+    category: Mapped[str] = mapped_column(String(10), server_default="other", default="other")
+    name: Mapped[str] = mapped_column(String(60))
+    points: Mapped[list[list[str]]] = mapped_column(JSONB)
+
+
 class ParkingArea(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "parking_areas"
     __table_args__ = (

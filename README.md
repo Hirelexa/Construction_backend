@@ -15,6 +15,11 @@ uv run python -m app.cli seed-dev        # local only: a demo organization and A
 uv run uvicorn app.main:create_app --factory --reload
 ```
 
+On Windows, start the API with `uv run python scripts/dev_server.py` (add `--reload` to restart on every change) instead of plain
+`uvicorn`. Python's default Windows event loop closes the listening port for good if a client drops a connection while it is being
+accepted (`WinError 64`): the process keeps running but the frontend says it cannot reach the server. The script runs uvicorn on the
+selector loop, which does not do that.
+
 Optional demo data, so every screen has something to show (local only; needs the API above running): 48 leads
 with repeat enquiries, spend, lists, segments, scoring, campaigns, templates, consents, a WhatsApp send to the
 local log and automations, in one project (created if missing). Running it twice changes nothing.

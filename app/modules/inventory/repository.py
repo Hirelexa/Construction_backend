@@ -37,6 +37,7 @@ from app.modules.inventory.models import (
     ParkingPriceOption,
     ParkingSlot,
     SiteRoad,
+    SiteShape,
     Tower,
     Unit,
     UnitHold,
@@ -348,6 +349,21 @@ class InventoryRepository:
             .order_by(SiteRoad.created_at, SiteRoad.id)
         )
         return result.all()
+
+    async def site_shapes(self, org: uuid.UUID, project: uuid.UUID) -> Sequence[SiteShape]:
+        result = await self.session.scalars(
+            select(SiteShape)
+            .where(SiteShape.organization_id == org, SiteShape.project_id == project)
+            .order_by(SiteShape.kind, SiteShape.created_at, SiteShape.id)
+        )
+        return result.all()
+
+    async def clear_site_shapes(self, org: uuid.UUID, project: uuid.UUID) -> None:
+        await self.session.execute(
+            delete(SiteShape).where(
+                SiteShape.organization_id == org, SiteShape.project_id == project
+            )
+        )
 
     async def clear_site_roads(self, org: uuid.UUID, project: uuid.UUID) -> None:
         await self.session.execute(
