@@ -1,11 +1,11 @@
 """design deliverable uploaded documents
 
 Additive: the stored file (key, name, type, size) of a design deliverable, next to its document
-link. Rollback: ``alembic downgrade 0121``.
+link. Rollback: ``alembic downgrade 0124``.
 
-Revision ID: 0122
-Revises: 0121
-Create Date: 2026-12-21 15:00:00.000000
+Revision ID: 0125
+Revises: 0124
+Create Date: 2026-12-22 13:00:00.000000
 """
 
 from collections.abc import Sequence
@@ -13,8 +13,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0122"
-down_revision: str | None = "0121"
+revision: str = "0125"
+down_revision: str | None = "0124"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
