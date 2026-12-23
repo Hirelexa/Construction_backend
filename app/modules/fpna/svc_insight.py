@@ -28,7 +28,7 @@ from app.modules.fpna.contract import (
     Rc4Review,
 )
 from app.modules.fpna.errors import InvalidTransitionError
-from app.modules.fpna.models import FpnaForecast, FpnaInsight, FpnaPlan
+from app.modules.fpna.models import FpnaForecast, FpnaInsight, FpnaPlan, FpnaPlanLine
 from app.modules.fpna.svc_forecast import ForecastMixin
 from app.modules.planhub.errors import StaleVersionError
 
@@ -413,6 +413,20 @@ class InsightMixin(ForecastMixin):
             scope="fpna.insight.analyse", key=idempotency_key, payload=body.model_dump(mode="json"), work=work,
         )  # fmt: skip
 
+    async def _insight_in_scope(self, row: FpnaInsight, allowed: frozenset[uuid.UUID]) -> bool:
+        """An insight belongs to a department only when it proposes a move of that department's budget
+        lines. One about the whole business (cash, borrowing) belongs to no single department."""
+        legs = (row.suggested or {}).get("legs") or []
+        if not legs:
+            return False
+        found = await self.session.execute(
+            select(FpnaPlanLine.plan_id, FpnaPlanLine.key, FpnaPlanLine.department_id).where(
+                FpnaPlanLine.plan_id.in_({uuid.UUID(str(x["plan_id"])) for x in legs})
+            )
+        )
+        dept = {(r.plan_id, r.key): r.department_id for r in found}
+        return all(dept.get((uuid.UUID(str(x["plan_id"])), x["line_key"])) in allowed for x in legs)
+
     async def rc4_list_insights(
         self,
         caller: ModuleCaller,
@@ -437,6 +451,9 @@ class InsightMixin(ForecastMixin):
                 self.keyset(stmt, FpnaInsight.created_at, FpnaInsight.id, cursor, limit)
             )
         )
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None:
+            rows = [r for r in rows if await self._insight_in_scope(r, limit_to)]
         return Rc4InsightPage(
             items=[self.insight_dto(r) for r in rows[:limit]],
             next_cursor=self.next_cursor(rows, limit),
@@ -454,6 +471,9 @@ class InsightMixin(ForecastMixin):
             )
         )
         if row is None:
+            raise NotFoundError("Insight not found.")
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None and not await self._insight_in_scope(row, limit_to):
             raise NotFoundError("Insight not found.")
         return self.insight_dto(row)
 
@@ -478,6 +498,9 @@ class InsightMixin(ForecastMixin):
                 .with_for_update()
             )
             if row is None:
+                raise NotFoundError("Insight not found.")
+            limit_to = await self.dept_scope(caller, project_id)
+            if limit_to is not None and not await self._insight_in_scope(row, limit_to):
                 raise NotFoundError("Insight not found.")
             if row.version != body.expected_version:
                 raise StaleVersionError

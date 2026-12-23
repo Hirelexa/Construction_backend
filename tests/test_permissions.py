@@ -215,14 +215,14 @@ SP_CF_KEYS = {
 FPNA_KEYS = {
     f"{module}:{action}"
     for module, actions in {
-        "fpna_access": ("view", "organization"),
+        "fpna_access": ("view", "organization", "all_departments"),
         "fpna_dashboard": ("view",),
         "fpna_budget": ("view", "edit", "submit", "act"),
         "fpna_transfer": ("view", "create", "submit", "act"),
         "fpna_revenue": ("view", "edit", "act"),
         "fpna_cash": ("view",),
         "fpna_debt": ("view", "create", "record", "act"),
-        "fpna_bank": ("view", "match", "act"),
+        "fpna_bank": ("view", "match", "submit", "assign", "act"),
         "fpna_reconcile": ("view", "resolve"),
         "fpna_forecast": ("view", "create", "run"),
         "fpna_insight": ("view", "run", "review"),

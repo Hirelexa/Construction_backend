@@ -230,7 +230,7 @@ class DebtMixin(MoveMixin):
                 schedule=[_row(r) for r in _rows_from_json(f.schedule or [])] if f.method == "custom" else None,
             ),
             drawn=calc.text(b["drawn"]), undrawn=calc.text(b["undrawn"]), principal_outstanding=calc.text(b["outstanding"]),
-            accrued_interest=calc.text(b["accrued_interest"]), actions=allowed_actions(f.status, caller.can("fpna_debt:act")),
+            accrued_interest=calc.text(b["accrued_interest"]), actions=allowed_actions(f.status, caller.can("fpna_debt:act"), submitted_by=f.submitted_by, actor=caller.context.actor_id),
         )  # fmt: skip
 
     async def rc4_create_facility(
@@ -393,7 +393,7 @@ class DebtMixin(MoveMixin):
                 expected_version=1, kind=e.kind, on=e.event_on, principal=calc.text(e.principal), interest=calc.text(e.interest),
                 fees=calc.text(e.fees), reference=e.reference, evidence_id=e.evidence_id, reverses_id=e.reverses_id, reason=e.reason,
             ),
-            cash_id=e.cash_id, actions=[a for a in allowed_actions(e.status, caller.can("fpna_debt:act")) if a != "activate"],
+            cash_id=e.cash_id, actions=[a for a in allowed_actions(e.status, caller.can("fpna_debt:act"), submitted_by=e.submitted_by, actor=caller.context.actor_id) if a != "activate"],
         )  # fmt: skip
 
     async def _check_event(

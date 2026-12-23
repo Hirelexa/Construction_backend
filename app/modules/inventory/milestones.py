@@ -182,8 +182,13 @@ class ApplyTemplateRequest(Strict):
     tower_id: uuid.UUID
     start_date: date | None = None
     replace_existing: bool = False
-    # Keep every step the tower has and add only the template's steps it lacks (safe to repeat).
-    add_missing: bool = False
+
+
+class AddMissingRequest(Strict):
+    """Keep every step the tower has and add only the template's steps it lacks (safe to repeat)."""
+
+    tower_id: uuid.UUID
+    start_date: date | None = None
 
 
 class ApplyTemplateOut(BaseModel):
@@ -853,6 +858,8 @@ class MilestoneService:
         project_id: uuid.UUID,
         template_id: uuid.UUID,
         data: ApplyTemplateRequest,
+        *,
+        add_missing: bool = False,
     ) -> ApplyTemplateOut:
         await self._tower(ctx, project_id, data.tower_id)
         org = ctx.organization.id
@@ -886,13 +893,13 @@ class MilestoneService:
                 .with_for_update()
             )
         )
-        if data.replace_existing and data.add_missing:
+        if data.replace_existing and add_missing:
             raise UnprocessableError("Choose add_missing or replace_existing, not both.")
         has_any = bool(existing_tower or existing_units)
-        if has_any and not (data.replace_existing or data.add_missing):
+        if has_any and not (data.replace_existing or add_missing):
             raise ConflictError(
-                "The tower already has milestones. Send add_missing=true to add only the steps it"
-                " lacks, or replace_existing=true to start again."
+                "The tower already has milestones. Use the add-missing call to add only the"
+                " steps it lacks, or replace_existing=true to start again."
             )
         if has_any and data.replace_existing:
             if any(
@@ -914,7 +921,7 @@ class MilestoneService:
             if linked is not None:
                 raise ConflictError(
                     "Some milestones are used by payment rules. Remove those rules first, or send"
-                    " add_missing=true to keep them and add what is missing."
+                    " the add-missing call to keep them and add what is missing."
                 )
             await self.session.execute(
                 delete(ConstructionMilestone).where(ConstructionMilestone.tower_id == data.tower_id)
@@ -1514,6 +1521,33 @@ async def apply_milestone_template(
     client: ClientDep,
 ) -> ApplyTemplateOut:
     return await service.apply_template(auth, client, project_id, template_id, data)
+
+
+@router.post(
+    "/milestone-templates/{template_id}/add-missing",
+    response_model=ApplyTemplateOut,
+    dependencies=[Manager],
+    operation_id="rc43AddMissingMilestones",
+    tags=["rc4_3"],
+    openapi_extra={"x-permission": "inventory:manage"},
+)
+async def add_missing_milestones(
+    project_id: uuid.UUID,
+    template_id: uuid.UUID,
+    data: AddMissingRequest,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> ApplyTemplateOut:
+    """RC4.3: add only the template's steps the tower lacks; repeating it adds nothing."""
+    return await service.apply_template(
+        auth,
+        client,
+        project_id,
+        template_id,
+        ApplyTemplateRequest(tower_id=data.tower_id, start_date=data.start_date),
+        add_missing=True,
+    )
 
 
 @router.get("/unit-milestones", response_model=list[UnitMilestoneOut], dependencies=[Reader])

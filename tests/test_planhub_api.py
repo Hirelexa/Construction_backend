@@ -71,7 +71,9 @@ async def test_access_lists_what_the_caller_may_use(
     assert {"sales_plans", "billing", "forecasts", "imports"} <= set(admin["available_features"])
     viewer = await ok(await call(api, "GET", fin.path("/planning-access"), VIEWER))
     assert viewer["permissions"]
-    assert all(p.endswith(":view") for p in viewer["permissions"])
+    assert all(
+        p.endswith(":view") or p == "fpna_access:all_departments" for p in viewer["permissions"]
+    )
     assert "imports" not in viewer["available_features"]
     assert (await call(api, "GET", fin.path("/planning-access"), inv.BETA)).status_code == 404
 

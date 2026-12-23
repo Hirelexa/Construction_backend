@@ -10,9 +10,9 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from app.core.errors import NotFoundError, UnprocessableError
+from app.core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.fpna import calc
 from app.modules.fpna.base import Stored, register
@@ -26,7 +26,13 @@ from app.modules.fpna.contract import (
     Rc4MovePreview,
 )
 from app.modules.fpna.errors import DuplicateSourceError, OverAllocatedError, PolicyMissingError
-from app.modules.fpna.models import FpnaAdjustment, FpnaAdjustmentLeg, FpnaInsight, FpnaPlan
+from app.modules.fpna.models import (
+    FpnaAdjustment,
+    FpnaAdjustmentLeg,
+    FpnaInsight,
+    FpnaPlan,
+    FpnaPlanLine,
+)
 from app.modules.fpna.svc_budget import BudgetMixin
 from app.modules.planhub.actions import close_action
 from app.modules.planhub.errors import StaleVersionError
@@ -37,6 +43,22 @@ SOURCE = "fpna_adjustment"
 
 
 class MoveMixin(BudgetMixin):
+    async def guard_leg_departments(
+        self, caller: ModuleCaller, project_id: uuid.UUID, legs: list[Rc4Leg]
+    ) -> None:
+        """A movement may only touch lines of the departments the caller manages."""
+        allowed = await self.dept_scope(caller, project_id)
+        if allowed is None or not legs:
+            return
+        found = await self.session.execute(
+            select(FpnaPlanLine.plan_id, FpnaPlanLine.key, FpnaPlanLine.department_id).where(
+                FpnaPlanLine.plan_id.in_({x.plan_id for x in legs})
+            )
+        )
+        dept = {(r.plan_id, r.key): r.department_id for r in found}
+        if any(dept.get((x.plan_id, x.line_key)) not in allowed for x in legs):
+            raise ForbiddenError("That budget line is for a department you do not manage.")
+
     def _legs_sum(self, legs: list[Rc4Leg]) -> Decimal:
         return sum((calc.dec(x.delta) for x in legs), Decimal(0))
 
@@ -168,6 +190,7 @@ class MoveMixin(BudgetMixin):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc4MovePreview]:
+            await self.guard_leg_departments(caller, project_id, body.legs)
             await self._check_insight(caller, project_id, body)
             rows, plans = await self._check_move(caller, project_id, body)
             before = [self.use_dto(*r) for r in rows]
@@ -223,6 +246,7 @@ class MoveMixin(BudgetMixin):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc4Move]:
+            await self.guard_leg_departments(caller, project_id, body.data.legs)
             rows, plans = await self._check_move(caller, project_id, body.data)
             versions = {str(k): v.version for k, v in plans.items()}
             await self.use_preview(
@@ -296,6 +320,21 @@ class MoveMixin(BudgetMixin):
         row = await self.session.scalar(stmt.with_for_update() if lock else stmt)
         if row is None:
             raise NotFoundError("Adjustment not found.")
+        allowed = await self.dept_scope(caller, project_id)
+        if allowed is not None and await self.session.scalar(
+            select(func.count())
+            .select_from(FpnaAdjustmentLeg)
+            .join(
+                FpnaPlanLine,
+                (FpnaPlanLine.plan_id == FpnaAdjustmentLeg.plan_id)
+                & (FpnaPlanLine.key == FpnaAdjustmentLeg.line_key),
+            )
+            .where(
+                FpnaAdjustmentLeg.adjustment_id == row.id,
+                FpnaPlanLine.department_id.notin_(allowed),
+            )
+        ):
+            raise NotFoundError("Adjustment not found.")
         return row
 
     async def move_dto(self, caller: ModuleCaller, adj: FpnaAdjustment) -> Rc4Move:
@@ -316,7 +355,7 @@ class MoveMixin(BudgetMixin):
                 legs=[Rc4Leg(plan_id=x.plan_id, line_key=x.line_key, month=calc.month_key(x.month), delta=calc.text(x.delta), expected_version=x.expected_version) for x in legs],
                 reserve_delta=calc.text(adj.reserve_delta), authority_delta=calc.text(adj.authority_delta), insight_id=adj.insight_id,
             ),
-            actions=[a for a in allowed_actions(adj.status, caller.can("fpna_transfer:act")) if a != "activate"],
+            actions=[a for a in allowed_actions(adj.status, caller.can("fpna_transfer:act"), can_submit=caller.can("fpna_transfer:submit"), submitted_by=adj.submitted_by, actor=caller.context.actor_id) if a != "activate"],
             effective_at=adj.effective_at,
         )  # fmt: skip
 
@@ -344,6 +383,21 @@ class MoveMixin(BudgetMixin):
         )
         if status:
             stmt = stmt.where(FpnaAdjustment.status == status)
+        allowed = await self.dept_scope(caller, project_id)
+        if allowed is not None:
+            stmt = stmt.where(
+                ~select(FpnaAdjustmentLeg.id)
+                .join(
+                    FpnaPlanLine,
+                    (FpnaPlanLine.plan_id == FpnaAdjustmentLeg.plan_id)
+                    & (FpnaPlanLine.key == FpnaAdjustmentLeg.line_key),
+                )
+                .where(
+                    FpnaAdjustmentLeg.adjustment_id == FpnaAdjustment.id,
+                    FpnaPlanLine.department_id.notin_(allowed),
+                )
+                .exists()
+            )
         if plan_id or month:
             sub = select(FpnaAdjustmentLeg.adjustment_id)
             if plan_id:

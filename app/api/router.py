@@ -18,6 +18,7 @@ from app.modules.forecast.router import router as forecast_router
 from app.modules.foundation.router import router as foundation_router
 from app.modules.fpna.rc41_router import router as rc41_router
 from app.modules.fpna.rc42_router import router as rc42_router
+from app.modules.fpna.rc43_router import router as rc43_router
 from app.modules.fpna.router import router as fpna_router
 from app.modules.hrms.billing_router import router as hrms_billing_router
 from app.modules.hrms.clearance_router import router as hrms_clearance_router
@@ -80,6 +81,7 @@ api_router.include_router(forecast_rc3_router)
 api_router.include_router(fpna_router)
 api_router.include_router(rc41_router)
 api_router.include_router(rc42_router)
+api_router.include_router(rc43_router)
 api_router.include_router(lead_sources_router)
 api_router.include_router(org_leads_router)
 api_router.include_router(leads_router)

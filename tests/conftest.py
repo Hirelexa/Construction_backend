@@ -107,7 +107,9 @@ def viewer_reads_everything(
     """
     if request.node.get_closest_marker("shipped_viewer"):
         return
-    reads = frozenset(key for key in MODULE_PERMISSIONS if key.endswith(":view"))
+    reads = frozenset(key for key in MODULE_PERMISSIONS if key.endswith(":view")) | {
+        "fpna_access:all_departments"  # a reader of everything, as a test of other modules expects
+    }
     roles = tuple(
         replace(role, permissions=reads) if role.name == "Viewer" else role
         for role in DEFAULT_ROLES

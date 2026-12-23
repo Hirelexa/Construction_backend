@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse
 
 from app.api.deps import SessionDep
-from app.modules.auth.dependencies import ModuleCaller, require_module_caller
+from app.modules.auth.dependencies import ModuleCaller
 from app.modules.fpna.contract import (
     Rc4Analyse,
     Rc4ApprovalPage,
@@ -74,53 +74,77 @@ from app.modules.fpna.contract import (
     Rc4Simulation,
     Rc4UsePage,
 )
+from app.modules.fpna.scope import scoped_gate
 from app.modules.fpna.service import Rc4Service
 from app.modules.planhub.interface import respond
 
 router = APIRouter(prefix="/projects/{project_id}/fpna")
-GATES = {
-    "fpna_access:view": require_module_caller("crm", "fpna_access:view"),
-    "fpna_approval:view": require_module_caller("crm", "fpna_approval:view"),
-    "fpna_audit:view": require_module_caller("crm", "fpna_audit:view"),
-    "fpna_bank:act": require_module_caller("crm", "fpna_bank:act"),
-    "fpna_bank:match": require_module_caller("crm", "fpna_bank:match"),
-    "fpna_bank:view": require_module_caller("crm", "fpna_bank:view"),
-    "fpna_budget:act": require_module_caller("crm", "fpna_budget:act"),
-    "fpna_budget:edit": require_module_caller("crm", "fpna_budget:edit"),
-    "fpna_budget:view": require_module_caller("crm", "fpna_budget:view"),
-    "fpna_cash:view": require_module_caller("crm", "fpna_cash:view"),
-    "fpna_close:act": require_module_caller("crm", "fpna_close:act"),
-    "fpna_close:prepare": require_module_caller("crm", "fpna_close:prepare"),
-    "fpna_close:reopen": require_module_caller("crm", "fpna_close:reopen"),
-    "fpna_close:view": require_module_caller("crm", "fpna_close:view"),
-    "fpna_dashboard:view": require_module_caller("crm", "fpna_dashboard:view"),
-    "fpna_debt:act": require_module_caller("crm", "fpna_debt:act"),
-    "fpna_debt:create": require_module_caller("crm", "fpna_debt:create"),
-    "fpna_debt:record": require_module_caller("crm", "fpna_debt:record"),
-    "fpna_debt:view": require_module_caller("crm", "fpna_debt:view"),
-    "fpna_forecast:create": require_module_caller("crm", "fpna_forecast:create"),
-    "fpna_forecast:run": require_module_caller("crm", "fpna_forecast:run"),
-    "fpna_forecast:view": require_module_caller("crm", "fpna_forecast:view"),
-    "fpna_insight:review": require_module_caller("crm", "fpna_insight:review"),
-    "fpna_insight:run": require_module_caller("crm", "fpna_insight:run"),
-    "fpna_insight:view": require_module_caller("crm", "fpna_insight:view"),
-    "fpna_reconcile:resolve": require_module_caller("crm", "fpna_reconcile:resolve"),
-    "fpna_reconcile:view": require_module_caller("crm", "fpna_reconcile:view"),
-    "fpna_report:export": require_module_caller("crm", "fpna_report:export"),
-    "fpna_revenue:act": require_module_caller("crm", "fpna_revenue:act"),
-    "fpna_revenue:edit": require_module_caller("crm", "fpna_revenue:edit"),
-    "fpna_revenue:view": require_module_caller("crm", "fpna_revenue:view"),
-    "fpna_transfer:act": require_module_caller("crm", "fpna_transfer:act"),
-    "fpna_transfer:create": require_module_caller("crm", "fpna_transfer:create"),
-    "fpna_transfer:view": require_module_caller("crm", "fpna_transfer:view"),
-}
-GATES_ANY = {
-    "rc4ActAdjustment": require_module_caller(
-        "crm", "fpna_transfer:submit", "fpna_transfer:act", any_of=True
+GATE = {
+    "rc4ActAdjustment": scoped_gate(
+        "rc4ActAdjustment", "fpna_transfer:submit", "fpna_transfer:act", any_of=True
     ),
-    "rc4ActBudget": require_module_caller(
-        "crm", "fpna_budget:submit", "fpna_budget:act", any_of=True
+    "rc4ActBudget": scoped_gate(
+        "rc4ActBudget", "fpna_budget:submit", "fpna_budget:act", any_of=True
     ),
+    "rc4ActClosure": scoped_gate("rc4ActClosure", "fpna_close:act"),
+    "rc4ActDebtEvent": scoped_gate("rc4ActDebtEvent", "fpna_debt:act"),
+    "rc4ActException": scoped_gate("rc4ActException", "fpna_reconcile:resolve"),
+    "rc4ActFacility": scoped_gate("rc4ActFacility", "fpna_debt:act"),
+    "rc4ActMatch": scoped_gate("rc4ActMatch", "fpna_bank:submit", "fpna_bank:act", any_of=True),
+    "rc4ActRevenuePlan": scoped_gate("rc4ActRevenuePlan", "fpna_revenue:act"),
+    "rc4Analyse": scoped_gate("rc4Analyse", "fpna_insight:run"),
+    "rc4CreateAdjustment": scoped_gate("rc4CreateAdjustment", "fpna_transfer:create"),
+    "rc4CreateBudget": scoped_gate("rc4CreateBudget", "fpna_budget:edit"),
+    "rc4CreateDebtEvent": scoped_gate("rc4CreateDebtEvent", "fpna_debt:record"),
+    "rc4CreateExport": scoped_gate("rc4CreateExport", "fpna_report:export"),
+    "rc4CreateFacility": scoped_gate("rc4CreateFacility", "fpna_debt:create"),
+    "rc4CreateRevenuePlan": scoped_gate("rc4CreateRevenuePlan", "fpna_revenue:edit"),
+    "rc4CreateScenario": scoped_gate("rc4CreateScenario", "fpna_forecast:create"),
+    "rc4GetAdjustment": scoped_gate("rc4GetAdjustment", "fpna_transfer:view"),
+    "rc4GetBudget": scoped_gate("rc4GetBudget", "fpna_budget:view"),
+    "rc4GetCash": scoped_gate("rc4GetCash", "fpna_cash:view"),
+    "rc4GetClosure": scoped_gate("rc4GetClosure", "fpna_close:view"),
+    "rc4GetContext": scoped_gate("rc4GetContext", "fpna_access:view"),
+    "rc4GetDebtEvent": scoped_gate("rc4GetDebtEvent", "fpna_debt:view"),
+    "rc4GetFacility": scoped_gate("rc4GetFacility", "fpna_debt:view"),
+    "rc4GetForecast": scoped_gate("rc4GetForecast", "fpna_forecast:view"),
+    "rc4GetInsight": scoped_gate("rc4GetInsight", "fpna_insight:view"),
+    "rc4GetJob": scoped_gate("rc4GetJob", "fpna_forecast:view"),
+    "rc4GetMatch": scoped_gate("rc4GetMatch", "fpna_bank:view"),
+    "rc4GetOverview": scoped_gate("rc4GetOverview", "fpna_dashboard:view"),
+    "rc4GetRevenuePlan": scoped_gate("rc4GetRevenuePlan", "fpna_revenue:view"),
+    "rc4GetSchedule": scoped_gate("rc4GetSchedule", "fpna_debt:view"),
+    "rc4ListAdjustments": scoped_gate("rc4ListAdjustments", "fpna_transfer:view"),
+    "rc4ListAllocations": scoped_gate("rc4ListAllocations", "fpna_budget:view"),
+    "rc4ListApprovals": scoped_gate("rc4ListApprovals", "fpna_approval:view"),
+    "rc4ListAudit": scoped_gate("rc4ListAudit", "fpna_audit:view"),
+    "rc4ListBankRows": scoped_gate("rc4ListBankRows", "fpna_bank:view"),
+    "rc4ListBudgets": scoped_gate("rc4ListBudgets", "fpna_budget:view"),
+    "rc4ListCash": scoped_gate("rc4ListCash", "fpna_cash:view"),
+    "rc4ListChecks": scoped_gate("rc4ListChecks", "fpna_reconcile:view"),
+    "rc4ListClosures": scoped_gate("rc4ListClosures", "fpna_close:view"),
+    "rc4ListDebtEvents": scoped_gate("rc4ListDebtEvents", "fpna_debt:view"),
+    "rc4ListEntries": scoped_gate("rc4ListEntries", "fpna_forecast:view"),
+    "rc4ListExceptions": scoped_gate("rc4ListExceptions", "fpna_reconcile:view"),
+    "rc4ListFacilities": scoped_gate("rc4ListFacilities", "fpna_debt:view"),
+    "rc4ListForecasts": scoped_gate("rc4ListForecasts", "fpna_forecast:view"),
+    "rc4ListInsights": scoped_gate("rc4ListInsights", "fpna_insight:view"),
+    "rc4ListLookups": scoped_gate("rc4ListLookups", "fpna_access:view"),
+    "rc4ListMatches": scoped_gate("rc4ListMatches", "fpna_bank:view"),
+    "rc4ListRevenue": scoped_gate("rc4ListRevenue", "fpna_revenue:view"),
+    "rc4ListRevenuePlans": scoped_gate("rc4ListRevenuePlans", "fpna_revenue:view"),
+    "rc4ListScenarios": scoped_gate("rc4ListScenarios", "fpna_forecast:view"),
+    "rc4ListUtilization": scoped_gate("rc4ListUtilization", "fpna_budget:view"),
+    "rc4ListVersions": scoped_gate("rc4ListVersions", "fpna_budget:view"),
+    "rc4PrepareClose": scoped_gate("rc4PrepareClose", "fpna_close:prepare"),
+    "rc4PreviewAdjustment": scoped_gate("rc4PreviewAdjustment", "fpna_transfer:create"),
+    "rc4PreviewBudget": scoped_gate("rc4PreviewBudget", "fpna_budget:edit"),
+    "rc4ProposeMatch": scoped_gate("rc4ProposeMatch", "fpna_bank:match"),
+    "rc4RequestReopen": scoped_gate("rc4RequestReopen", "fpna_close:reopen"),
+    "rc4ReviewInsight": scoped_gate("rc4ReviewInsight", "fpna_insight:review"),
+    "rc4ReviseBudget": scoped_gate("rc4ReviseBudget", "fpna_budget:edit"),
+    "rc4RunForecast": scoped_gate("rc4RunForecast", "fpna_forecast:run"),
+    "rc4SimulateDebt": scoped_gate("rc4SimulateDebt", "fpna_debt:view"),
 }
 DESCRIPTIONS = {
     400: "Malformed",
@@ -157,7 +181,7 @@ Service = Annotated[Rc4Service, Depends(_service)]
 )
 async def rc4_list_adjustments(
     project_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_transfer:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListAdjustments"]],
     service: Service,
     plan_id: UUID | None = None,
     month: Annotated[str, Query(pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")] | None = None,
@@ -195,7 +219,7 @@ async def rc4_create_adjustment(
     project_id: UUID,
     body: Rc4MoveCreate,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_transfer:create"]],
+    caller: Annotated[ModuleCaller, GATE["rc4CreateAdjustment"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_create_adjustment(caller, project_id, body, idempotency_key))
@@ -215,7 +239,7 @@ async def rc4_preview_adjustment(
     project_id: UUID,
     body: Rc4MoveInput,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_transfer:create"]],
+    caller: Annotated[ModuleCaller, GATE["rc4PreviewAdjustment"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_preview_adjustment(caller, project_id, body, idempotency_key))
@@ -234,7 +258,7 @@ async def rc4_preview_adjustment(
 async def rc4_get_adjustment(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_transfer:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetAdjustment"]],
     service: Service,
 ) -> Rc4Move:
     return await service.rc4_get_adjustment(caller, project_id, id)
@@ -255,7 +279,7 @@ async def rc4_act_adjustment(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES_ANY["rc4ActAdjustment"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ActAdjustment"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_adjustment(caller, project_id, id, body, idempotency_key))
@@ -276,7 +300,7 @@ async def rc4_list_allocations(
     scope: Literal["project", "organization"],
     fiscal_start: date,
     group: Literal["department", "project"],
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListAllocations"]],
     service: Service,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     limit: Annotated[int, Query(ge=1)] | None = None,
@@ -304,7 +328,7 @@ async def rc4_list_allocations(
 )
 async def rc4_list_approvals(
     project_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_approval:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListApprovals"]],
     service: Service,
     mine: bool | None = None,
     status: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
@@ -330,7 +354,7 @@ async def rc4_list_audit(
     project_id: UUID,
     start: date,
     end: date,
-    caller: Annotated[ModuleCaller, GATES["fpna_audit:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListAudit"]],
     service: Service,
     subject_id: UUID | None = None,
     actor_id: UUID | None = None,
@@ -364,7 +388,7 @@ async def rc4_list_bank_rows(
     start: date,
     end: date,
     account_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_bank:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListBankRows"]],
     service: Service,
     unmatched_only: bool | None = None,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
@@ -395,7 +419,7 @@ async def rc4_list_bank_rows(
 async def rc4_list_budgets(
     project_id: UUID,
     fiscal_start: date,
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListBudgets"]],
     service: Service,
     status: Literal[
         "draft",
@@ -431,7 +455,7 @@ async def rc4_create_budget(
     project_id: UUID,
     body: Rc4Create,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:edit"]],
+    caller: Annotated[ModuleCaller, GATE["rc4CreateBudget"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_create_budget(caller, project_id, body, idempotency_key))
@@ -451,7 +475,7 @@ async def rc4_preview_budget(
     project_id: UUID,
     body: Rc4PlanInput,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:edit"]],
+    caller: Annotated[ModuleCaller, GATE["rc4PreviewBudget"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_preview_budget(caller, project_id, body, idempotency_key))
@@ -470,7 +494,7 @@ async def rc4_preview_budget(
 async def rc4_get_budget(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetBudget"]],
     service: Service,
 ) -> Rc4Plan:
     return await service.rc4_get_budget(caller, project_id, id)
@@ -491,7 +515,7 @@ async def rc4_act_budget(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES_ANY["rc4ActBudget"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ActBudget"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_budget(caller, project_id, id, body, idempotency_key))
@@ -512,7 +536,7 @@ async def rc4_revise_budget(
     id: UUID,
     body: Rc4Revise,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:edit"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ReviseBudget"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_revise_budget(caller, project_id, id, body, idempotency_key))
@@ -531,7 +555,7 @@ async def rc4_revise_budget(
 async def rc4_list_versions(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListVersions"]],
     service: Service,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -555,7 +579,7 @@ async def rc4_list_cash(
     end: date,
     scope: Literal["project", "organization"],
     direction: Literal["in", "out"],
-    caller: Annotated[ModuleCaller, GATES["fpna_cash:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListCash"]],
     service: Service,
     source_module: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     stage: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
@@ -597,7 +621,7 @@ async def rc4_list_cash(
 async def rc4_get_cash(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_cash:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetCash"]],
     service: Service,
 ) -> Rc4Cash:
     return await service.rc4_get_cash(caller, project_id, id)
@@ -621,7 +645,7 @@ async def rc4_list_checks(
     start: date,
     end: date,
     kind: Literal["bank", "budget", "forecast"],
-    caller: Annotated[ModuleCaller, GATES["fpna_reconcile:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListChecks"]],
     service: Service,
     forecast_id: UUID | None = None,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
@@ -653,7 +677,7 @@ async def rc4_list_closures(
     project_id: UUID,
     start: date,
     end: date,
-    caller: Annotated[ModuleCaller, GATES["fpna_close:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListClosures"]],
     service: Service,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -677,7 +701,7 @@ async def rc4_prepare_close(
     project_id: UUID,
     body: Rc4CloseInput,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_close:prepare"]],
+    caller: Annotated[ModuleCaller, GATE["rc4PrepareClose"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_prepare_close(caller, project_id, body, idempotency_key))
@@ -696,7 +720,7 @@ async def rc4_prepare_close(
 async def rc4_get_closure(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_close:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetClosure"]],
     service: Service,
 ) -> Rc4Closure:
     return await service.rc4_get_closure(caller, project_id, id)
@@ -717,7 +741,7 @@ async def rc4_act_closure(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_close:act"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ActClosure"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_closure(caller, project_id, id, body, idempotency_key))
@@ -738,7 +762,7 @@ async def rc4_request_reopen(
     id: UUID,
     body: Rc4Reopen,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_close:reopen"]],
+    caller: Annotated[ModuleCaller, GATE["rc4RequestReopen"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_request_reopen(caller, project_id, id, body, idempotency_key))
@@ -756,7 +780,7 @@ async def rc4_request_reopen(
 )
 async def rc4_get_context(
     project_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_access:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetContext"]],
     service: Service,
 ) -> Rc4Context:
     return await service.rc4_get_context(caller, project_id)
@@ -775,7 +799,7 @@ async def rc4_get_context(
 async def rc4_get_debt_event(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetDebtEvent"]],
     service: Service,
 ) -> Rc4LoanEvent:
     return await service.rc4_get_debt_event(caller, project_id, id)
@@ -796,7 +820,7 @@ async def rc4_act_debt_event(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:act"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ActDebtEvent"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_debt_event(caller, project_id, id, body, idempotency_key))
@@ -816,7 +840,7 @@ async def rc4_list_exceptions(
     project_id: UUID,
     start: date,
     end: date,
-    caller: Annotated[ModuleCaller, GATES["fpna_reconcile:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListExceptions"]],
     service: Service,
     kind: Literal["bank", "budget", "forecast"] | None = None,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
@@ -842,7 +866,7 @@ async def rc4_act_exception(
     id: UUID,
     body: Rc4Resolution,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_reconcile:resolve"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ActException"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_exception(caller, project_id, id, body, idempotency_key))
@@ -862,7 +886,7 @@ async def rc4_create_export(
     project_id: UUID,
     body: Rc4Export,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_report:export"]],
+    caller: Annotated[ModuleCaller, GATE["rc4CreateExport"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_create_export(caller, project_id, body, idempotency_key))
@@ -880,7 +904,7 @@ async def rc4_create_export(
 )
 async def rc4_list_facilities(
     project_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListFacilities"]],
     service: Service,
     status: Literal[
         "draft",
@@ -916,7 +940,7 @@ async def rc4_create_facility(
     project_id: UUID,
     body: Rc4FacilityInput,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:create"]],
+    caller: Annotated[ModuleCaller, GATE["rc4CreateFacility"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_create_facility(caller, project_id, body, idempotency_key))
@@ -936,7 +960,7 @@ async def rc4_simulate_debt(
     project_id: UUID,
     body: Rc4Simulation,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4SimulateDebt"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_simulate_debt(caller, project_id, body, idempotency_key))
@@ -955,7 +979,7 @@ async def rc4_simulate_debt(
 async def rc4_get_facility(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetFacility"]],
     service: Service,
 ) -> Rc4Facility:
     return await service.rc4_get_facility(caller, project_id, id)
@@ -976,7 +1000,7 @@ async def rc4_act_facility(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:act"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ActFacility"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_facility(caller, project_id, id, body, idempotency_key))
@@ -995,7 +1019,7 @@ async def rc4_act_facility(
 async def rc4_list_debt_events(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListDebtEvents"]],
     service: Service,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -1018,7 +1042,7 @@ async def rc4_create_debt_event(
     id: UUID,
     body: Rc4LoanEventInput,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:record"]],
+    caller: Annotated[ModuleCaller, GATE["rc4CreateDebtEvent"]],
     service: Service,
 ) -> JSONResponse:
     return respond(
@@ -1040,7 +1064,7 @@ async def rc4_get_schedule(
     project_id: UUID,
     id: UUID,
     as_of: date,
-    caller: Annotated[ModuleCaller, GATES["fpna_debt:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetSchedule"]],
     service: Service,
 ) -> Rc4Schedule:
     return await service.rc4_get_schedule(caller, project_id, id, as_of=as_of)
@@ -1059,7 +1083,7 @@ async def rc4_get_schedule(
 async def rc4_list_forecasts(
     project_id: UUID,
     scope: Literal["project", "organization"],
-    caller: Annotated[ModuleCaller, GATES["fpna_forecast:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListForecasts"]],
     service: Service,
     scenario_id: UUID | None = None,
     as_of: date | None = None,
@@ -1091,7 +1115,7 @@ async def rc4_run_forecast(
     project_id: UUID,
     body: Rc4Run,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_forecast:run"]],
+    caller: Annotated[ModuleCaller, GATE["rc4RunForecast"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_run_forecast(caller, project_id, body, idempotency_key))
@@ -1110,7 +1134,7 @@ async def rc4_run_forecast(
 async def rc4_get_forecast(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_forecast:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetForecast"]],
     service: Service,
 ) -> Rc4Forecast:
     return await service.rc4_get_forecast(caller, project_id, id)
@@ -1131,7 +1155,7 @@ async def rc4_list_entries(
     id: UUID,
     start: date,
     end: date,
-    caller: Annotated[ModuleCaller, GATES["fpna_forecast:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListEntries"]],
     service: Service,
     direction: Literal["in", "out"] | None = None,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
@@ -1161,7 +1185,7 @@ async def rc4_list_entries(
 )
 async def rc4_list_insights(
     project_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_insight:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListInsights"]],
     service: Service,
     forecast_id: UUID | None = None,
     month: Annotated[str, Query(pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")] | None = None,
@@ -1187,7 +1211,7 @@ async def rc4_analyse(
     project_id: UUID,
     body: Rc4Analyse,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_insight:run"]],
+    caller: Annotated[ModuleCaller, GATE["rc4Analyse"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_analyse(caller, project_id, body, idempotency_key))
@@ -1206,7 +1230,7 @@ async def rc4_analyse(
 async def rc4_get_insight(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_insight:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetInsight"]],
     service: Service,
 ) -> Rc4Insight:
     return await service.rc4_get_insight(caller, project_id, id)
@@ -1227,7 +1251,7 @@ async def rc4_review_insight(
     id: UUID,
     body: Rc4Review,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_insight:review"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ReviewInsight"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_review_insight(caller, project_id, id, body, idempotency_key))
@@ -1246,7 +1270,7 @@ async def rc4_review_insight(
 async def rc4_get_job(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_forecast:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetJob"]],
     service: Service,
 ) -> Rc4Job:
     return await service.rc4_get_job(caller, project_id, id)
@@ -1275,7 +1299,7 @@ async def rc4_list_lookups(
         "user",
         "project",
     ],
-    caller: Annotated[ModuleCaller, GATES["fpna_access:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListLookups"]],
     service: Service,
     search: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
@@ -1301,7 +1325,7 @@ async def rc4_list_matches(
     start: date,
     end: date,
     account_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_bank:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListMatches"]],
     service: Service,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -1325,7 +1349,7 @@ async def rc4_propose_match(
     project_id: UUID,
     body: Rc4MatchInput,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_bank:match"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ProposeMatch"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_propose_match(caller, project_id, body, idempotency_key))
@@ -1344,7 +1368,7 @@ async def rc4_propose_match(
 async def rc4_get_match(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_bank:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetMatch"]],
     service: Service,
 ) -> Rc4Match:
     return await service.rc4_get_match(caller, project_id, id)
@@ -1365,7 +1389,7 @@ async def rc4_act_match(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_bank:act"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ActMatch"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_match(caller, project_id, id, body, idempotency_key))
@@ -1387,7 +1411,7 @@ async def rc4_get_overview(
     end: date,
     scope: Literal["project", "organization"],
     as_of: date,
-    caller: Annotated[ModuleCaller, GATES["fpna_dashboard:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetOverview"]],
     service: Service,
     department_id: UUID | None = None,
     cost_center_id: UUID | None = None,
@@ -1423,7 +1447,7 @@ async def rc4_list_revenue(
     start: date,
     end: date,
     scope: Literal["project", "organization"],
-    caller: Annotated[ModuleCaller, GATES["fpna_revenue:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListRevenue"]],
     service: Service,
     department_id: UUID | None = None,
     cost_center_id: UUID | None = None,
@@ -1460,7 +1484,7 @@ async def rc4_list_revenue(
 async def rc4_list_revenue_plans(
     project_id: UUID,
     fiscal_start: date,
-    caller: Annotated[ModuleCaller, GATES["fpna_revenue:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListRevenuePlans"]],
     service: Service,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -1484,7 +1508,7 @@ async def rc4_create_revenue_plan(
     project_id: UUID,
     body: Rc4RevenueInput,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_revenue:edit"]],
+    caller: Annotated[ModuleCaller, GATE["rc4CreateRevenuePlan"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_create_revenue_plan(caller, project_id, body, idempotency_key))
@@ -1503,7 +1527,7 @@ async def rc4_create_revenue_plan(
 async def rc4_get_revenue_plan(
     project_id: UUID,
     id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_revenue:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4GetRevenuePlan"]],
     service: Service,
 ) -> Rc4RevenuePlan:
     return await service.rc4_get_revenue_plan(caller, project_id, id)
@@ -1524,7 +1548,7 @@ async def rc4_act_revenue_plan(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_revenue:act"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ActRevenuePlan"]],
     service: Service,
 ) -> JSONResponse:
     return respond(
@@ -1544,7 +1568,7 @@ async def rc4_act_revenue_plan(
 )
 async def rc4_list_scenarios(
     project_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_forecast:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListScenarios"]],
     service: Service,
     cursor: Annotated[str, Query(min_length=1, max_length=500)] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -1566,7 +1590,7 @@ async def rc4_create_scenario(
     project_id: UUID,
     body: Rc4ScenarioInput,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_forecast:create"]],
+    caller: Annotated[ModuleCaller, GATE["rc4CreateScenario"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_create_scenario(caller, project_id, body, idempotency_key))
@@ -1590,7 +1614,7 @@ async def rc4_list_utilization(
     start: date,
     end: date,
     scope: Literal["project", "organization"],
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:view"]],
+    caller: Annotated[ModuleCaller, GATE["rc4ListUtilization"]],
     service: Service,
     plan_id: UUID | None = None,
     department_id: UUID | None = None,

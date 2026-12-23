@@ -232,7 +232,10 @@ def test_only_the_rc2_operations_and_the_published_supplement_were_added(
     added = {
         key
         for key in operations(runtime)
-        if key not in before and "/fpna/" not in key[1] and "/design-deliverables" not in key[1]
+        if key not in before
+        and "/fpna/" not in key[1]
+        and "/design-deliverables" not in key[1]
+        and not key[1].endswith("/milestone-templates/{template_id}/add-missing")  # RC4.3
     }
     published = [json.loads(f.read_text()) for f in EXTENSION_FILES]
     assert added == set(operations(rc2)).union(*(set(operations(d)) for d in published))

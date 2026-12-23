@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -134,6 +135,9 @@ class ForecastJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     result_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     error: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     requested_by: Mapped[uuid.UUID | None] = _user()
+    # why it was asked for (manual, automatic, recalculation) and the snapshot it follows from
+    trigger: Mapped[str] = mapped_column(String(14), server_default="manual", default="manual")
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     sequence: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
     # Retry handling: a failed job waits until ``next_attempt_at`` and is given up after the limit;
     # ``locked_at`` shows a worker has it (a worker that died leaves it stale and it is recovered).
@@ -276,3 +280,34 @@ class ForecastSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Numeric(5, 2), server_default="0", default=Decimal(0)
     )
     updated_by: Mapped[uuid.UUID | None] = _user()
+
+
+class ForecastVersion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """How one forecast snapshot was made, kept beside it and never changed: the calculation
+    engine's version, the cutoff, the scenario, a fingerprint and the versions of the records it
+    read, the assumptions, why it was made and the snapshot it follows from. A snapshot with no
+    row here was made before versions were kept; it is reported as unknown, never guessed."""
+
+    __tablename__ = "forecast_versions"
+    __table_args__ = (
+        _project_fk("forecast_versions"),
+        CheckConstraint("kind IN ('planning', 'collections')", name="kind"),
+        CheckConstraint("trigger IN ('manual', 'automatic', 'recalculation')", name="trigger"),
+        UniqueConstraint("kind", "forecast_id", name="uq_forecast_versions_snapshot"),
+        Index("ix_forecast_versions_parent", "parent_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(12))
+    forecast_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    engine_version: Mapped[str] = mapped_column(String(40))
+    calculated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    as_of: Mapped[date] = mapped_column(Date)
+    pinned: Mapped[bool] = mapped_column(Boolean)
+    scenario_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    source_fingerprint: Mapped[str] = mapped_column(String(64))
+    source_versions: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    assumptions: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    trigger: Mapped[str] = mapped_column(String(14))
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)

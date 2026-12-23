@@ -34,6 +34,16 @@ async def template(api: AsyncClient, fin: Any, *codes: str, name: str = "T") -> 
     )  # fmt: skip
 
 
+async def add_missing(api: AsyncClient, fin: Any, tpl: str, tower: str) -> Any:
+    return await call(
+        api,
+        "POST",
+        fin.path(f"/milestone-templates/{tpl}/add-missing"),
+        ADMIN,
+        json={"tower_id": tower},
+    )
+
+
 async def apply(api: AsyncClient, fin: Any, tpl: str, tower: str, **o: Any) -> Any:
     return await call(
         api,
@@ -100,7 +110,7 @@ async def test_new_steps_can_be_added_without_touching_existing_ones(
         await call(api, "GET", fin.path("/unit-milestones"), ADMIN, params={"tower_id": tower})
     )
     wider = await template(api, fin, "S01", "S02", "S03", name="Wider")
-    merged = await ok(await apply(api, fin, wider["id"], tower, add_missing=True))
+    merged = await ok(await add_missing(api, fin, wider["id"], tower))
     after = await ok(
         await call(api, "GET", fin.path("/unit-milestones"), ADMIN, params={"tower_id": tower})
     )
@@ -111,7 +121,7 @@ async def test_new_steps_can_be_added_without_touching_existing_ones(
     codes = {m["code"] for m in after}
     assert codes == {"S01", "S02", "S03"}
     # asking again adds nothing
-    again = await ok(await apply(api, fin, wider["id"], tower, add_missing=True))
+    again = await ok(await add_missing(api, fin, wider["id"], tower))
     assert again["unit_milestones_created"] == 0
     assert again["tower_milestones_created"] == 0
 

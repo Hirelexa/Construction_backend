@@ -2,7 +2,7 @@
 lifecycle (draft, submitted, returned, approved, active) driven by the existing approval engine."""
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, TypeVar
@@ -82,6 +82,24 @@ class Rc4Base:
             {"o": caller.organization_id},
         )
         return [r.id for r in rows]
+
+    # --- department scope -------------------------------------------------------------------------
+
+    async def dept_scope(
+        self, caller: ModuleCaller, project_id: uuid.UUID | None
+    ) -> frozenset[uuid.UUID] | None:
+        """The departments the caller may see here, or None when not limited (see ``scope.py``)."""
+        from app.modules.fpna.scope import scope_of
+
+        return await scope_of(self.session, caller, project_id)
+
+    async def guard_departments(
+        self, caller: ModuleCaller, project_id: uuid.UUID, departments: Iterable[uuid.UUID]
+    ) -> None:
+        """Refuse input that names a department the caller may not use."""
+        allowed = await self.dept_scope(caller, project_id)
+        if allowed is not None and not set(departments) <= allowed:
+            raise ForbiddenError("That budget line is for a department you do not manage.")
 
     # --- paging -----------------------------------------------------------------------------------
 
