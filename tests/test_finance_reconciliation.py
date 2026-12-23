@@ -529,7 +529,11 @@ async def test_a_closed_month_is_locked_by_the_database_and_reopening_restores_e
     assert (
         await call(api, "POST", bank.fin.path("/expenses/actions"), json=void)
     ).status_code == 409
-    bounce = {"action": "bounce", "payment_id": bank.p1["id"], "reason": "Late"}
+    bounce = {
+        "action": "void",
+        "payment_id": bank.p1["id"],
+        "reason": "Late",
+    }  # a transfer cannot bounce
     assert (
         await call(api, "POST", bank.fin.path("/payments/actions"), json=bounce)
     ).status_code == 409
