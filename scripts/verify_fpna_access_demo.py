@@ -48,7 +48,11 @@ async def main() -> None:
         who: str, method: str, tail: str, body: Any = None, params: Any = None
     ) -> httpx.Response:
         if who not in tokens:
-            r = await http.post("/auth/login", json=creds[who])
+            for _ in range(30):  # the login throttle is respected: wait it out
+                r = await http.post("/auth/login", json=creds[who])
+                if r.status_code != 429:
+                    break
+                await asyncio.sleep(15)
             r.raise_for_status()
             tokens[who] = r.json()["access_token"]
         return await http.request(

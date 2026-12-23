@@ -58,7 +58,11 @@ async def main() -> None:
         who: str, method: str, tail: str, body: Any = None, params: Any = None, **kw: Any
     ) -> Any:
         if who not in tokens:
-            r = await http.post("/auth/login", json=creds[who])
+            for _ in range(30):  # the login throttle is respected: wait it out
+                r = await http.post("/auth/login", json=creds[who])
+                if r.status_code != 429:
+                    break
+                await asyncio.sleep(15)
             r.raise_for_status()
             tokens[who] = r.json()["access_token"]
         r = await http.request(
@@ -251,8 +255,9 @@ async def main() -> None:
     )
     contractor, wo, mr = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     await sql(
-        "insert into labour_contractors (id, organization_id, name, trade) values (:c, :o, 'Synthetic contractor (F03)', 'civil')",
+        "insert into labour_contractors (id, organization_id, name, trade) values (:c, :o, :n, 'civil')",
         c=contractor,
+        n=f"Synthetic contractor F03 {uuid.uuid4().hex[:5]}",
     )
     await sql(
         "insert into contractor_work_orders (id, organization_id, work_order_no, contractor_id, project_id, start_date, status) values (:w, :o, :n, :c, :p, :d, 'active')",
@@ -335,11 +340,15 @@ async def main() -> None:
             "opening_date": str(TODAY - timedelta(days=100)),
         },
     )
-    lender = uuid.uuid4()
-    await sql(
-        "insert into fpna_lenders (id, organization_id, name) values (:i, :o, 'State Bank (synthetic)')",
-        i=lender,
+    lender = await scalar(
+        "select id from fpna_lenders where organization_id = :o and name = 'State Bank (synthetic)'"
     )
+    if lender is None:
+        lender = uuid.uuid4()
+        await sql(
+            "insert into fpna_lenders (id, organization_id, name) values (:i, :o, 'State Bank (synthetic)')",
+            i=lender,
+        )
     await workflows(p11, ("fpna_facility", "fpna_debt_event"))
     terms = {"lender_id": str(lender), "reference": f"F11-{uuid.uuid4().hex[:6]}", "purpose": "Construction finance (synthetic)", "sanctioned": "500000000.00", "currency": "INR", "annual_rate": "0.100000", "term_months": 60, "first_due": str(TODAY + timedelta(days=30)), "method": "emi", "moratorium_months": 0, "interest_treatment": "pay", "fees": "0.00"}  # fmt: skip
     fac = await call("admin", "POST", f"/projects/{p11}/fpna/facilities", terms)
@@ -347,8 +356,7 @@ async def main() -> None:
     up = await call(
         "admin",
         "POST",
-        f"/projects/{p11}/planning-files",
-        data={"purpose": "debt_evidence"},
+        f"/projects/{p11}/fpna/facilities/{fac['id']}/evidence",
         files={"file": ("draw.pdf", io.BytesIO(PDF + uuid.uuid4().bytes), "application/pdf")},
     )
     evidence = up["document_id"]
