@@ -562,6 +562,11 @@ class Investment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("(voided_at IS NULL) = (void_reason IS NULL)", name="void"),
         UniqueConstraint("id", "organization_id", name="uq_investments_id_organization_id"),
         _project_fk("investments"),
+        ForeignKeyConstraint(
+            ["bank_account_id", "project_id", "organization_id"],
+            ["bank_accounts.id", "bank_accounts.project_id", "bank_accounts.organization_id"],
+            name="fk_investments_bank_account_id_bank_accounts",
+        ),
         Index(
             "ix_investments_project_date",
             "project_id",
@@ -585,6 +590,7 @@ class Investment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     invested_on: Mapped[date] = mapped_column(Date)
     interest_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     note: Mapped[str | None] = mapped_column(String(300))
+    bank_account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     idempotency_key: Mapped[str | None] = mapped_column(String(100))
     request_hash: Mapped[str | None] = mapped_column(String(64))
     created_by: Mapped[uuid.UUID | None] = _user()

@@ -1234,7 +1234,8 @@ class FinanceRepository:
                 await self.session.execute(
                     text(
                         "SELECT v.id, v.kind, v.source_name, v.amount, v.invested_on, "
-                        "v.interest_rate, v.note, v.voided_at, v.void_reason FROM investments v "
+                        "v.interest_rate, v.note, v.bank_account_id, v.voided_at, v.void_reason "
+                        "FROM investments v "
                         f"WHERE {page_where} ORDER BY v.invested_on DESC, v.id DESC LIMIT :limit"
                     ),
                     params | {"limit": limit},

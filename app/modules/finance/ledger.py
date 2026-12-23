@@ -272,6 +272,11 @@ class LedgerService(FinanceBase):
             return InvestmentRow.model_validate(earlier, from_attributes=True), False
         if data.invested_on > project.today:
             raise UnprocessableError("The date cannot be in the future.")
+        if data.bank_account_id is not None and (
+            await self.repo.bank_account(auth.organization.id, project_id, data.bank_account_id)
+            is None
+        ):
+            raise NotFoundError("Bank account not found.")
         investment = Investment(
             organization_id=auth.organization.id,
             project_id=project_id,
@@ -281,6 +286,7 @@ class LedgerService(FinanceBase):
             invested_on=data.invested_on,
             interest_rate=data.interest_rate,
             note=data.note,
+            bank_account_id=data.bank_account_id,
             idempotency_key=key,
             request_hash=fingerprint,
             created_by=auth.user.id,
