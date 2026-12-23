@@ -18,7 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import planning_contract as c
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.wording import past
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
+from app.modules.finance.bank_lines import lock_free_line
 from app.modules.finance.rcv_models import CustomerLoan, LoanDisbursement, RefundRequest
 from app.modules.planhub.actions import close_action, open_action
 from app.modules.planhub.files import claim_file
@@ -29,6 +31,7 @@ from app.modules.planhub.interface import (
     Stored,
     add_audit,
     has_workflow,
+    project_today,
     register_applier,
     request_approval,
     require_project,
@@ -180,8 +183,11 @@ class LoanService:
                 raise NotFoundError("Booking not found.")
             if booking == "cancelled":
                 raise ConflictError("A cancelled booking takes no loan.")
-            if (body.sanction_amount is None) != (body.sanction_on is None):
-                raise UnprocessableError("Give the sanction amount and date together, or neither.")
+            if body.sanction_amount is not None or body.sanction_on is not None:
+                raise UnprocessableError(
+                    "A loan is opened as applied. Record the sanction afterwards, "
+                    "with the bank's sanction letter."
+                )
             row = CustomerLoan(
                 organization_id=org,
                 project_id=project_id,
@@ -191,7 +197,7 @@ class LoanService:
                 application_reference=body.application_reference,
                 sanction_amount=body.sanction_amount,
                 sanction_on=body.sanction_on,
-                status="sanctioned" if body.sanction_amount is not None else "applied",
+                status="applied",
                 created_by=caller.context.actor_id,
             )
             self.session.add(row)
@@ -235,12 +241,28 @@ class LoanService:
             if row.version != body.expected_version:
                 raise StaleVersionError
             if body.action not in LOAN_ACTIONS.get(row.status, ()):
-                raise ConflictError(f"A {row.status} loan cannot be {body.action}ed.")
+                raise ConflictError(f"A {row.status} loan cannot be {past(body.action)}.")
             if body.action in ("reject", "request_documents", "close") and not body.reason:
                 raise UnprocessableError("Give a reason.")
             if body.action == "sanction":
                 if body.sanction_amount is None or body.sanction_on is None:
                     raise UnprocessableError("Give the sanction amount and date.")
+                if body.evidence_id is None:
+                    raise UnprocessableError("Attach the bank's sanction letter.")
+                if body.sanction_on > await project_today(self.session, org, project_id):
+                    raise UnprocessableError("The sanction date cannot be in the future.")
+                agreed = await self.session.scalar(
+                    text(
+                        "SELECT agreement_value FROM bookings WHERE id = :b AND project_id = :p"
+                        " AND organization_id = :o"
+                    ),
+                    {"b": row.booking_id, "p": project_id, "o": org},
+                )
+                if agreed is not None and body.sanction_amount > agreed:
+                    raise UnprocessableError(
+                        "The sanctioned amount cannot be more than the agreement value "
+                        f"({agreed:,.2f})."
+                    )
                 row.sanction_amount, row.sanction_on = body.sanction_amount, body.sanction_on
                 row.status = "sanctioned"
             else:
@@ -612,7 +634,7 @@ class RefundService:
             if row.version != body.expected_version:
                 raise StaleVersionError
             if body.action not in REFUND_ACTIONS.get(row.status, ()):
-                raise ConflictError(f"A {row.status} refund cannot be {body.action}ed.")
+                raise ConflictError(f"A {row.status} refund cannot be {past(body.action)}.")
             if body.action == "reject" and not body.reason:
                 raise UnprocessableError("Give a reason for this decision.")
             if body.action in ("approve", "reject"):
@@ -646,22 +668,19 @@ class RefundService:
                     resource_id=row.id,
                 )
                 row.evidence_id, row.status = body.evidence_id, "settled"
+                row.settled_on = await project_today(self.session, org, project_id)
             else:  # reconcile
                 if body.bank_transaction_id is None:
                     raise UnprocessableError("Name the bank statement line that shows the refund.")
-                line = await self.session.scalar(
-                    text(
-                        "SELECT 1 FROM bank_statement_lines l JOIN bank_accounts a"
-                        " ON a.id = l.bank_account_id AND a.organization_id = l.organization_id"
-                        " WHERE l.id = :i AND l.organization_id = :o AND a.project_id = :p"
-                        " AND l.debit > 0"
-                    ),
-                    {"i": body.bank_transaction_id, "o": org, "p": project_id},
+                await lock_free_line(
+                    self.session,
+                    org,
+                    project_id,
+                    body.bank_transaction_id,
+                    side="debit",
+                    amount=Decimal(row.amount),
+                    except_refund=row.id,
                 )
-                if line is None:
-                    raise UnprocessableError(
-                        "That bank statement line is not a debit of this project."
-                    )
                 row.bank_transaction_id, row.status = body.bank_transaction_id, "reconciled"
             row.version += 1
             await self.session.flush()

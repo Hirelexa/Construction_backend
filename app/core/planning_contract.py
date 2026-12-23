@@ -1465,6 +1465,41 @@ class MappingPage(Wire):
     next_cursor: Text | None
 
 
+# Added after RC2 (listBillingBatches): a batch without its lines, for lists.
+BillingBatchStatus = Literal[
+    "draft",
+    "submitted",
+    "returned",
+    "approved",
+    "issuing",
+    "partial",
+    "issued",
+    "failed",
+    "rejected",
+]
+
+
+class BillingBatchSummary(Wire):
+    id: Id
+    project_id: Id
+    version: Version
+    status: BillingBatchStatus
+    currency: Currency
+    total: Amount
+    booking_count: Count
+    certificate_id: Id
+    certificate_label: Text
+    created_at: Timestamp
+    created_by: Id | None
+    submitted_by: Id | None
+    approval_request_id: Id | None
+
+
+class BillingBatchPage(Wire):
+    items: Annotated[list[BillingBatchSummary], Field(min_length=0)]
+    next_cursor: Text | None
+
+
 class SubmissionPage(Wire):
     items: Annotated[list[Submission], Field(min_length=0)]
     next_cursor: Text | None

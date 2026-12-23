@@ -628,17 +628,28 @@ class FinanceRepository:
             if (f.status is None and not f.q)
             else "coalesce(sum(i.received_amount), 0)"
         )
+        # A cancelled booking owes nothing to chase: its invoices stay in history but leave the
+        # money still to come.
+        not_cancelled = (
+            "NOT EXISTS (SELECT 1 FROM bookings bk WHERE bk.id = i.booking_id"
+            " AND bk.organization_id = i.organization_id AND bk.status = 'cancelled')"
+        )
         sql = f"""
             SELECT coalesce(sum(i.total_amount) FILTER (WHERE i.voided_at IS NULL), 0) AS invoiced,
                    {received_sql} AS received,
                    coalesce(sum(i.total_amount - i.received_amount)
-                            FILTER (WHERE i.voided_at IS NULL), 0) AS pending,
+                            FILTER (WHERE i.voided_at IS NULL AND {not_cancelled}), 0) AS pending,
                    coalesce(sum(i.total_amount - i.received_amount)
                             FILTER (WHERE i.voided_at IS NULL AND i.due_date < :today
-                                    AND i.received_amount < i.total_amount), 0) AS overdue,
+                                    AND i.received_amount < i.total_amount
+                                    AND {not_cancelled}), 0) AS overdue,
                    count(*) FILTER (WHERE i.voided_at IS NULL) AS invoice_count,
                    count(*) FILTER (WHERE i.voided_at IS NULL AND i.due_date < :today
-                                    AND i.received_amount < i.total_amount) AS overdue_count
+                                    AND i.received_amount < i.total_amount
+                                    AND {not_cancelled}) AS overdue_count,
+                   (SELECT coalesce(sum(p.amount - p.allocated_amount), 0) FROM payments p
+                     WHERE p.organization_id = :org AND p.project_id = :project
+                       AND p.status = 'recorded') AS unapplied
               FROM invoices i
              WHERE i.organization_id = :org AND i.project_id = :project {where}
         """
@@ -1031,6 +1042,31 @@ class FinanceRepository:
             )
         ).first()
 
+    async def same_expense(
+        self,
+        org: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        payee: str,
+        reference: str,
+        amount: Decimal,
+    ) -> Expense | None:
+        """A live expense with this payee (any letter case), reference and amount, if there is one."""
+        return (
+            await self.session.scalars(
+                select(Expense)
+                .where(
+                    Expense.organization_id == org,
+                    Expense.project_id == project_id,
+                    Expense.voided_at.is_(None),
+                    func.lower(func.trim(Expense.payee)) == payee.strip().lower(),
+                    func.trim(Expense.reference) == reference.strip(),
+                    Expense.amount == amount,
+                )
+                .limit(1)
+            )
+        ).first()
+
     async def expense_by_key(self, org: uuid.UUID, key: str) -> Expense | None:
         return (
             await self.session.scalars(
@@ -1198,7 +1234,8 @@ class FinanceRepository:
                 await self.session.execute(
                     text(
                         "SELECT v.id, v.kind, v.source_name, v.amount, v.invested_on, "
-                        "v.interest_rate, v.note, v.voided_at, v.void_reason FROM investments v "
+                        "v.interest_rate, v.note, v.bank_account_id, v.voided_at, v.void_reason "
+                        "FROM investments v "
                         f"WHERE {page_where} ORDER BY v.invested_on DESC, v.id DESC LIMIT :limit"
                     ),
                     params | {"limit": limit},

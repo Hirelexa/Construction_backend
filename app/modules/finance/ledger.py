@@ -13,7 +13,7 @@ from datetime import date
 
 from sqlalchemy import text
 
-from app.core.errors import NotFoundError, UnprocessableError
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.finance.base import FinanceBase, request_hash
 from app.modules.finance.common import decode_cursor, encode_cursor, money, need
@@ -111,6 +111,20 @@ class LedgerService(FinanceBase):
             await self.repo.bank_account(org, project_id, data.bank_account_id) is None
         ):
             raise NotFoundError("Bank account not found.")
+        if data.reference and data.reference.strip() and data.payee and data.payee.strip():
+            twin = await self.repo.same_expense(
+                org,
+                project_id,
+                payee=data.payee,
+                reference=data.reference,
+                amount=data.amount,
+            )
+            if twin is not None:
+                raise ConflictError(
+                    f"This expense is already recorded: {data.payee.strip()}, reference "
+                    f"{data.reference.strip()}, {data.amount}. If it is a different payment, "
+                    "use a different reference."
+                )
 
         settlement_id: uuid.UUID | None = None
         if data.settlement_id is not None:
@@ -258,6 +272,11 @@ class LedgerService(FinanceBase):
             return InvestmentRow.model_validate(earlier, from_attributes=True), False
         if data.invested_on > project.today:
             raise UnprocessableError("The date cannot be in the future.")
+        if data.bank_account_id is not None and (
+            await self.repo.bank_account(auth.organization.id, project_id, data.bank_account_id)
+            is None
+        ):
+            raise NotFoundError("Bank account not found.")
         investment = Investment(
             organization_id=auth.organization.id,
             project_id=project_id,
@@ -267,6 +286,7 @@ class LedgerService(FinanceBase):
             invested_on=data.invested_on,
             interest_rate=data.interest_rate,
             note=data.note,
+            bank_account_id=data.bank_account_id,
             idempotency_key=key,
             request_hash=fingerprint,
             created_by=auth.user.id,

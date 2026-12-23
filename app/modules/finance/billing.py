@@ -18,6 +18,8 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from sqlalchemy import select
+
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.files import FileStorage
 from app.core.mailer import Email, EmailSender
@@ -50,6 +52,7 @@ from app.modules.finance.models import (
     PaymentPlan,
     PaymentPlanMilestone,
 )
+from app.modules.finance.rcv_position import close_paid_followups
 from app.modules.finance.receipt import Paid, Receipt, receipt_pdf
 from app.modules.finance.repository import InvoiceFilters, PaymentFilters
 from app.modules.finance.schemas import (
@@ -100,6 +103,30 @@ async def _managed(session: Any, org: uuid.UUID, ids: list[uuid.UUID]) -> set[uu
     from app.modules.finance.rcv_billing import managed_milestones
 
     return await managed_milestones(session, org, ids)
+
+
+def _account_missing(row: Any) -> bool:
+    """Whether the project's collection account, as a demand letter prints it, is incomplete."""
+    return not all(
+        (
+            row.collection_account_name,
+            row.collection_account_no,
+            row.collection_ifsc,
+            row.collection_bank,
+            row.collection_branch,
+        )
+    )
+
+
+def _require_account(row: Any) -> None:
+    if _account_missing(row):
+        raise UnprocessableError(
+            "Set the project's collection account (name, number, IFSC, bank and branch) in "
+            "the project settings first."
+        )
+
+
+BOUNCING_MODES = ("cheque", "demand_draft")
 
 
 class BillingService(FinanceBase):
@@ -665,6 +692,7 @@ class BillingService(FinanceBase):
         applied = await self._apply_advances(invoice, by=auth.user.id)
         if applied <= 0:
             raise ConflictError("There is no advance to apply to this invoice.")
+        await close_paid_followups(self.session, auth, client, project_id, [invoice.id])
         await self.audit(
             auth,
             client,
@@ -941,6 +969,7 @@ class BillingService(FinanceBase):
             overdue=money(row.overdue),
             invoice_count=row.invoice_count,
             overdue_count=row.overdue_count,
+            unapplied=money(row.unapplied),
         )
 
     async def invoice_detail(
@@ -964,40 +993,9 @@ class BillingService(FinanceBase):
         self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID
     ) -> tuple[str, bytes]:
         """The demand letter for one invoice, as a PDF, with its file name."""
-        await self.project(auth, project_id)
-        row = await self.repo.demand_context(auth.organization.id, project_id, invoice_id)
-        if row is None:
-            raise NotFoundError("Invoice not found.")
-        if row.voided_at is not None:
-            raise ConflictError("A voided invoice has no demand letter.")
-        account = (
-            row.collection_account_name,
-            row.collection_account_no,
-            row.collection_ifsc,
-            row.collection_bank,
-            row.collection_branch,
-        )
-        if not all(account):
-            raise UnprocessableError(
-                "Set the project's collection account (name, number, IFSC, bank and branch) in "
-                "the project settings first."
-            )
-        text = demand.letter(
-            demand.Demand(
-                issued_on=row.issued_on,
-                due_date=row.due_date,
-                buyers=[row.buyers or row.billed_to_name.upper()],
-                unit=row.unit_number,
-                floor=row.floor,
-                project=row.project_name,
-                stage=row.milestone_name,
-                construction_stage=row.milestone_trigger == "on_stage",
-                base=Decimal(row.taxable_amount),
-                gst=Decimal(row.tax_amount),
-                total=Decimal(row.total_amount),
-                account=demand.Account(*account),
-            )
-        )
+        row, model = await self._demand_model(auth, project_id, invoice_id)
+        _require_account(row)
+        text = demand.letter(model)
         name = f"Demand letter {row.unit_number} {row.issued_on:%d-%m-%Y}.pdf"
         return name, make_pdf(text, labelled=False)
 
@@ -1041,7 +1039,7 @@ class BillingService(FinanceBase):
 
     async def demand_letter_html(
         self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID
-    ) -> dict[str, str | None]:
+    ) -> dict[str, str | bool | None]:
         row, model = await self._demand_model(auth, project_id, invoice_id)
         html = demand.letter_html(model, company_name=auth.organization.name)
         return {
@@ -1049,6 +1047,7 @@ class BillingService(FinanceBase):
             "word_filename": f"Demand-letter-{row.unit_number}-{row.issued_on:%d-%m-%Y}.doc",
             "buyer_email": row.billed_to_email,
             "subject": demand.SUBJECT,
+            "account_missing": _account_missing(row),
         }
 
     async def send_demand_letter_email(
@@ -1060,6 +1059,7 @@ class BillingService(FinanceBase):
         to_email: str | None = None,
     ) -> dict[str, str]:
         row, model = await self._demand_model(auth, project_id, invoice_id)
+        _require_account(row)
         recipient = (to_email or row.billed_to_email or "").strip()
         if not recipient or "@" not in recipient:
             raise UnprocessableError("Buyer email is required to send the demand letter.")
@@ -1145,6 +1145,7 @@ class BillingService(FinanceBase):
                 await self._allocate(
                     org, payment, data.allocations, auto=data.auto_allocate, by=auth.user.id
                 )
+                await self._close_followups(auth, client, project_id, payment)
             await self.audit(
                 auth,
                 client,
@@ -1172,6 +1173,17 @@ class BillingService(FinanceBase):
         if commit:
             await self.commit()
         return await self._payment_row(auth, project_id, payment.id), created
+
+    async def _close_followups(
+        self, auth: AuthContext, client: ClientInfo, project_id: uuid.UUID, payment: Payment
+    ) -> None:
+        """Nobody is chased for an invoice this payment has just paid in full."""
+        paid = await self.session.scalars(
+            select(PaymentAllocation.invoice_id).where(
+                PaymentAllocation.payment_id == payment.id, PaymentAllocation.voided_at.is_(None)
+            )
+        )
+        await close_paid_followups(self.session, auth, client, project_id, list(paid))
 
     async def _allocate(
         self,
@@ -1305,6 +1317,7 @@ class BillingService(FinanceBase):
             amount = await self._allocate(
                 org, payment, data.allocations, auto=data.auto_allocate, by=auth.user.id
             )
+            await self._close_followups(auth, client, project_id, payment)
             await self.audit(
                 auth, client, "Allocated payment", f"{payment.receipt_number}: {amount}",
                 target_type="payment", target_id=payment.id,
@@ -1329,6 +1342,10 @@ class BillingService(FinanceBase):
             status = "bounced" if data.action == "bounce" else "void"
             if payment.status != "recorded":
                 raise ConflictError(f"This payment is already {payment.status}.")
+            if status == "bounced" and payment.mode not in BOUNCING_MODES:
+                raise UnprocessableError(
+                    "Only a cheque or a demand draft can bounce. Void this payment instead."
+                )
             await self.guarded(
                 lambda: self.repo.void_allocations(payment.id, f"Payment {status}: {reason}")
             )
@@ -1513,6 +1530,8 @@ class BillingService(FinanceBase):
         booking = await self.repo.booking(org, project_id, booking_id)
         if booking is None:
             raise NotFoundError("Booking not found.")
+        if booking.status != "cancelled":
+            raise ConflictError("Cancel the booking first. Only a cancelled booking is settled.")
         if await self.repo.settlement(org, booking_id) is not None:
             raise ConflictError("This booking already has a settlement.")
         received = await self.repo.recorded_total(org, booking_id)

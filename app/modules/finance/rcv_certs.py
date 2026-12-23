@@ -21,7 +21,12 @@ from app.core import planning_contract as c
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import ModuleCaller
-from app.modules.finance.rcv_billing import BillingService, certify, func_max
+from app.modules.finance.rcv_billing import (
+    BillingService,
+    certify,
+    func_max,
+    legacy_tower_stages,
+)
 from app.modules.finance.rcv_models import BillingAdjustment, BillingCertificate
 from app.modules.planhub.files import claim_file
 from app.modules.planhub.interface import (
@@ -218,6 +223,11 @@ class CertificateService:
             for r in rows
         ]
 
+    async def _stage(self, row: BillingCertificate) -> uuid.UUID | None:
+        """The milestone certified, also for a tower certificate written before it carried the id."""
+        found = await legacy_tower_stages(self.session, row.organization_id, row.project_id, [row])
+        return row.milestone_id or (found[row.id].milestone_id if row.id in found else None)
+
     async def dto(self, row: BillingCertificate, caller: ModuleCaller) -> Certificate:
         versions = list(
             await self.session.scalars(
@@ -240,7 +250,7 @@ class CertificateService:
             version=row.version,
             subject_key=row.subject_key,
             status=row.status,
-            milestone_id=row.milestone_id,
+            milestone_id=await self._stage(row),
             wbs_id=row.wbs_id,
             scope=_scope(row),
             reference=row.reference,
@@ -406,7 +416,18 @@ class CertificateService:
                 {"m": d.milestone_id, "p": project_id, "o": org},
             )
             if ok is None:
-                raise UnprocessableError("The milestone is not in this project.")
+                stage = await self.session.scalar(
+                    text(
+                        "SELECT 1 FROM construction_milestones WHERE id = :m AND project_id = :p"
+                        " AND organization_id = :o"
+                    ),
+                    {"m": d.milestone_id, "p": project_id, "o": org},
+                )
+                raise UnprocessableError(
+                    "This is a tower's construction stage. It is certified by approving the stage."
+                    if stage
+                    else "The milestone is not in this project."
+                )
         if d.wbs_id is not None:
             ok = await self.session.scalar(
                 text(
@@ -507,7 +528,7 @@ class CertificateService:
                 organization_id=org,
                 project_id=project_id,
                 subject_key=row.subject_key,
-                milestone_id=row.milestone_id,
+                milestone_id=await self._stage(row),
                 wbs_id=row.wbs_id,
                 scope_kind=scope.kind,
                 tower_id=scope.tower_id,

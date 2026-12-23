@@ -10,7 +10,7 @@ import hashlib
 import json
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import planning_contract as c
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.wording import past
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.automations.models import CRMDomainEventOutbox
 from app.modules.finance.interface import PlanStage, payment_plan_stages, stage_release_dates
@@ -91,6 +92,16 @@ def _stage(s: PlanStage) -> calc.Stage:
         offset_days=s.due_in_days,
         eligible_on=eligible,
     )
+
+
+def _priced(line: calc.PlanLine) -> calc.PlanLine:
+    """The line as it is shown beside a problem: a discount bigger than the flat's price is shown as
+    the whole price, so the line is worth nothing rather than less than nothing. The problem itself
+    is reported as a conflict, which stops the plan from being saved."""
+    ceiling = line.area_per_unit_sqft * line.rate_per_sqft + line.premium_per_unit
+    if line.discount_per_unit <= ceiling:
+        return line
+    return replace(line, discount_per_unit=ceiling)
 
 
 def to_calc(line: c.LineDraft | c.PlanLine) -> calc.PlanLine:
@@ -368,6 +379,15 @@ class SalesPlanService:
         seen_units: set[uuid.UUID] = set()
         for i, line in enumerate(draft.lines):
             where = f"lines[{i}]"
+            if calc.unit_value(to_calc(line)) < 0:
+                conflicts.append(
+                    issue(
+                        "discount_too_large",
+                        f"Line {i + 1}: the discount per flat is more than the flat's price "
+                        "(area x rate plus premium).",
+                        field=f"{where}.discount_per_unit",
+                    )
+                )
             if not first <= line.month <= last:
                 conflicts.append(
                     issue(
@@ -531,7 +551,7 @@ class SalesPlanService:
                     )
                 )
         return Checked(
-            lines=[to_calc(i) for i in draft.lines],
+            lines=[_priced(to_calc(i)) for i in draft.lines],
             conflicts=conflicts,
             warnings=warnings,
             stages=stages,
@@ -834,7 +854,7 @@ class SalesPlanService:
             if row.version != body.expected_version:
                 raise StaleVersionError
             if body.action not in STATE_ACTIONS.get(row.status, ()):
-                raise ConflictError(f"A {row.status} plan cannot be {body.action}ed.")
+                raise ConflictError(f"A {row.status} plan cannot be {past(body.action)}.")
             if body.action in ("return", "reject") and not body.reason:
                 raise UnprocessableError("Give a reason for this decision.")
             handler = getattr(self, f"_do_{body.action}")
