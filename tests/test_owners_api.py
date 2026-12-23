@@ -7,6 +7,7 @@ tests insert them directly.
 
 import uuid
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -198,6 +199,11 @@ EXTENDED_KEYS = {
     "loan_bank",
     "stamp_duty",
     "parking_slots",
+    "parking_type",
+    "parking_level",
+    "parking_size",
+    "parking_bays",
+    "parking_amount",
     "possession_date",
 }
 
@@ -257,6 +263,41 @@ async def test_with_view_extended_every_field_is_there(
     assert stats["by_loan_status"] == {"sanctioned": 1, "not_applied": 1}
     export = await call(api, "GET", site.path("/owner-bookings/export"), PM)
     assert "HDFC" in export.text
+
+
+async def test_parking_sold_shows_even_before_any_bay_is_allotted(
+    api: AsyncClient,
+    session: AsyncSession,
+    app_role: AppRole,
+    site: inv.Site,
+    sold: dict[str, str],
+) -> None:
+    # A flat sold with a parking entitlement: the bays are allotted later in Inventory.
+    async with tamper(session, app_role):
+        await session.execute(
+            text(
+                "update bookings set parking_type = 'covered', parking_level = 'B1',"
+                " parking_size = '9 x 18 ft', parking_slots = 2, parking_amount = 400000"
+                " where id = :b"
+            ),
+            {"b": sold["first"]},
+        )
+    listing = await ok(await call(api, "GET", site.path("/owner-bookings"), PM))
+    rows = {item["id"]: item for item in listing["items"]}
+    bought, plain = rows[sold["first"]], rows[sold["second"]]
+    assert bought["parking_type"] == "covered"
+    assert bought["parking_level"] == "B1"
+    assert bought["parking_size"] == "9 x 18 ft"
+    assert bought["parking_bays"] == 2
+    assert Decimal(bought["parking_amount"]) == Decimal("400000")
+    assert bought["parking_slots"] == []  # sold, but no bay allotted yet
+    assert plain["parking_type"] is None
+    assert plain["parking_bays"] is None
+    detail = await ok(
+        await call(api, "GET", site.path(f"/bookings/{sold['first']}/owner-details"), PM)
+    )
+    assert detail["details"]["parking_type"] == "covered"
+    assert detail["details"]["parking_bays"] == 2
 
 
 async def test_bookings_show_the_sales_person_and_the_money_paid_and_filter_by_floor(

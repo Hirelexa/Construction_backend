@@ -8,6 +8,7 @@ The rules that matter most:
 """
 
 import hashlib
+import math
 import uuid
 from collections import Counter
 from collections.abc import Sequence
@@ -23,7 +24,7 @@ from app.core.errors import ConflictError, ForbiddenError, NotFoundError, Unproc
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
 from app.modules.foundation.interface import release_blocker
 from app.modules.inventory import floor_plans, importer
-from app.modules.inventory.booking import free_bays_by_level
+from app.modules.inventory.booking import available_bays, free_bays_by_level
 from app.modules.inventory.models import (
     BuildingFloor,
     ParkingArea,
@@ -37,6 +38,7 @@ from app.modules.inventory.models import (
 )
 from app.modules.inventory.repository import InventoryRepository, UnitFilters
 from app.modules.inventory.schemas import (
+    MAX_GENERATED_BAYS,
     BulkLabels,
     BulkLabelsResult,
     ChangedUnit,
@@ -72,6 +74,8 @@ from app.modules.inventory.schemas import (
     StatRow,
     StatsOut,
     StructureOut,
+    TowerBaysFromFlats,
+    TowerBaysPlan,
     TowerCreate,
     TowerOut,
     TowerParkingOut,
@@ -80,6 +84,7 @@ from app.modules.inventory.schemas import (
     TransitionFilters,
     TransitionRequest,
     TransitionResult,
+    UnitBayOut,
     UnitCreate,
     UnitDetail,
     UnitDetailsUpdate,
@@ -396,6 +401,118 @@ class InventoryService:
             raise _conflict_from(exc) from exc
         return TowerParkingOut(tower=TowerOut.model_validate(tower), bays_added=len(bays))
 
+    async def set_tower_bays_from_flats(
+        self,
+        ctx: AuthContext,
+        project_id: uuid.UUID,
+        tower_id: uuid.UUID,
+        data: TowerBaysFromFlats,
+        client: ClientInfo,
+    ) -> TowerBaysPlan:
+        """Create the bays a tower needs for its flats: ``bays_per_flat`` for each flat, which come
+        with it, and ``extra_percent`` of that many again for sale. Only the shortfall is created,
+        spread over the levels, so asking again never doubles the bays. With ``preview`` nothing is
+        written."""
+        org = await self._project(ctx, project_id)
+        tower = await self.repo.get_tower(org, project_id, tower_id)
+        if tower is None:
+            raise NotFoundError("Tower not found.")
+        if tower.kind != "tower":
+            raise UnprocessableError(
+                f"{tower.name} is a {tower.kind}; it has no parking of its own."
+            )
+        levels = data.levels or max(tower.parking_levels, 1)
+        if levels < tower.parking_levels:
+            raise UnprocessableError(
+                f"{tower.name} already has {tower.parking_levels} parking levels; "
+                "levels cannot be removed here."
+            )
+        flats = await self.repo.count_units(org, project_id, UnitFilters(tower_id=(tower.id,)))
+        if flats == 0:
+            raise UnprocessableError(f"{tower.name} has no flats yet, so there is nothing to size.")
+        included_wanted = flats * data.bays_per_flat
+        extra_wanted = math.ceil(included_wanted * data.extra_percent / 100)
+        area = await self.repo.tower_parking_area(
+            org, project_id, tower, parking_area_name(tower.name)
+        )
+        by_status: dict[str, int] = {}
+        highest = 0
+        if area is not None:
+            by_status = await self.repo.bays_by_status(org, area.id)
+            _, highest = await self.repo.bays_by_level(org, area.id)
+        included_have = by_status.get("free", 0) + by_status.get("allotted", 0)
+        extra_have = by_status.get("separate_sale", 0)
+        included_added = max(0, included_wanted - included_have)
+        extra_added = max(0, extra_wanted - extra_have)
+        if highest + included_added + extra_added > MAX_GENERATED_BAYS:
+            raise UnprocessableError(
+                f"{tower.name} would have more than {MAX_GENERATED_BAYS} bays; "
+                "set its bays level by level instead."
+            )
+        single_levels = {
+            p.code for p in await self.repo.parking_prices(org, project_id) if "+" not in p.code
+        }
+        plan = TowerBaysPlan(
+            tower=TowerOut.model_validate(tower),
+            flats=flats,
+            levels=levels,
+            included_wanted=included_wanted,
+            extra_wanted=extra_wanted,
+            included_have=included_have,
+            extra_have=extra_have,
+            included_added=included_added,
+            extra_added=extra_added,
+            unpriced_levels=[f"B{n}" for n in range(1, levels + 1) if f"B{n}" not in single_levels],
+            applied=False,
+        )
+        if data.preview or included_added + extra_added == 0:
+            return plan
+        if area is None:
+            area = ParkingArea(
+                organization_id=org,
+                project_id=project_id,
+                tower_id=tower.id,
+                name=parking_area_name(tower.name),
+            )
+            await self.repo.add(area)
+        else:
+            area.tower_id = tower.id
+        # The bays that come with a flat first, then those for sale, each group dealt out over the
+        # levels in turn so the basements fill evenly.
+        kinds = ["free"] * included_added + ["separate_sale"] * extra_added
+        group_index = {"free": 0, "separate_sale": 0}
+        bays: list[ParkingSlot] = []
+        for kind in kinds:
+            level = group_index[kind] % levels + 1
+            group_index[kind] += 1
+            highest += 1
+            bays.append(
+                ParkingSlot(
+                    organization_id=org,
+                    area_id=area.id,
+                    bay_number=highest,
+                    vehicle_type="car",
+                    level_code=f"B{level}",
+                    floor=-level,
+                    status=kind,
+                    sale_price=data.extra_price if kind == "separate_sale" else None,
+                )
+            )
+        tower.parking_levels = max(tower.parking_levels, levels)
+        try:
+            await self.repo.add_all(bays)
+            await self._audit(
+                ctx,
+                client,
+                f"Set up parking for tower {tower.name} from its flats",
+                f"{flats} flats: {included_added} bays with the flats, {extra_added} for sale",
+            )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise _conflict_from(exc) from exc
+        return plan.model_copy(update={"applied": True, "tower": TowerOut.model_validate(tower)})
+
     async def _non_tower(
         self, org: uuid.UUID, project_id: uuid.UUID, tower_id: uuid.UUID, floor: int
     ) -> Tower:
@@ -560,6 +677,14 @@ class InventoryService:
                 )
             )
         return out
+
+    async def unit_bays(
+        self, ctx: AuthContext, project_id: uuid.UUID, unit_id: uuid.UUID
+    ) -> list[UnitBayOut]:
+        """The bays in the flat's own tower that it can be booked with, and what each costs."""
+        org = await self._project(ctx, project_id)
+        bays = await available_bays(self.session, org, project_id, unit_id)
+        return [UnitBayOut.model_validate(b, from_attributes=True) for b in bays]
 
     async def create_unit_type(
         self, ctx: AuthContext, project_id: uuid.UUID, data: UnitTypeCreate, client: ClientInfo

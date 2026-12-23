@@ -1,4 +1,5 @@
-"""The file of a design deliverable: a drawing or document uploaded next to (or instead of) a link.
+"""The file of a record: a drawing or document uploaded next to (or instead of) a link or reference.
+Design deliverables, legal records and statutory approvals each take one.
 
 Same rules as every upload (``app.core.files``): a size limit read in small pieces, the type
 from the file's first bytes (never the name or header), a server-made storage key, and the
@@ -11,7 +12,7 @@ import io
 import uuid
 import zipfile
 from collections.abc import AsyncIterator
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,8 +26,12 @@ from app.core.files import (
     display_name,
     new_key,
 )
-from app.modules.foundation import models as m
-from app.modules.foundation.catalogue import DESIGN_DELIVERABLES
+from app.modules.foundation.catalogue import (
+    APPROVALS,
+    DESIGN_DELIVERABLES,
+    LEGAL_RECORDS,
+    Register,
+)
 from app.modules.foundation.repository import FoundationRepository
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -34,6 +39,8 @@ DOC = "application/msword"
 ALLOWED = frozenset({"application/pdf", "image/png", "image/jpeg", DOCX, DOC})
 INLINE = frozenset({"application/pdf", "image/png", "image/jpeg"})
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+# The registers whose records take an uploaded file.
+DOCUMENT_REGISTERS = (DESIGN_DELIVERABLES, LEGAL_RECORDS, APPROVALS)
 MAX_ZIP_ENTRIES = 2000
 MAX_UNPACKED = 100_000_000
 
@@ -61,29 +68,30 @@ def sniff(raw: bytes, file_name: str | None) -> str | None:
     return None
 
 
-class DeliverableFiles:
+class RecordFiles:
     def __init__(self, session: AsyncSession, storage: FileStorage) -> None:
         self.session = session
         self.storage = storage
         self.repo = FoundationRepository(session)
 
     async def _row(
-        self, organization_id: uuid.UUID, project_id: uuid.UUID, row_id: uuid.UUID
-    ) -> m.DesignDeliverable:
-        row = await self.repo.get(DESIGN_DELIVERABLES, organization_id, project_id, row_id)
+        self, reg: Register, organization_id: uuid.UUID, project_id: uuid.UUID, row_id: uuid.UUID
+    ) -> Any:
+        row = await self.repo.get(reg, organization_id, project_id, row_id)
         if row is None:
-            raise NotFoundError("This deliverable was not found.")
-        return cast(m.DesignDeliverable, row)
+            raise NotFoundError(f"This {reg.label} was not found.")
+        return cast(Any, row)
 
     async def upload(
         self,
+        reg: Register,
         organization_id: uuid.UUID,
         project_id: uuid.UUID,
         row_id: uuid.UUID,
         raw: bytes,
         file_name: str | None,
-    ) -> m.DesignDeliverable:
-        row = await self._row(organization_id, project_id, row_id)
+    ) -> Any:
+        row = await self._row(reg, organization_id, project_id, row_id)
         if not raw:
             raise UnprocessableError("The file is empty.")
         if len(raw) > MAX_FILE_BYTES:
@@ -111,17 +119,25 @@ class DeliverableFiles:
         return row
 
     async def open(
-        self, organization_id: uuid.UUID, project_id: uuid.UUID, row_id: uuid.UUID
-    ) -> tuple[m.DesignDeliverable, AsyncIterator[bytes]]:
-        row = await self._row(organization_id, project_id, row_id)
+        self,
+        reg: Register,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        row_id: uuid.UUID,
+    ) -> tuple[Any, AsyncIterator[bytes]]:
+        row = await self._row(reg, organization_id, project_id, row_id)
         if not row.document_key or not await self.storage.exists(row.document_key):
-            raise NotFoundError("This deliverable has no uploaded file.")
+            raise NotFoundError(f"This {reg.label} has no uploaded file.")
         return row, self.storage.stream(row.document_key)
 
     async def remove(
-        self, organization_id: uuid.UUID, project_id: uuid.UUID, row_id: uuid.UUID
-    ) -> m.DesignDeliverable:
-        row = await self._row(organization_id, project_id, row_id)
+        self,
+        reg: Register,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        row_id: uuid.UUID,
+    ) -> Any:
+        row = await self._row(reg, organization_id, project_id, row_id)
         old = row.document_key
         row.document_key = row.document_name = row.document_type = None
         row.document_size = None

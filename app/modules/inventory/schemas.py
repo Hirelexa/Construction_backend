@@ -661,6 +661,37 @@ class TowerParkingOut(BaseModel):
     bays_added: int
 
 
+class TowerBaysFromFlats(Strict):
+    """How many bays a tower should have for its flats: some come with a flat, some are for sale.
+
+    ``bays_per_flat`` bays are included for every flat, plus ``extra_percent`` of that many again
+    for sale to people with more vehicles. Only the shortfall is created; nothing is removed."""
+
+    bays_per_flat: Annotated[int, Field(ge=1, le=4)] = 1
+    extra_percent: Annotated[int, Field(ge=0, le=200)] = 50
+    # How many basement levels to spread the bays over; the tower's own count when left out.
+    levels: Annotated[int, Field(ge=1, le=10)] | None = None
+    # What each for-sale bay costs. Left out, the bays are for sale with the price still to set.
+    extra_price: Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)] | None = None
+    preview: bool = False
+
+
+class TowerBaysPlan(BaseModel):
+    tower: TowerOut
+    flats: int
+    levels: int
+    included_wanted: int
+    extra_wanted: int
+    included_have: int
+    extra_have: int
+    included_added: int
+    extra_added: int
+    # Levels with no single-level price in the project's parking price list (for example "B2"):
+    # the first bay on such a level is charged nothing until the price is set.
+    unpriced_levels: list[str]
+    applied: bool
+
+
 class StructureGenerated(BaseModel):
     towers: int
     flats: int
@@ -1036,6 +1067,18 @@ class ParkingOptionOut(BaseModel):
     available: bool
     needs: list[ParkingLevelNeed]
     reason: str | None
+
+
+class UnitBayOut(BaseModel):
+    """A bay a flat can be booked with: one that comes with the flat, or one offered for sale."""
+
+    id: uuid.UUID
+    bay_number: int
+    level_code: str
+    floor: int | None
+    vehicle_type: Literal["car", "bike"]
+    for_sale: bool
+    charge: Decimal
 
 
 class ParkingBaysAdd(Strict):
