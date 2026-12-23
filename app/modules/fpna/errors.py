@@ -46,3 +46,9 @@ class FeedUnavailableError(AppError):
     status_code = 503
     code = "feed_unavailable"
     message = "A source this needs is not available."
+
+
+class ApprovalRequiredError(AppError):
+    status_code = 409
+    code = "approval_required"
+    message = "That change needs a second person's approval."

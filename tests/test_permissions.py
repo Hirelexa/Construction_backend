@@ -231,6 +231,7 @@ FPNA_KEYS = {
         "fpna_audit": ("view",),
         "fpna_report": ("export",),
         "fpna_setup": ("view", "manage"),
+        "fpna_policy": ("view", "manage"),
         "fpna_fundtransfer": ("view", "create", "act", "record", "reverse"),
     }.items()
     for action in actions

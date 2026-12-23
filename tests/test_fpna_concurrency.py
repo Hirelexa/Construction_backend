@@ -5,6 +5,7 @@ import asyncio
 import json
 import uuid
 from datetime import timedelta
+from decimal import Decimal as D
 from typing import Any
 
 import pytest
@@ -504,4 +505,139 @@ async def test_two_approvals_of_one_transfer_post_one_pair_of_legs(conc: dict[st
             k=f"transfer:{t['reference']}",
         )
         == 2
+    )
+
+
+async def _active_plan(conc: dict[str, Any], ids: dict[str, Any]) -> dict[str, Any]:
+    body = {
+        "name": "FY", "fiscal_start": str(FY.replace(year=FY.year + 3)), "owner_id": ids["admin"], "currency": "INR", "policy": "approval",
+        "lines": [{
+            "key": str(uuid.uuid4()),
+            "dimensions": {"department_id": ids["dept"], "cost_center_id": ids["centre"], "category_id": ids["cat"]},
+            "annual": "12000000.00", "method": "equal", "months": [],
+        }],
+    }  # fmt: skip
+    pv = (await fpna(conc, "POST", "/budgets/preview", json=body, headers=key())).json()
+    plan = (
+        await fpna(
+            conc,
+            "POST",
+            "/budgets",
+            json={"data": pv["normalized"], "digest": pv["digest"]},
+            headers=key(),
+        )
+    ).json()
+    for action in ("submit", "approve", "activate"):
+        payload = {"expected_version": plan["version"], "action": action, "reason": action + " it"}
+        if action == "approve":
+            payload["approval_id"] = plan["approval_id"]
+        plan = (
+            await fpna(
+                conc,
+                "POST",
+                f"/budgets/{plan['id']}/actions",
+                ADMIN if action == "submit" else PM,
+                json=payload,
+                headers=key(),
+            )
+        ).json()
+    assert plan["status"] == "active"
+    return dict(plan)
+
+
+async def test_two_movements_that_do_not_both_fit_the_available_budget_are_not_both_created(
+    conc: dict[str, Any],
+) -> None:
+    """D-05: a month's budget is reserved when a movement is created, under lock. Two different
+    movements each take ₹8 lakh of a month's ₹10 lakh; created at the same instant, exactly one is, and
+    only that one can then be approved. The same ₹8 lakh is never taken twice."""
+    ids = await setup(conc)
+    plan = await _active_plan(conc, ids)
+    line, months = plan["data"]["lines"][0]["key"], plan["data"]["lines"][0]["months"]
+    previews: list[tuple[dict[str, Any], str]] = []
+    for target in (1, 2):  # carry the same ₹8 lakh into two different months
+        move = {
+            "kind": "carry_next", "reason": "Carry", "reserve_delta": "0.00", "authority_delta": "0.00",
+            "legs": [
+                {"plan_id": plan["id"], "line_key": line, "month": months[0]["month"], "delta": "-800000.00", "expected_version": plan["version"]},
+                {"plan_id": plan["id"], "line_key": line, "month": months[target]["month"], "delta": "800000.00", "expected_version": plan["version"]},
+            ],
+        }  # fmt: skip
+        pr = await fpna(conc, "POST", "/adjustments/preview", json=move, headers=key())
+        assert pr.status_code == 200, pr.text  # both look fine while neither exists yet
+        previews.append((move, pr.json()["digest"]))
+
+    async def create(move: dict[str, Any], digest: str) -> Any:
+        return await fpna(
+            conc, "POST", "/adjustments", json={"data": move, "digest": digest}, headers=key()
+        )
+
+    results = await asyncio.gather(*[create(m, d) for m, d in previews])
+    codes = sorted(r.status_code for r in results)
+    assert codes.count(201) == 1, codes  # the budget is reserved under lock: only one fits
+    assert all(c in (201, 409) for c in codes), codes
+    winner = await submit(
+        conc, "/adjustments", next(r.json() for r in results if r.status_code == 201)
+    )
+    done = await decide(conc, "/adjustments", winner)
+    assert done.status_code == 200, done.text
+    assert (
+        await scalar(
+            conc,
+            "select count(distinct a.id) from fpna_adjustments a join fpna_adjustment_legs l on l.adjustment_id = a.id"
+            " where a.status = 'approved' and l.plan_id = :p",
+            p=plan["id"],
+        )
+        == 1
+    )  # this plan only: other tests share the database
+    revised = (
+        await fpna(
+            conc,
+            "GET",
+            "/utilization",
+            params={
+                "scope": "project",
+                "start": months[0]["month"] + "-01",
+                "end": months[2]["month"] + "-01",
+                "plan_id": plan["id"],
+            },
+        )
+    ).json()["items"]
+    assert D(revised[0]["revised"]) == D("200000.00")  # the month was never taken twice
+    assert sum(D(u["revised"]) for u in revised) == D("3000000.00")  # the three months still add up
+
+
+async def test_two_worker_processes_recalculate_one_forecast_once(conc: dict[str, Any]) -> None:
+    """Two real operating-system processes run the worker command at the same moment: one snapshot."""
+    import os
+    import sys
+
+    ids = await setup(conc)
+    body = {
+        "scope": "project", "as_of": str(TODAY), "start": str(TODAY.replace(day=1)), "months": 3, "grain": "month",
+        "opening_source_id": ids["account"], "reserve": "0.00", "include_financing": True,
+    }  # fmt: skip
+    job = (await fpna(conc, "POST", "/forecasts/run", json=body, headers=key())).json()
+    url = conc["engine"].url.render_as_string(hide_password=False)  # the fixture's own database
+    env = {**os.environ, "DATABASE_URL": url, "ENVIRONMENT": "test"}
+    procs = [
+        await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "app.cli", "run-forecasts", env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        for _ in range(2)
+    ]  # fmt: skip
+    outs = [(await p.communicate())[0].decode() for p in procs]
+    assert [p.returncode for p in procs] == [0, 0], outs
+    state = (await fpna(conc, "GET", f"/jobs/{job['id']}")).json()
+    assert state["state"] == "succeeded"
+    assert (
+        await scalar(
+            conc, "select count(*) from fpna_forecasts where id = :i", i=state["result_id"]
+        )
+        == 1
+    )
+    assert (
+        await scalar(conc, "select count(*) from fpna_forecasts where job_id = :j", j=job["id"])
+        == 1
     )

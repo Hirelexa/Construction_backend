@@ -16,6 +16,7 @@ from sqlalchemy import select, text
 from app.core.errors import NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.fpna import calc
+from app.modules.fpna import policy as pol
 from app.modules.fpna.base import Stored, register
 from app.modules.fpna.contract import (
     Rc4Decision,
@@ -330,6 +331,7 @@ class DebtMixin(MoveMixin):
             await self.act(
                 caller, project_id, row, body, source_type=FACILITY, subject=SubjectType.FPNA_FACILITY,
                 action_kind="fpna_facility_review", reference=f"Facility {row.reference}"[:160], needs_activation=True,
+                policy=pol.for_facility(row) if body.action == "submit" else None,
             )  # fmt: skip
             return 200, await self.facility_dto(caller, row)
 
@@ -574,6 +576,7 @@ class DebtMixin(MoveMixin):
             await self.act(
                 caller, project_id, e, body, source_type=EVENT, subject=SubjectType.FPNA_DEBT_EVENT,
                 action_kind="fpna_debt_event_review", reference=f"{e.kind} {e.reference}"[:160], needs_activation=False, locked_months=months,
+                policy=pol.for_event(e) if body.action == "submit" else None,
             )  # fmt: skip
             return 200, self.event_dto(caller, e)
 

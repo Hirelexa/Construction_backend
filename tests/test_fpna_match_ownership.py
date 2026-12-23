@@ -15,6 +15,7 @@ from tests import fpna_support as fp
 from tests import test_inventory_api as inv
 from tests.conftest import AppRole
 from tests.finance_support import accounts, api, world  # noqa: F401  (fixtures: both DB roles)
+from tests.sp_support import ADMIN, PM, SALES, VIEWER, call, key, ok, user_id
 from tests.sp_support import ADMIN, PM, SALES, VIEWER, call, key, user_id
 from tests.test_fpna_bank_maker_checker import MAKER, act
 from tests.test_fpna_financing_recon import bank_line
@@ -104,6 +105,11 @@ async def test_ownership_reassignment_and_no_decision_by_anyone_who_held_it(
     assert moved.status_code == 200, moved.text
     h = moved.json()
     assert (h["owner_id"], h["version"], h["created_by"]) == (sales, m["version"] + 1, viewer)
+    # the new owner is told, through the action centre and a notification, and only they
+    notes = (await ok(await call(api, "GET", "/notifications", SALES)))["items"]
+    assert [n["kind"] for n in notes].count("fpna_match_assigned") == 1
+    others = (await ok(await call(api, "GET", "/notifications", VIEWER)))["items"]
+    assert "fpna_match_assigned" not in [n["kind"] for n in others]
     # the creator no longer holds it; the new holder edits and sends it
     got = await call(api, "GET", path, SALES)
     assert got.status_code == 200, got.text

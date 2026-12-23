@@ -16,6 +16,7 @@ from sqlalchemy import func, select, text
 from app.core.errors import NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.fpna import calc
+from app.modules.fpna import policy as pol
 from app.modules.fpna.base import Rc4Base, Stored, register, source
 from app.modules.fpna.contract import (
     Rc4Bucket,
@@ -618,6 +619,7 @@ class BudgetMixin(Rc4Base):
                 action_kind="fpna_budget_review", reference=f"Budget {row.name} {row.fiscal_start:%Y}"[:160],
                 needs_activation=True, locked_months=self._plan_months,
                 submit_keys=("fpna_budget:submit", "fpna_budget:act"), decide_key="fpna_budget:act",
+                policy=await pol.for_plan(self.session, row) if body.action == "submit" else None,
             )  # fmt: skip
             return 200, await self.plan_dto(caller, row)
 
@@ -859,6 +861,21 @@ class BudgetMixin(Rc4Base):
             for p in await self.session.scalars(stmt.order_by(FpnaPlan.fiscal_start, FpnaPlan.id))
             if calc.add_months(p.fiscal_start, 12) > start and p.fiscal_start <= end
         ]
+        allowed = await self.dept_scope(caller, project_ids[0])
+        if allowed is not None and rows:
+            # The same rule as the budget register: a budget with another department's lines is not
+            # theirs, so the dashboard and the use of budget never count it either.
+            foreign = set(
+                await self.session.scalars(
+                    select(FpnaPlanLine.plan_id)
+                    .where(
+                        FpnaPlanLine.plan_id.in_([p.id for p in rows]),
+                        FpnaPlanLine.department_id.notin_(allowed),
+                    )
+                    .distinct()
+                )
+            )
+            rows = [p for p in rows if p.id not in foreign]
         if plan_id is not None and not rows:
             raise NotFoundError("Budget not found.")
         return rows

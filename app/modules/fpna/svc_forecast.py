@@ -317,26 +317,14 @@ class ForecastMixin(CashMixin):
 
         from app.modules.forecast import sources as fs
 
-        # Money moved between two projects of the same group adds nothing to the group: the matched
-        # out and in legs of one transfer are both left out of an organization view.
-        transfers: dict[str, list[FpnaCash]] = {}
-        for tc in await self.session.scalars(
-            select(FpnaCash).where(
-                FpnaCash.project_id.in_(project_ids),
-                FpnaCash.obligation_key.like("transfer:%"),
-                FpnaCash.stage != "reversed",
-            )
-        ):
-            transfers.setdefault(tc.obligation_key.split(":", 1)[1], []).append(tc)
-        skip = {
-            tc.id
-            for rows in transfers.values()
-            if {r.direction for r in rows} == {"in", "out"}
-            and len({r.project_id for r in rows}) > 1
-            and len({r.amount for r in rows}) == 1
-            for tc in rows
-        }
+        # Both legs of a transfer between two projects of the view add nothing to it.
+        skip = await self.internal_transfer_legs(project_ids)
+        # A forecast of a past day reads the cash register as that day saw it, in a savepoint that is
+        # undone afterwards: the shared register always describes today and a pinned run never
+        # rewrites it (a later rolling view would otherwise see the past, or the past the present).
+        pinned = run.as_of < date.today()
         for pid in project_ids:
+            savepoint = await self.session.begin_nested() if pinned else None
             statuses = await self.rebuild_cash(org, pid, run.as_of)
             all_cov += _coverage(statuses)
             account = (
@@ -490,8 +478,14 @@ class ForecastMixin(CashMixin):
                         "reason": None,
                     }
                 )
+            rows_used = len(cash)
+            if savepoint is not None:
+                await savepoint.rollback()
+            # The fingerprint describes the source state that is actually stored. A pinned run's
+            # transient register (undone just above) is never part of it; fingerprinting inside the
+            # savepoint made every historical snapshot look stale at once and refreshed it forever.
             versions[str(pid)] = {
-                "cash_rows": len(cash),
+                "cash_rows": rows_used,
                 "fingerprint": await self._fingerprint(org, pid),
             }
         if scenario and financing_on:
@@ -615,11 +609,14 @@ class ForecastMixin(CashMixin):
     async def _fingerprint(self, org: uuid.UUID, project_id: uuid.UUID) -> str:
         from app.modules.forecast.service import ForecastService
 
+        # Only the register rows that are themselves sources (debt, transfer, assumption) count: the
+        # obligation rows are derived from the records fingerprinted below, so rebuilding them is not a change.
         base = await ForecastService(self.session).inputs_fingerprint(org, project_id)
         extra = (
             await self.session.execute(
                 text(
-                    "SELECT (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_cash WHERE project_id = :p),"
+                    "SELECT (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_cash WHERE project_id = :p"
+                    "   AND (obligation_key LIKE 'debt:%' OR obligation_key LIKE 'transfer:%' OR obligation_key LIKE 'assumption:%')),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_debt_events WHERE project_id = :p),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_facilities WHERE project_id = :p),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_matches WHERE project_id = :p),"

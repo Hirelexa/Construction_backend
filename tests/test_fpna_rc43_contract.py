@@ -13,6 +13,7 @@ from app.main import create_app
 HERE = Path(__file__).parent.parent / "docs/fpna/contract"
 CONTRACTS = {
     name: json.loads((HERE / f"Bonsai_{name}_OpenAPI.json").read_text())
+    for name in ("RC4_3", "RC4_3_1", "RC4_3_2")
     for name in ("RC4_3", "RC4_3_1")
 }
 RUNTIME = create_app().openapi()

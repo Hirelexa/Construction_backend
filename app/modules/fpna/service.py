@@ -1,5 +1,9 @@
 """The financial planning service: one facade over the domain services, one method per operation."""
 
+from app.modules.fpna.automation import AutomationMixin
+
+
+class Rc4Service(AutomationMixin):
 from app.modules.fpna.rc43 import VersionMixin
 
 

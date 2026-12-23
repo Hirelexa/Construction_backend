@@ -199,3 +199,61 @@ async def test_access_can_be_reviewed_and_every_change_is_listed(
     assert (
         await call(api, "GET", path + "/effective", ADMIN, params={"user_id": str(uuid.uuid4())})
     ).status_code == 404
+
+
+async def test_the_dashboard_and_the_budget_register_reconcile_for_a_limited_person(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    """The overview counts only the budgets the register lists: a budget with another department's lines
+    is in neither, so the two never disagree for the same authorised scope."""
+    ids = await setup(api, session, app_role)
+    fin = ids["fin"]
+    await scope(api, ids, ids["viewer_id"], "marketing")
+    window: dict[str, Any] = {
+        "start": str(ids["years"][0]),
+        "end": str(ids["years"][2] + timedelta(days=364)),
+        "scope": "project",
+        "as_of": str(TODAY),
+    }
+    listed = 0
+    for y in ids["years"]:
+        page = await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=str(y))
+        listed += len(page["items"])
+    assert listed == 1  # the marketing budget; the construction and the mixed one are not theirs
+    board = await fp.get(api, fin, "/overview", VIEWER, **window)
+    assert board["approved"] == "6000000.00"  # exactly that budget, none of the others
+    everyone = await fp.get(api, fin, "/overview", ADMIN, **window)
+    # 6m (marketing) + 6m (construction) + the mixed budget's two lines of 6m
+    assert everyone["approved"] == "24000000.00"
+
+
+async def test_a_person_lookup_is_offered_to_access_workflows_with_names_only(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    from tests.sp_support import SALES
+
+    ids = await setup(api, session, app_role)
+    fin = ids["fin"]
+    path = fp.path(fin, "/lookups")
+    assert (await call(api, "GET", path, SALES, params={"kind": "user"})).status_code == 403
+    await fp.sql(
+        session, app_role,
+        "insert into module_role_permissions (role_id, permission)"
+        " select m.role_id, k from module_memberships m join accounts a on a.id = m.account_id,"
+        " unnest(array['fpna_access:view', 'fpna_setup:manage']) k"
+        " where a.email = :e and m.module_id = 'crm' and m.organization_id = :o on conflict do nothing",
+        e=SALES, o=fin.org,
+    )  # fmt: skip
+    got = await call(api, "GET", path, SALES, params={"kind": "user"})
+    assert got.status_code == 200, got.text
+    items = got.json()["items"]
+    assert items
+    assert {k for i in items for k in i} == {
+        "id",
+        "label",
+        "kind",
+        "project_id",
+        "active",
+    }  # names only
+    # the employee directory itself stays closed to this person
+    assert (await call(api, "GET", "/hrms/employees", SALES)).status_code in (403, 404)

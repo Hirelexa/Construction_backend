@@ -14,7 +14,9 @@ from sqlalchemy import func, select
 
 from app.core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
+from app.modules.fpna import budget_policy as bp
 from app.modules.fpna import calc
+from app.modules.fpna import policy as pol
 from app.modules.fpna.base import Stored, register
 from app.modules.fpna.contract import (
     Rc4Decision,
@@ -70,6 +72,7 @@ class MoveMixin(BudgetMixin):
         *,
         at_approval: bool = False,
         adjustment_id: uuid.UUID | None = None,
+        lock: bool = False,
     ) -> tuple[list[Any], dict[uuid.UUID, FpnaPlan]]:
         """Every rule of a movement against the live records. Returns the affected rows (before)."""
         legs = data.legs
@@ -110,12 +113,15 @@ class MoveMixin(BudgetMixin):
                 FpnaPlan.project_id == project_id,
                 FpnaPlan.organization_id == caller.organization_id,
             )
-            plan = await self.session.scalar(stmt.with_for_update() if at_approval else stmt)
+            plan = await self.session.scalar(
+                stmt.with_for_update() if (at_approval or lock) else stmt
+            )
             if plan is None:
                 raise NotFoundError("Budget not found.")
             if plan.status != "active":
                 raise PolicyMissingError("Authority can be moved only on an active budget.")
             plans[pid] = plan
+        await bp.check(self.session, caller.organization_id, project_id, data, plans)
         seen: set[tuple[uuid.UUID, uuid.UUID, date]] = set()
         months: list[date] = []
         rows_before: dict[tuple[uuid.UUID, uuid.UUID, date], Any] = {}
@@ -247,6 +253,9 @@ class MoveMixin(BudgetMixin):
 
         async def work() -> tuple[int, Rc4Move]:
             await self.guard_leg_departments(caller, project_id, body.data.legs)
+            # The plans are locked while the movement is checked and saved, so two movements created at
+            # the same instant cannot both reserve the same free authority.
+            rows, plans = await self._check_move(caller, project_id, body.data, lock=True)
             rows, plans = await self._check_move(caller, project_id, body.data)
             versions = {str(k): v.version for k, v in plans.items()}
             await self.use_preview(
@@ -459,6 +468,7 @@ class MoveMixin(BudgetMixin):
                 action_kind="fpna_adjustment_review", reference=f"Budget movement: {row.kind}"[:160],
                 needs_activation=False, locked_months=months,
                 submit_keys=("fpna_transfer:submit", "fpna_transfer:act"), decide_key="fpna_transfer:act",
+                policy=await pol.for_move(self.session, row) if body.action == "submit" else None,
             )  # fmt: skip
             return 200, await self.move_dto(caller, row)
 

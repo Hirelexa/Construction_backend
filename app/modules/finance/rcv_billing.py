@@ -284,6 +284,33 @@ class PlanRulesService:
                 "A stage that needs a certificate names the milestone or work package it waits for."
             )
         if d.milestone_id is not None:
+            ms = (
+                await self.session.execute(
+                    text(
+                        "SELECT m.tower_id AS m_tower, m.unit_id AS m_unit, u.tower_id AS u_tower"
+                        " FROM unit_milestones m LEFT JOIN units u ON u.id = m.unit_id"
+                        " WHERE m.id = :m AND m.project_id = :p AND m.organization_id = :o"
+                    ),
+                    {"m": d.milestone_id, "p": project_id, "o": org},
+                )
+            ).first()
+            if ms is None:
+                raise UnprocessableError("The milestone is not in this project.")
+            # A certificate releases only the part of the project it belongs to: an unrelated unit's
+            # milestone must never release a whole tower or project.
+            milestone_tower = ms.m_tower or ms.u_tower
+            if d.scope.kind == "tower" and milestone_tower != d.scope.tower_id:
+                raise UnprocessableError("That milestone belongs to another tower.")
+            if d.scope.kind == "unit" and not (
+                ms.m_unit == d.scope.unit_id
+                or (
+                    ms.m_unit is None
+                    and ms.m_tower is not None
+                    and ms.m_tower == milestone_tower == unit
+                )
+            ):
+                raise UnprocessableError("That milestone belongs to another unit.")
+
             ok = await self.session.scalar(
                 text(
                     "SELECT 1 FROM unit_milestones WHERE id = :m AND project_id = :p"

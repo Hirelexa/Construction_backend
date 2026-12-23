@@ -57,6 +57,8 @@ class Obligation:
     is_cash: bool = False
     # Outflows: how far the money has got (planned ... scheduled, overdue).
     category: str | None = None
+    # The date the plan or schedule gave, before any rolling forecast moved the expected date.
+    planned_on: date | None = None
 
 
 @dataclass(frozen=True)

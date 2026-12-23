@@ -77,6 +77,46 @@ KINDS = {
         "/crm/finance/fpna/approvals",
     ),
     "fpna_match_review": ("fpna_bank:act", "Review a bank match", "/crm/finance/fpna/approvals"),
+    "fpna_auto_month_end": (
+        "fpna_close:prepare",
+        "A month is about to end",
+        "/crm/finance/fpna/close",
+    ),
+    "fpna_auto_delayed_collection": (
+        "fpna_cash:view",
+        "Delayed collections",
+        "/crm/finance/fpna/cash",
+    ),
+    "fpna_auto_cash_shortage": (
+        "fpna_forecast:view",
+        "A cash shortage is forecast",
+        "/crm/finance/fpna/forecasts",
+    ),
+    "fpna_auto_financing_due": (
+        "fpna_debt:view",
+        "Financing payments fall due",
+        "/crm/finance/fpna/debt",
+    ),
+    "fpna_auto_channel_efficiency": (
+        "fpna_insight:view",
+        "A marketing channel costs too much",
+        "/crm/finance/fpna/insights",
+    ),
+    "fpna_auto_borrowing_dependency": (
+        "fpna_insight:view",
+        "The plan leans on new borrowing",
+        "/crm/finance/fpna/insights",
+    ),
+    "fpna_auto_unreconciled_bank": (
+        "fpna_bank:view",
+        "Bank rows are not matched",
+        "/crm/finance/fpna/matching",
+    ),
+    "fpna_match_assigned": (
+        "fpna_bank:match",
+        "A bank match was assigned to you",
+        "/crm/finance/fpna/matching",
+    ),
     "fpna_transfer_review": (
         "fpna_fundtransfer:act",
         "Review a transfer between projects",
@@ -122,11 +162,15 @@ async def open_action(
     requested_by: uuid.UUID | None,
     today: datetime | None = None,
     severity: str = "warning",
+    owner_id: uuid.UUID | None = None,
 ) -> PlanningException:
-    """Create (or reopen) the one action for this source, assign it and tell the assignee."""
+    """Create (or reopen) the one action for this source, assign it and tell the assignee. The owner is
+    the first eligible reviewer unless the caller names the person (a hand-over)."""
     permission, title, base = KINDS[kind]
     link = deep_link(kind, base, source_id)
-    owner = await reviewer_for(session, organization_id, permission, not_user=requested_by)
+    owner = owner_id or await reviewer_for(
+        session, organization_id, permission, not_user=requested_by
+    )
     due = (today or datetime.now(UTC)).date() + timedelta(days=DEFAULT_DUE_DAYS)
     row = await raise_issue(
         session,

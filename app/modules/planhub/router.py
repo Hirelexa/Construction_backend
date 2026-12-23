@@ -27,7 +27,7 @@ Audit = require_module_caller("crm", "planning:audit")
 Resolve = require_module_caller("crm", "planning:resolve")
 Configure = require_module_caller("crm", "planning:configure")
 Upload = require_module_caller("crm", "planning:upload")
-Download = require_module_caller("crm", "planning:download")
+Download = require_module_caller("crm", "planning:download", "fpna_report:export", any_of=True)
 Importer = require_module_caller("crm", "planning:import")
 Exporter = require_module_caller("crm", "planning:export")
 

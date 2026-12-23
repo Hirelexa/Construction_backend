@@ -89,6 +89,16 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Remove only the grants this migration's rule wrote when migration 0131 recorded them (a grant given
+    # independently stays); without that record (0131 never applied) every such grant is removed.
+    if sa.inspect(op.get_bind()).has_table("fpna_access_grant_provenance"):
+        op.execute(
+            "DELETE FROM module_role_permissions g USING fpna_access_grant_provenance v "
+            "WHERE g.role_id = v.role_id AND g.permission = v.permission AND v.origin = 'migration-0130'"
+        )
+        op.execute("DROP TABLE fpna_access_grant_provenance")
+    else:
+        op.execute("DELETE FROM module_role_permissions WHERE permission = 'fpna_access:all_departments'")
     op.execute("DELETE FROM module_role_permissions WHERE permission = 'fpna_access:all_departments'")
     op.execute("DROP TRIGGER IF EXISTS fpna_match_history_append_only ON fpna_match_history")
     op.execute("DROP FUNCTION IF EXISTS fpna_match_history_append_only()")

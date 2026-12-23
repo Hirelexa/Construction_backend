@@ -188,10 +188,17 @@ class MiscMixin(InsightMixin):
             "user": "SELECT id, name AS label, NULL::uuid AS pid, true AS active FROM users WHERE organization_id = :o",
             "project": "SELECT id, name AS label, id AS pid, true AS active FROM projects WHERE organization_id = :o",
         }[kind]
-        if (
-            kind == "user"
-            and not caller.can("fpna_budget:edit")
-            and not caller.can("fpna_transfer:create")
+        # A person's name (id and label only, nothing else) is offered to whoever has to choose a
+        # person in a planning workflow: to prepare a budget or a transfer, to manage department
+        # access, or to hand a bank match to someone (a read-only holder of the setup view is not one). It is not the employee directory.
+        if kind == "user" and not any(
+            caller.can(k)
+            for k in (
+                "fpna_budget:edit",
+                "fpna_transfer:create",
+                "fpna_setup:manage",
+                "fpna_bank:assign",
+            )
         ):
             raise ForbiddenError
         limit_to = await self.dept_scope(caller, project_id)
@@ -282,11 +289,12 @@ class MiscMixin(InsightMixin):
             ),
             {"p": projects, "a": start, "z": end},
         )
+        internal = list(await self.internal_transfer_legs(projects))
         actual_out = await self.session.scalar(
             text(
-                "SELECT coalesce(sum(amount), 0) FROM fpna_cash WHERE project_id = ANY(:p) AND direction = 'out' AND stage = 'cleared' AND cleared_on BETWEEN :a AND :z"
+                "SELECT coalesce(sum(amount), 0) FROM fpna_cash WHERE project_id = ANY(:p) AND direction = 'out' AND stage = 'cleared' AND cleared_on BETWEEN :a AND :z AND NOT (id = ANY(:x))"
             ),
-            {"p": projects, "a": start, "z": end},
+            {"p": projects, "a": start, "z": end, "x": internal},
         )
         latest = await self.session.scalar(
             select(FpnaForecast.id)
@@ -832,6 +840,9 @@ class MiscMixin(InsightMixin):
                     report=body.report,
                     expires_at=expires,
                     requested_by=caller.context.actor_id,
+                    scope=body.scope,
+                    format=body.format,
+                    view_grant=EXPORT_GRANT[body.report],
                 )
             )
             self.audit(
@@ -921,6 +932,7 @@ class MiscMixin(InsightMixin):
                         select(FpnaCash).where(
                             FpnaCash.project_id.in_(projects),
                             FpnaCash.stage != "reversed",
+                            FpnaCash.id.not_in(await self.internal_transfer_legs(projects)),
                             FpnaCash.source["module"].astext != "payroll",
                             *(
                                 []
