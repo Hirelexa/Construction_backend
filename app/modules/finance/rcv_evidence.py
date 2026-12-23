@@ -23,7 +23,9 @@ from app.core.config import Settings
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import ModuleCaller
+from app.modules.finance.bank_lines import lock_free_line
 from app.modules.finance.billing import BillingService
+from app.modules.finance.interface import confirm_bank_match
 from app.modules.finance.rcv_models import PaymentSubmission
 from app.modules.finance.repository import RECON_STATE
 from app.modules.finance.schemas import PaymentCreate
@@ -40,7 +42,9 @@ from app.modules.planhub.models import PlanningFile
 
 SOURCE = "payment_submission"
 _PAYMENT = text(
-    "SELECT p.id, p.status, p.amount, p.allocated_amount, " + RECON_STATE + " AS recon_state"
+    "SELECT p.id, p.status, p.amount, p.allocated_amount, p.bank_account_id, "
+    + RECON_STATE
+    + " AS recon_state"
     " FROM payments p WHERE p.id = :i AND p.organization_id = :o"
 )
 STATE_ACTIONS = {
@@ -526,16 +530,25 @@ class EvidenceService:
             )
             row.bank_evidence_id = body.evidence_id
         if body.bank_transaction_id is not None:
-            line = await self.session.scalar(
-                text(
-                    "SELECT 1 FROM bank_statement_lines l JOIN bank_accounts a"
-                    " ON a.id = l.bank_account_id AND a.organization_id = l.organization_id"
-                    " WHERE l.id = :i AND l.organization_id = :o AND a.project_id = :p"
-                ),
-                {"i": body.bank_transaction_id, "o": org, "p": row.project_id},
+            line = await lock_free_line(
+                self.session,
+                org,
+                row.project_id,
+                body.bank_transaction_id,
+                side="credit",
+                amount=Decimal(pay.amount),
+                except_submission=row.id,
+                except_payment=pay.id,
             )
-            if line is None:
-                raise UnprocessableError("That bank statement line is not in this project.")
+            if pay.bank_account_id is not None:
+                if pay.bank_account_id != line.bank_account_id:
+                    raise UnprocessableError(
+                        "That bank statement line is in a different account from this receipt."
+                    )
+                # The match on the reconciliation screen, so the line shows as taken there too.
+                await confirm_bank_match(
+                    self.session, org, line.id, "payment", pay.id, caller.context.actor_id
+                )
             row.bank_transaction_id = body.bank_transaction_id
         row.settlement = "cleared"
 

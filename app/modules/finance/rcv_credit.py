@@ -19,6 +19,7 @@ from app.core import planning_contract as c
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
+from app.modules.finance.bank_lines import lock_free_line
 from app.modules.finance.rcv_models import CustomerLoan, LoanDisbursement, RefundRequest
 from app.modules.planhub.actions import close_action, open_action
 from app.modules.planhub.files import claim_file
@@ -29,6 +30,7 @@ from app.modules.planhub.interface import (
     Stored,
     add_audit,
     has_workflow,
+    project_today,
     register_applier,
     request_approval,
     require_project,
@@ -646,22 +648,19 @@ class RefundService:
                     resource_id=row.id,
                 )
                 row.evidence_id, row.status = body.evidence_id, "settled"
+                row.settled_on = await project_today(self.session, org, project_id)
             else:  # reconcile
                 if body.bank_transaction_id is None:
                     raise UnprocessableError("Name the bank statement line that shows the refund.")
-                line = await self.session.scalar(
-                    text(
-                        "SELECT 1 FROM bank_statement_lines l JOIN bank_accounts a"
-                        " ON a.id = l.bank_account_id AND a.organization_id = l.organization_id"
-                        " WHERE l.id = :i AND l.organization_id = :o AND a.project_id = :p"
-                        " AND l.debit > 0"
-                    ),
-                    {"i": body.bank_transaction_id, "o": org, "p": project_id},
+                await lock_free_line(
+                    self.session,
+                    org,
+                    project_id,
+                    body.bank_transaction_id,
+                    side="debit",
+                    amount=Decimal(row.amount),
+                    except_refund=row.id,
                 )
-                if line is None:
-                    raise UnprocessableError(
-                        "That bank statement line is not a debit of this project."
-                    )
                 row.bank_transaction_id, row.status = body.bank_transaction_id, "reconciled"
             row.version += 1
             await self.session.flush()

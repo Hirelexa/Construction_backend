@@ -694,6 +694,10 @@ class ReconciliationService(FinanceBase):
                        AND l.txn_date >= :m AND l.txn_date < :n
                        AND NOT EXISTS (SELECT 1 FROM reconciliation_matches c
                                         WHERE c.bank_line_id = l.id AND c.status = 'confirmed')
+                       AND NOT EXISTS (SELECT 1 FROM payment_submissions u
+                                        WHERE u.bank_transaction_id = l.id)
+                       AND NOT EXISTS (SELECT 1 FROM refund_requests u
+                                        WHERE u.bank_transaction_id = l.id)
                        AND NOT EXISTS (SELECT 1 FROM reconciliation_matches c
                                         WHERE c.payment_id = p.id AND c.status = 'confirmed')
                        AND NOT EXISTS (SELECT 1 FROM reconciliation_matches r
@@ -711,6 +715,10 @@ class ReconciliationService(FinanceBase):
                        AND l.txn_date >= :m AND l.txn_date < :n
                        AND NOT EXISTS (SELECT 1 FROM reconciliation_matches c
                                         WHERE c.bank_line_id = l.id AND c.status = 'confirmed')
+                       AND NOT EXISTS (SELECT 1 FROM payment_submissions u
+                                        WHERE u.bank_transaction_id = l.id)
+                       AND NOT EXISTS (SELECT 1 FROM refund_requests u
+                                        WHERE u.bank_transaction_id = l.id)
                        AND NOT EXISTS (SELECT 1 FROM reconciliation_matches c
                                         WHERE c.expense_id = e.id AND c.status = 'confirmed')
                        AND NOT EXISTS (SELECT 1 FROM reconciliation_matches r
