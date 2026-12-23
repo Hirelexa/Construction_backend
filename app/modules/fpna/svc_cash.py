@@ -970,6 +970,7 @@ class CashMixin(DebtMixin):
                     self.session, organization_id=caller.organization_id, project_id=project_id,
                     kind="fpna_match_assigned", source_id=m.id, actor_id=caller.context.actor_id,
                 )  # fmt: skip
+            )  # fmt: skip
             await self.match_history(
                 caller, m,
                 {"submit": "submitted", "cancel": "withdrawn", "approve": "approved", "return": "returned", "reject": "rejected"}[body.action],

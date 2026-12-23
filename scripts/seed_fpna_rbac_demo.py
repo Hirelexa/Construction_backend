@@ -11,6 +11,7 @@
 * Marketing (the Marketing Head) may send budgets and budget movements; their department scope is set
   through the application's own API (the Marketing department, on the demo project: a department on every
   project needs a second person's approval, see RC4.3.2).
+  through the application's own API (the Marketing department only).
 * The Accounts Checker moves to the Finance role and joins the approval teams beside the project manager
   and the Finance Head, so the maker and the checker are different people with different grants.
 Synthetic organization only; existing roles elsewhere are never changed. Refuses outside local/test.
@@ -123,6 +124,7 @@ async def main() -> None:
             "department_id": ids["marketing"],
             "project_id": ids["project_id"],
         },
+        json={"user_id": str(head_user), "department_id": ids["marketing"]},
         headers={
             "Authorization": f"Bearer {login.json()['access_token']}",
             "Idempotency-Key": uuid.uuid4().hex,

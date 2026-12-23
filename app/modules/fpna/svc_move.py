@@ -256,6 +256,7 @@ class MoveMixin(BudgetMixin):
             # The plans are locked while the movement is checked and saved, so two movements created at
             # the same instant cannot both reserve the same free authority.
             rows, plans = await self._check_move(caller, project_id, body.data, lock=True)
+            rows, plans = await self._check_move(caller, project_id, body.data)
             versions = {str(k): v.version for k, v in plans.items()}
             await self.use_preview(
                 caller, project_id, "move", body.data.model_dump(mode="json"), body.digest, versions
