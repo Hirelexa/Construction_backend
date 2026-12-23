@@ -78,6 +78,13 @@ async def setup(api: AsyncClient, session: AsyncSession, app_role: AppRole) -> d
     )
     ids["years"] = years
     await grant(session, app_role, fin, *MIN)
+    await fp.sql(
+        session, app_role,
+        "delete from module_role_permissions where permission = 'fpna_access:all_departments'"
+        " and role_id in (select m.role_id from module_memberships m join accounts a on a.id = m.account_id"
+        " where a.email = :e and m.module_id = 'crm' and m.organization_id = :o)",
+        e=VIEWER, o=fin.org,
+    )  # fmt: skip
     ids["viewer_id"] = await user_id(session, app_role, VIEWER)
     return ids
 
@@ -87,12 +94,12 @@ async def test_a_limited_person_sees_and_prepares_only_their_departments(
 ) -> None:
     ids = await setup(api, session, app_role)
     fin = ids["fin"]
-    # before any limit the person sees all three
+    # before any assignment the person sees nothing (no assignment is no access, not everything)
     seen = [
         (await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=str(y)))["items"]
         for y in ids["years"]
     ]
-    assert [len(s) for s in seen] == [1, 1, 1]
+    assert [len(s) for s in seen] == [0, 0, 0]
     made = await scope(api, ids, ids["viewer_id"], "marketing")
     assert made.status_code == 201, made.text
     assert (await scope(api, ids, ids["viewer_id"], "marketing")).status_code == 409  # not twice
@@ -281,7 +288,7 @@ async def test_cash_exports_and_approvals_follow_the_same_limit(
     assert any(a["subject"]["entity_id"] == pending["id"] for a in admin_queue["items"])
 
 
-async def test_who_is_never_limited_and_how_limits_combine(
+async def test_how_limits_combine_and_the_all_departments_grant(
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
     ids = await setup(api, session, app_role)
@@ -303,7 +310,11 @@ async def test_who_is_never_limited_and_how_limits_combine(
     await fp.sql(
         session,
         app_role,
-        "delete from module_role_permissions where permission = 'fpna_access:all_departments'",
+        "delete from module_role_permissions where permission = 'fpna_access:all_departments'"
+        " and role_id in (select m.role_id from module_memberships m join accounts a on a.id = m.account_id"
+        " where a.email = :e and m.module_id = 'crm' and m.organization_id = :o)",
+        e=VIEWER,
+        o=fin.org,
     )
     await fp.sql(
         session,
@@ -318,14 +329,14 @@ async def test_who_is_never_limited_and_how_limits_combine(
     assert (await fp.get(api, fin, "/department-scopes/me", VIEWER))["departments"] == []
     page = await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=str(fp.FY))
     assert page["items"] == []
-    # a person with no row at all is not limited, whatever the department
+    # a person with no row at all has no departmental access
     await fp.sql(
         session,
         app_role,
         "delete from fpna_department_scopes where user_id = :u",
         u=ids["viewer_id"],
     )
-    assert len((await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=str(fp.FY)))["items"]) == 1
+    assert (await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=str(fp.FY)))["items"] == []
 
 
 async def test_setting_a_limit_needs_the_setup_grant_and_real_targets(

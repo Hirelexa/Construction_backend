@@ -222,7 +222,7 @@ FPNA_KEYS = {
         "fpna_revenue": ("view", "edit", "act"),
         "fpna_cash": ("view",),
         "fpna_debt": ("view", "create", "record", "act"),
-        "fpna_bank": ("view", "match", "submit", "act"),
+        "fpna_bank": ("view", "match", "submit", "assign", "act"),
         "fpna_reconcile": ("view", "resolve"),
         "fpna_forecast": ("view", "create", "run"),
         "fpna_insight": ("view", "run", "review"),

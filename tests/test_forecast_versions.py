@@ -17,7 +17,7 @@ from tests import fpna_support as fp
 from tests import test_inventory_api as inv
 from tests.conftest import AppRole
 from tests.finance_support import accounts, api, world  # noqa: F401  (fixtures: both DB roles)
-from tests.sp_support import ADMIN, call, ok
+from tests.sp_support import ADMIN, VIEWER, call, ok
 from tests.test_fpna_treasury_api import run_forecast
 from tests.test_workbook_f24_http import assert_workbook, journey, matrix, run_forecast_job
 
@@ -184,3 +184,62 @@ async def test_a_planning_forecast_is_versioned_too_and_a_refresh_follows_its_pa
         params={"left": first["id"], "right": str(uuid.uuid4())},
     )
     assert kind_mix.status_code == 404
+
+
+async def recalc(api: AsyncClient, fin: Any, fid: str, who: str, key: str | None = None) -> Any:
+    return await call(
+        api, "POST", fin.path(f"/fpna/forecast-versions/{fid}/recalculate"), who,
+        headers={"Idempotency-Key": key or uuid.uuid4().hex},
+    )  # fmt: skip
+
+
+async def test_recalculation_is_idempotent_coalesced_authorized_and_project_bound(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    ids = await fp.world(api, session, app_role)
+    fin = ids["fin"]
+    first = await run_forecast(api, session, app_role, ids)
+    # the same key is the same answer and one queued run; a different key while it waits joins it
+    key = uuid.uuid4().hex
+    a = await recalc(api, fin, first["id"], ADMIN, key)
+    b = await recalc(api, fin, first["id"], ADMIN, key)
+    assert (a.status_code, b.status_code) == (202, 202)
+    assert a.json() == b.json()
+    assert a.json()["queued"] is True
+    c = await recalc(api, fin, first["id"], ADMIN)
+    assert c.status_code == 202
+    assert c.json()["queued"] is False
+    await worker(session, app_role)
+    # nothing moved, so the same inputs are the same snapshot: no copy is made
+    page = await ok(
+        await call(
+            api, "GET", fin.path("/fpna/forecast-versions"), ADMIN, params={"kind": "planning"}
+        )
+    )
+    assert [i for i in page["items"] if i["parent_id"] == first["id"]] == []
+    # a source moves; asking again then makes exactly one new snapshot that follows the first
+    head = await fs.head(api, fin)
+    await fs.expense(api, fin, head["id"], "25000.00", day=fp.TODAY)
+    assert (await recalc(api, fin, first["id"], ADMIN)).json()["queued"] is True
+    await worker(session, app_role)
+    page = await ok(
+        await call(
+            api, "GET", fin.path("/fpna/forecast-versions"), ADMIN, params={"kind": "planning"}
+        )
+    )
+    assert len([i for i in page["items"] if i["parent_id"] == first["id"]]) == 1
+    assert (await version(api, fin, first["id"]))[
+        "trigger"
+    ] == "manual"  # the original stays as made
+    # the person who may only read forecasts cannot ask for a recalculation
+    assert (await recalc(api, fin, first["id"], VIEWER)).status_code == 403
+    # a forecast of another project, or one that does not exist, is not found
+    other = await call(api, "POST", "/projects", ADMIN, json={"code": "zz9", "name": "Other"})
+    for fid in (str(uuid.uuid4()),):
+        assert (await recalc(api, fin, fid, ADMIN)).status_code == 404
+    pid = other.json()["id"]
+    cross = await call(
+        api, "POST", f"/projects/{pid}/fpna/forecast-versions/{first['id']}/recalculate", ADMIN,
+        headers={"Idempotency-Key": uuid.uuid4().hex},
+    )  # fmt: skip
+    assert cross.status_code == 404

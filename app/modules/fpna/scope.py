@@ -1,11 +1,17 @@
 """Department scope: who may see which departments' money.
 
-A person with rows in ``fpna_department_scopes`` sees only those departments (on every project, or on the
-one the row names). A person with no rows is not limited (today's behaviour), and the
-``fpna_access:all_departments`` grant (the Finance Head, the Administrator) is never limited. The limit is
-applied where a department is known (budgets, movements, use, cash lines, insights, the dashboard,
-approvals, lookups) and everything that mixes departments (forecasts, bank, debt, transfers, closes,
-revenue, exports of those) is closed to a limited person as a whole, never filtered half way.
+Access is explicit. A person has one of three states on a project:
+
+* ``all``: the ``fpna_access:all_departments`` grant (a privileged role grant: the Finance Head, the
+  Administrator). Nothing is filtered.
+* ``departments``: rows in ``fpna_department_scopes`` (a department, on every project or on one). Only those
+  departments are visible.
+* ``none``: no grant and no row for this project. **No departmental financial access at all**; a person is
+  never treated as unlimited because nobody assigned them.
+
+The limit is applied where a department is known (budgets, movements, use, cash lines, insights, the
+dashboard, approvals, lookups). Everything that mixes departments (forecasts, bank, debt, transfers, closes,
+revenue, reports of those) is closed to anyone who is not ``all``, as a whole, never filtered half way.
 """
 
 import uuid
@@ -36,7 +42,8 @@ DEPT_AWARE = frozenset(
 async def scope_of(
     session: AsyncSession, caller: ModuleCaller, project_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID] | None:
-    """The departments this person may see on the project, or None when not limited."""
+    """The departments this person may see on the project, or None for the all-departments grant.
+    An empty set is "none": no assignment is no access."""
     if caller.can("fpna_access:all_departments"):
         return None
     rows = (
@@ -47,8 +54,6 @@ async def scope_of(
             )
         )
     ).all()
-    if not rows:
-        return None
     return frozenset(d for d, p in rows if p is None or p == project_id)
 
 

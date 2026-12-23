@@ -1,0 +1,852 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Bonsai RC4.3.1 (additive supplement)",
+  "version": "4.3.1"
+ },
+ "paths": {
+  "/api/v1/projects/{project_id}/fpna/matches/{id}/reassign": {
+   "post": {
+    "tags": [
+     "rc4_3"
+    ],
+    "summary": "Rc431 Reassign Match",
+    "operationId": "rc431ReassignMatch",
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "project_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Project Id"
+      }
+     },
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Id"
+      }
+     },
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "minLength": 8,
+       "maxLength": 128,
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Rc431Reassign"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc431History"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Forbidden",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Missing or outside scope",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "Stale version, wrong state or duplicate",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation failed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     }
+    },
+    "x-permission": "fpna_bank:assign"
+   }
+  },
+  "/api/v1/projects/{project_id}/fpna/matches/{id}/history": {
+   "get": {
+    "tags": [
+     "rc4_3"
+    ],
+    "summary": "Rc431 Match History",
+    "operationId": "rc431MatchHistory",
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "project_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Project Id"
+      }
+     },
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc431History"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Forbidden",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Missing or outside scope",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "Stale version, wrong state or duplicate",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation failed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     }
+    },
+    "x-permission": "fpna_bank:match"
+   }
+  },
+  "/api/v1/projects/{project_id}/fpna/department-scopes/effective": {
+   "get": {
+    "tags": [
+     "rc4_3"
+    ],
+    "summary": "Rc431 Effective Access",
+    "operationId": "rc431GetEffectiveAccess",
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "project_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Project Id"
+      }
+     },
+     {
+      "name": "user_id",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "User Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc431Access"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Forbidden",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Missing or outside scope",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "Stale version, wrong state or duplicate",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation failed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     }
+    },
+    "x-permission": "fpna_setup:view"
+   }
+  },
+  "/api/v1/projects/{project_id}/fpna/department-scopes/changes": {
+   "get": {
+    "tags": [
+     "rc4_3"
+    ],
+    "summary": "Rc431 Access Changes",
+    "operationId": "rc431ListAccessChanges",
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "project_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Project Id"
+      }
+     },
+     {
+      "name": "user_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "uuid"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "User Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc431ChangePage"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Forbidden",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Missing or outside scope",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "Stale version, wrong state or duplicate",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation failed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Rc4Error"
+        }
+       }
+      }
+     }
+    },
+    "x-permission": "fpna_setup:view"
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Rc431Access": {
+    "properties": {
+     "user_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "User Id"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "all",
+       "departments",
+       "none"
+      ],
+      "title": "Mode"
+     },
+     "all_departments_grant": {
+      "type": "boolean",
+      "title": "All Departments Grant"
+     },
+     "departments": {
+      "items": {
+       "$ref": "#/components/schemas/Rc43Department"
+      },
+      "type": "array",
+      "title": "Departments"
+     },
+     "assignments": {
+      "items": {
+       "$ref": "#/components/schemas/Rc431Assignment"
+      },
+      "type": "array",
+      "title": "Assignments"
+     },
+     "note": {
+      "type": "string",
+      "title": "Note"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "user_id",
+     "mode",
+     "all_departments_grant",
+     "departments",
+     "assignments",
+     "note"
+    ],
+    "title": "Rc431Access",
+    "description": "What one person can reach on this project: ``all`` (the role grant), ``departments`` or ``none``."
+   },
+   "Rc431Assignment": {
+    "properties": {
+     "scope_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Scope Id"
+     },
+     "department_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Department Id"
+     },
+     "department_name": {
+      "type": "string",
+      "title": "Department Name"
+     },
+     "project_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project Id"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "scope_id",
+     "department_id",
+     "department_name",
+     "project_id"
+    ],
+    "title": "Rc431Assignment"
+   },
+   "Rc431Change": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "at": {
+      "type": "string",
+      "format": "date-time",
+      "title": "At"
+     },
+     "actor_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Actor Id"
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "granted",
+       "revoked"
+      ],
+      "title": "Action"
+     },
+     "scope_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Scope Id"
+     },
+     "user_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "User Id"
+     },
+     "department_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Department Id"
+     },
+     "project_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project Id"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "id",
+     "at",
+     "actor_id",
+     "action",
+     "scope_id",
+     "user_id",
+     "department_id",
+     "project_id"
+    ],
+    "title": "Rc431Change"
+   },
+   "Rc431ChangePage": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/Rc431Change"
+      },
+      "type": "array",
+      "title": "Items"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "items"
+    ],
+    "title": "Rc431ChangePage"
+   },
+   "Rc431Entry": {
+    "properties": {
+     "version": {
+      "type": "integer",
+      "title": "Version"
+     },
+     "action": {
+      "type": "string",
+      "title": "Action"
+     },
+     "actor_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Actor Id"
+     },
+     "to_owner_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "To Owner Id"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
+     },
+     "at": {
+      "type": "string",
+      "format": "date-time",
+      "title": "At"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "version",
+     "action",
+     "actor_id",
+     "to_owner_id",
+     "reason",
+     "at"
+    ],
+    "title": "Rc431Entry"
+   },
+   "Rc431History": {
+    "properties": {
+     "match_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Match Id"
+     },
+     "status": {
+      "type": "string",
+      "title": "Status"
+     },
+     "version": {
+      "type": "integer",
+      "title": "Version"
+     },
+     "owner_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Owner Id"
+     },
+     "created_by": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created By"
+     },
+     "submitted_by": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Submitted By"
+     },
+     "entries": {
+      "items": {
+       "$ref": "#/components/schemas/Rc431Entry"
+      },
+      "type": "array",
+      "title": "Entries"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "match_id",
+     "status",
+     "version",
+     "owner_id",
+     "created_by",
+     "submitted_by",
+     "entries"
+    ],
+    "title": "Rc431History"
+   },
+   "Rc431Reassign": {
+    "properties": {
+     "expected_version": {
+      "type": "integer",
+      "minimum": 1.0,
+      "title": "Expected Version"
+     },
+     "to_user_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "To User Id"
+     },
+     "reason": {
+      "type": "string",
+      "maxLength": 1000,
+      "minLength": 3,
+      "title": "Reason"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "expected_version",
+     "to_user_id",
+     "reason"
+    ],
+    "title": "Rc431Reassign"
+   },
+   "Rc43Department": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "id",
+     "name"
+    ],
+    "title": "Rc43Department"
+   },
+   "Rc4Detail": {
+    "properties": {},
+    "additionalProperties": true,
+    "type": "object",
+    "title": "Rc4Detail"
+   },
+   "Rc4Error": {
+    "properties": {
+     "error": {
+      "$ref": "#/components/schemas/Rc4Failure"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "error"
+    ],
+    "title": "Rc4Error"
+   },
+   "Rc4Failure": {
+    "properties": {
+     "code": {
+      "type": "string",
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Code"
+     },
+     "message": {
+      "type": "string",
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Message"
+     },
+     "details": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/Rc4Detail"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Details"
+     },
+     "request_id": {
+      "type": "string",
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Request Id"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "code",
+     "message",
+     "details",
+     "request_id"
+    ],
+    "title": "Rc4Failure"
+   }
+  }
+ }
+}

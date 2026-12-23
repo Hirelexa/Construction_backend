@@ -497,6 +497,9 @@ class FpnaMatch(Rc4Row):
     reason: Mapped[str] = mapped_column(String(1000))
     reversal_of: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    owner_id: Mapped[uuid.UUID | None] = (
+        _user()
+    )  # who may correct it (set at creation, moved by a supervisor)
     created_by: Mapped[uuid.UUID | None] = _user()
     submitted_by: Mapped[uuid.UUID | None] = _user()
 
@@ -859,3 +862,29 @@ class FpnaDepartmentScope(Rc4Row):
     department_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     created_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaMatchHistory(Rc4Row):
+    """The history of a bank match, append-only: who prepared, corrected, handed over, sent and decided
+    it, and why. A row is never changed or removed (a trigger refuses it). It is also what keeps a person
+    who touched a match from deciding it."""
+
+    __tablename__ = "fpna_match_history"
+    __table_args__ = (
+        _project("fpna_match_history"),
+        CheckConstraint(
+            "action IN ('created', 'corrected', 'assigned', 'submitted', 'withdrawn', 'approved',"
+            " 'returned', 'rejected')",
+            name="action",
+        ),
+        Index("ix_fpna_match_history_match", "match_id", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    match_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    match_version: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(12))
+    actor_id: Mapped[uuid.UUID | None] = _user()
+    to_owner_id: Mapped[uuid.UUID | None] = _user()
+    reason: Mapped[str | None] = mapped_column(String(1000))

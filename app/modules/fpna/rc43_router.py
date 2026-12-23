@@ -19,6 +19,10 @@ from app.modules.fpna.rc43 import (
     Rc43ScopePage,
     Rc43Version,
     Rc43VersionPage,
+    Rc431Access,
+    Rc431ChangePage,
+    Rc431History,
+    Rc431Reassign,
 )
 from app.modules.fpna.scope import scoped_gate
 from app.modules.fpna.service import Rc4Service
@@ -53,6 +57,8 @@ CLOSED = {
     )
 }
 MINE = scoped_gate("rc43MyScope", "fpna_access:view")
+ASSIGN = scoped_gate("closed", "fpna_bank:assign")
+HISTORY = scoped_gate("closed", "fpna_bank:match", "fpna_bank:submit", "fpna_bank:act", any_of=True)
 
 
 def perm(key: str) -> dict[str, str]:
@@ -190,3 +196,65 @@ async def rc43_recalculate(
     caller: Annotated[ModuleCaller, CLOSED["fpna_forecast:run"]], service: Service,
 ) -> JSONResponse:  # fmt: skip
     return respond(await service.rc43_recalculate_forecast(caller, project_id, id, idempotency_key))
+
+
+@router.post(
+    "/matches/{id}/reassign",
+    operation_id="rc431ReassignMatch",
+    response_model=Rc431History,
+    responses=ERR,
+    openapi_extra=perm("fpna_bank:assign"),
+)
+async def rc431_reassign_match(
+    project_id: UUID, id: UUID, body: Rc431Reassign, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, ASSIGN], service: Service,
+) -> JSONResponse:  # fmt: skip
+    return respond(
+        await service.rc431_reassign_match(caller, project_id, id, body, idempotency_key)
+    )
+
+
+@router.get(
+    "/matches/{id}/history",
+    operation_id="rc431MatchHistory",
+    response_model=Rc431History,
+    responses=ERR,
+    openapi_extra=perm("fpna_bank:match"),
+)
+async def rc431_match_history(
+    project_id: UUID, id: UUID, caller: Annotated[ModuleCaller, HISTORY], service: Service
+) -> Rc431History:
+    return await service.rc431_match_history(caller, project_id, id)
+
+
+@router.get(
+    "/department-scopes/effective",
+    operation_id="rc431GetEffectiveAccess",
+    response_model=Rc431Access,
+    responses=ERR,
+    openapi_extra=perm("fpna_setup:view"),
+)
+async def rc431_effective_access(
+    project_id: UUID,
+    user_id: UUID,
+    caller: Annotated[ModuleCaller, CLOSED["fpna_setup:view"]],
+    service: Service,
+) -> Rc431Access:
+    return await service.rc431_effective_access(caller, project_id, user_id)
+
+
+@router.get(
+    "/department-scopes/changes",
+    operation_id="rc431ListAccessChanges",
+    response_model=Rc431ChangePage,
+    responses=ERR,
+    openapi_extra=perm("fpna_setup:view"),
+)
+async def rc431_access_changes(
+    project_id: UUID,
+    caller: Annotated[ModuleCaller, CLOSED["fpna_setup:view"]],
+    service: Service,
+    user_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> Rc431ChangePage:
+    return await service.rc431_access_changes(caller, project_id, user_id=user_id, limit=limit)

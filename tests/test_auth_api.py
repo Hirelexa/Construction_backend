@@ -373,7 +373,9 @@ async def test_me_shows_what_the_role_allows(api: AsyncClient) -> None:
     viewer = (await login(api, email="viewer@acme.test")).json()
     body = (await me(api, viewer["access_token"])).json()
     assert body["role"]["name"] == "Viewer"
-    assert set(body["permissions"]) == {p for p in MODULE_PERMISSIONS if p.endswith(":view")}
+    # the test Viewer reads every module, and (as the fixture's reader) all departments
+    reads = {p for p in MODULE_PERMISSIONS if p.endswith(":view")} | {"fpna_access:all_departments"}
+    assert set(body["permissions"]) == reads
 
 
 async def test_tampered_and_expired_tokens_are_rejected(api: AsyncClient) -> None:
