@@ -83,7 +83,7 @@ async def _slots(
     lock: bool,
 ) -> list[Any]:
     statement = (
-        select(ParkingSlot.id, ParkingSlot.status, ParkingSlot.sale_price)
+        select(ParkingSlot.id, ParkingSlot.status, ParkingSlot.sale_price, ParkingSlot.level_code)
         .join(
             ParkingArea,
             (ParkingArea.id == ParkingSlot.area_id)
@@ -248,6 +248,95 @@ async def allot_package(
     return chosen
 
 
+MAX_LISTED_BAYS = 1000
+
+
+async def _bays_charge(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, rows: list[Any]
+) -> Decimal:
+    """What picked bays cost. A bay that comes with the flat is charged the project's common price
+    for its level (the price list entry ``B1``, ``B2``...); a bay offered for sale is charged its
+    own price. A level with no price listed charges nothing."""
+    common = await common_bay_prices(session, org, project)
+    return sum((bay_charge(r, common) for r in rows), Decimal(0))
+
+
+async def common_bay_prices(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID
+) -> dict[str, Decimal]:
+    """The price of the first bay on each level: the single-level entries of the price list."""
+    priced = await session.execute(
+        select(ParkingPriceOption.code, ParkingPriceOption.price).where(
+            ParkingPriceOption.organization_id == org,
+            ParkingPriceOption.project_id == project,
+            ~ParkingPriceOption.code.contains("+"),
+        )
+    )
+    return {code: price for code, price in priced.all()}
+
+
+def bay_charge(row: Any, common: dict[str, Decimal]) -> Decimal:
+    """A bay for sale costs its own price; any other bay costs the common price of its level."""
+    if row.status == "separate_sale":
+        return Decimal(row.sale_price or 0)
+    return common.get(row.level_code, Decimal(0))
+
+
+@dataclass(frozen=True)
+class AvailableBay:
+    id: uuid.UUID
+    bay_number: int
+    level_code: str
+    floor: int | None
+    vehicle_type: str
+    for_sale: bool
+    charge: Decimal
+
+
+async def available_bays(
+    session: AsyncSession, org: uuid.UUID, project: uuid.UUID, unit_id: uuid.UUID
+) -> list[AvailableBay]:
+    """The bays a flat can be booked with, in its own tower: free ones (which come with a flat)
+    and those offered for sale, each with what it would cost. Reads only."""
+    areas = await _parking_area_ids(session, org, project, unit_id)
+    if not areas:
+        return []
+    rows = (
+        await session.execute(
+            select(
+                ParkingSlot.id,
+                ParkingSlot.bay_number,
+                ParkingSlot.level_code,
+                ParkingSlot.floor,
+                ParkingSlot.vehicle_type,
+                ParkingSlot.status,
+                ParkingSlot.sale_price,
+            )
+            .where(
+                ParkingSlot.organization_id == org,
+                ParkingSlot.area_id.in_(areas),
+                ParkingSlot.status.in_(("free", "separate_sale")),
+                ParkingSlot.vehicle_type == "car",
+            )
+            .order_by(ParkingSlot.level_code, ParkingSlot.bay_number)
+            .limit(MAX_LISTED_BAYS)
+        )
+    ).all()
+    common = await common_bay_prices(session, org, project)
+    return [
+        AvailableBay(
+            id=r.id,
+            bay_number=r.bay_number,
+            level_code=r.level_code,
+            floor=r.floor,
+            vehicle_type=r.vehicle_type,
+            for_sale=r.status == "separate_sale",
+            charge=bay_charge(r, common),
+        )
+        for r in rows
+    ]
+
+
 async def parking_quote(
     session: AsyncSession, org: uuid.UUID, project: uuid.UUID, slot_ids: list[uuid.UUID]
 ) -> ParkingQuote:
@@ -256,7 +345,7 @@ async def parking_quote(
     if not ids:
         return ParkingQuote((), Decimal(0))
     rows = await _slots(session, org, project, ids, lock=False)
-    return ParkingQuote(ids, sum((r.sale_price or Decimal(0) for r in rows), Decimal(0)))
+    return ParkingQuote(ids, await _bays_charge(session, org, project, rows))
 
 
 async def book_unit(
@@ -321,7 +410,7 @@ async def allot_parking(
     if not ids:
         return Decimal(0)
     rows = await _slots(session, org, project, ids, lock=True)
-    amount = sum((r.sale_price or Decimal(0) for r in rows), Decimal(0))
+    amount = await _bays_charge(session, org, project, rows)
     result = await session.execute(
         update(ParkingSlot)
         .where(
@@ -510,12 +599,14 @@ async def release_unit(
 
 
 __all__ = [
+    "AvailableBay",
     "HoldInfo",
     "ParkingPackage",
     "ParkingQuote",
     "UnitPrice",
     "allot_package",
     "allot_parking",
+    "available_bays",
     "book_unit",
     "check_package",
     "free_bays_by_level",

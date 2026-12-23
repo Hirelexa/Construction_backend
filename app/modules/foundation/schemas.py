@@ -254,6 +254,9 @@ class LegalRecordOut(RegisterOut):
     expiry_date: date | None
     confidentiality: c.Confidentiality
     file_reference: str | None
+    document_name: str | None  # the uploaded file, if any
+    document_type: str | None
+    document_size: int | None
     observations: str | None
     approval_history: str | None
 
@@ -352,6 +355,9 @@ class ApprovalOut(RegisterOut):
     expiry_date: date | None
     liaison_officer: str | None
     supporting_documents: str | None
+    document_name: str | None  # the uploaded file, if any
+    document_type: str | None
+    document_size: int | None
     remarks: str | None
 
 

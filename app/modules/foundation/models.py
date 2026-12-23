@@ -169,7 +169,18 @@ class LandAllocation(FoundationRow):
     landowner_share_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
 
 
-class LegalRecord(NumberedRow):
+class UploadedDocument:
+    """The file uploaded to a record (a legal record, an approval): the server-made storage key,
+    the name to show, the type found from the file's own bytes and its size. All empty when no file
+    was uploaded; the record's own link or reference text is kept apart."""
+
+    document_key: Mapped[str | None] = mapped_column(String(100))
+    document_name: Mapped[str | None] = mapped_column(String(255))
+    document_type: Mapped[str | None] = mapped_column(String(100))
+    document_size: Mapped[int | None] = mapped_column(Integer)
+
+
+class LegalRecord(NumberedRow, UploadedDocument):
     __tablename__ = "legal_records"
     __table_args__ = (
         _project_fk("legal_records"),
@@ -244,7 +255,7 @@ class LegalObligation(NumberedRow):
     deliverable_details: Mapped[str | None] = mapped_column(Text)
 
 
-class Approval(NumberedRow):
+class Approval(NumberedRow, UploadedDocument):
     __tablename__ = "approvals"
     __table_args__ = (
         _project_fk("approvals"),

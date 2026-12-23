@@ -310,7 +310,15 @@ class DetailsFields(BaseModel):
     relationship_manager_id: uuid.UUID | None
     relationship_manager: str | None
     possession_date: date | None
+    # The bays allotted to the flat, and what was sold with it (the entitlement on the booking).
+    # Bays are allotted on booking for a package or picked bays, and later in Inventory otherwise,
+    # so a flat can have parking sold and no bay yet.
     parking_slots: list[str]
+    parking_type: str | None
+    parking_level: str | None
+    parking_size: str | None
+    parking_bays: int | None
+    parking_amount: Decimal | None
     lead_source: str | None
     lead_sub_source: str | None
     stage: str | None
