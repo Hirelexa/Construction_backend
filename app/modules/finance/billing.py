@@ -965,6 +965,7 @@ class BillingService(FinanceBase):
             overdue=money(row.overdue),
             invoice_count=row.invoice_count,
             overdue_count=row.overdue_count,
+            unapplied=money(row.unapplied),
         )
 
     async def invoice_detail(

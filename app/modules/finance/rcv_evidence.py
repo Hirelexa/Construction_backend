@@ -22,6 +22,7 @@ from app.core import planning_contract as c
 from app.core.config import Settings
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.wording import past
 from app.modules.auth.dependencies import ModuleCaller
 from app.modules.finance.billing import BillingService
 from app.modules.finance.rcv_models import PaymentSubmission
@@ -413,7 +414,9 @@ class EvidenceService:
             if row.version != body.expected_version:
                 raise StaleVersionError
             if body.action not in STATE_ACTIONS.get(row.verification, ()):
-                raise ConflictError(f"A {row.verification} submission cannot be {body.action}ed.")
+                raise ConflictError(
+                    f"A {row.verification} submission cannot be {past(body.action)}."
+                )
             if body.action in ("return", "reject") and not body.reason:
                 raise UnprocessableError("Give a reason for this decision.")
             await getattr(self, f"_do_{body.action}")(caller, row, body)
