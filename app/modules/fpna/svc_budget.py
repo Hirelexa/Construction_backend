@@ -570,6 +570,7 @@ class BudgetMixin(Rc4Base):
                 caller, project_id, row, body, source_type=SOURCE, subject=SubjectType.FPNA_BUDGET,
                 action_kind="fpna_budget_review", reference=f"Budget {row.name} {row.fiscal_start:%Y}"[:160],
                 needs_activation=True, locked_months=self._plan_months,
+                submit_keys=("fpna_budget:submit", "fpna_budget:act"), decide_key="fpna_budget:act",
             )  # fmt: skip
             return 200, await self.plan_dto(caller, row)
 

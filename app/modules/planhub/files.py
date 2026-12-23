@@ -36,7 +36,12 @@ from app.modules.planhub.models import PlanningFile
 from app.modules.planhub.support import require_project
 
 Purpose = Literal[
-    "import_xlsx", "payment_proof", "settlement_evidence", "dispute_evidence", "debt_evidence"
+    "import_xlsx",
+    "payment_proof",
+    "settlement_evidence",
+    "dispute_evidence",
+    "debt_evidence",
+    "transfer_evidence",
 ]
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ALLOWED: dict[str, frozenset[str]] = {
@@ -45,6 +50,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "settlement_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
     "dispute_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
     "debt_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
+    "transfer_evidence": frozenset({"application/pdf", "image/png", "image/jpeg"}),
     "export": frozenset({XLSX, "application/pdf"}),
 }
 # who may put a file of this purpose in, and who may read it back
@@ -54,6 +60,7 @@ UPLOAD_PERMISSION = {
     "settlement_evidence": "payment_evidence:action",
     "dispute_evidence": "collections:action",
     "debt_evidence": "fpna_debt:record",
+    "transfer_evidence": "fpna_fundtransfer:create",
 }
 READ_PERMISSION = {
     "import_xlsx": "planning:import",
@@ -61,6 +68,7 @@ READ_PERMISSION = {
     "settlement_evidence": "payment_evidence:view",
     "dispute_evidence": "collections:view",
     "debt_evidence": "fpna_debt:view",
+    "transfer_evidence": "fpna_fundtransfer:view",
     "export": "planning:export",
 }
 MAX_ZIP_ENTRIES = 2000

@@ -114,6 +114,14 @@ GATES = {
     "fpna_transfer:create": require_module_caller("crm", "fpna_transfer:create"),
     "fpna_transfer:view": require_module_caller("crm", "fpna_transfer:view"),
 }
+GATES_ANY = {
+    "rc4ActAdjustment": require_module_caller(
+        "crm", "fpna_transfer:submit", "fpna_transfer:act", any_of=True
+    ),
+    "rc4ActBudget": require_module_caller(
+        "crm", "fpna_budget:submit", "fpna_budget:act", any_of=True
+    ),
+}
 DESCRIPTIONS = {
     400: "Malformed",
     401: "Unauthenticated",
@@ -247,7 +255,7 @@ async def rc4_act_adjustment(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_transfer:act"]],
+    caller: Annotated[ModuleCaller, GATES_ANY["rc4ActAdjustment"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_adjustment(caller, project_id, id, body, idempotency_key))
@@ -483,7 +491,7 @@ async def rc4_act_budget(
     id: UUID,
     body: Rc4Decision,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
-    caller: Annotated[ModuleCaller, GATES["fpna_budget:act"]],
+    caller: Annotated[ModuleCaller, GATES_ANY["rc4ActBudget"]],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc4_act_budget(caller, project_id, id, body, idempotency_key))

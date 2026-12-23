@@ -86,16 +86,28 @@ class Rc4Base:
     # --- paging -----------------------------------------------------------------------------------
 
     def keyset(
-        self, stmt: Select[Any], created: Any, ident: Any, cursor: str | None, limit: int
+        self,
+        stmt: Select[Any],
+        created: Any,
+        ident: Any,
+        cursor: str | None,
+        limit: int,
+        *,
+        newest_first: bool = False,
     ) -> Select[Any]:
-        """Oldest first with the id as tie-breaker; the cursor carries both sort values."""
+        """Oldest first (or newest first) with the id as tie-breaker; the cursor carries both values."""
         after = decode_cursor(cursor, 2)
         if after:
             try:
                 t, i = datetime.fromisoformat(after[0]), uuid.UUID(after[1])
             except ValueError as exc:
                 raise UnprocessableError("The cursor is not valid.") from exc
-            stmt = stmt.where(or_(created > t, and_(created == t, ident > i)))
+            if newest_first:
+                stmt = stmt.where(or_(created < t, and_(created == t, ident < i)))
+            else:
+                stmt = stmt.where(or_(created > t, and_(created == t, ident > i)))
+        if newest_first:
+            return stmt.order_by(created.desc(), ident.desc()).limit(limit + 1)
         return stmt.order_by(created, ident).limit(limit + 1)
 
     @staticmethod
@@ -272,6 +284,8 @@ class Rc4Base:
         reference: str,
         needs_activation: bool,
         locked_months: Callable[[Any], Awaitable[list[date]]] | None = None,
+        submit_keys: tuple[str, ...] = (),
+        decide_key: str | None = None,
     ) -> None:
         """One transition of a record, through the approval engine. Never matches by text: the
         approval is the one bound to this record's id and version."""
@@ -280,6 +294,17 @@ class Rc4Base:
         action = body.action
         status = row.status
         who = caller.context.actor_id
+        # Preparing, sending and deciding are three grants. The route lets in the holder of any of them;
+        # what each may do is settled here, so someone who can only edit cannot send, and someone who
+        # can only send cannot decide.
+        if action in ("submit", "cancel") and submit_keys and not any(map(caller.can, submit_keys)):
+            raise ForbiddenError
+        if (
+            action in ("return", "reject", "approve", "activate")
+            and decide_key
+            and not caller.can(decide_key)
+        ):
+            raise ForbiddenError
         before = status
         if locked_months is not None and action in ("submit", "approve", "activate"):
             await self.assert_open(project_id, await locked_months(row))

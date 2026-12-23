@@ -237,7 +237,7 @@ class ReconciliationService(FinanceBase):
                     f"""
                     SELECT l.id, l.txn_date, l.description, l.reference, l.debit, l.credit, l.balance,
                            cm.id AS match_id, cm.payment_id AS c_payment, cm.expense_id AS c_expense,
-                           cm.adjustment_id AS c_adjustment,
+                           cm.adjustment_id AS c_adjustment, cm.financing_id AS c_financing,
                            sg.id AS sug_id, sg.kind AS sug_kind, sg.payment_id AS s_payment,
                            sg.expense_id AS s_expense, sg.adjustment_id AS s_adjustment,
                            sg.confidence AS sug_confidence
@@ -261,6 +261,7 @@ class ReconciliationService(FinanceBase):
             payments={x for r in lines for x in (r.c_payment, r.s_payment) if x},
             expenses={x for r in lines for x in (r.c_expense, r.s_expense) if x},
             adjustments={x for r in lines for x in (r.c_adjustment, r.s_adjustment) if x},
+            financing={r.c_financing for r in lines if r.c_financing},
         )
 
         def entry(kind: str | None, payment: Any, expense: Any, adjustment: Any) -> tuple[Any, str]:
@@ -279,7 +280,9 @@ class ReconciliationService(FinanceBase):
                     label=label,
                     confidence=r.sug_confidence,
                 )
-            _, matched_label = entry(None, r.c_payment, r.c_expense, r.c_adjustment)
+            _, matched_label = entry(
+                None, r.c_payment, r.c_expense, r.c_adjustment or r.c_financing
+            )
             out_lines.append(
                 StatementLineOut(
                     id=r.id,
@@ -307,7 +310,13 @@ class ReconciliationService(FinanceBase):
         )
 
     async def _labels(
-        self, org: uuid.UUID, *, payments: set[Any], expenses: set[Any], adjustments: set[Any]
+        self,
+        org: uuid.UUID,
+        *,
+        payments: set[Any],
+        expenses: set[Any],
+        adjustments: set[Any],
+        financing: set[Any] | None = None,
     ) -> dict[Any, str]:
         labels: dict[Any, str] = {}
         if payments:
@@ -345,6 +354,17 @@ class ReconciliationService(FinanceBase):
                     "AND id = ANY(CAST(:ids AS uuid[]))"
                 ),
                 {"o": org, "ids": list(adjustments)},
+            ):
+                labels[r.id] = r.label
+        if financing:
+            for r in await self.session.execute(
+                text(
+                    "SELECT id, CASE kind WHEN 'drawdown' THEN 'Loan drawdown' WHEN 'repayment' "
+                    "THEN 'Loan repayment' WHEN 'prepayment' THEN 'Loan prepayment' ELSE 'Loan fee' END "
+                    "|| coalesce(' · ' || reference, '') AS label FROM bank_financing_entries "
+                    "WHERE organization_id = :o AND id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                {"o": org, "ids": list(financing)},
             ):
                 labels[r.id] = r.label
         return labels
@@ -431,6 +451,12 @@ class ReconciliationService(FinanceBase):
                       (SELECT coalesce(sum(amount), 0) FROM bank_adjustments
                         WHERE organization_id = :o AND bank_account_id = :a AND kind = 'charges'
                           AND voided_at IS NULL AND adj_date >= :open AND adj_date < :n) AS charges,
+                      (SELECT coalesce(sum(amount), 0) FROM bank_financing_entries
+                        WHERE organization_id = :o AND bank_account_id = :a AND kind = 'drawdown'
+                          AND voided_at IS NULL AND entry_date >= :open AND entry_date < :n) AS drawdowns,
+                      (SELECT coalesce(sum(amount), 0) FROM bank_financing_entries
+                        WHERE organization_id = :o AND bank_account_id = :a AND kind <> 'drawdown'
+                          AND voided_at IS NULL AND entry_date >= :open AND entry_date < :n) AS debt_service,
                       (SELECT coalesce(sum(credit - debit), 0) FROM bank_statement_lines
                         WHERE organization_id = :o AND bank_account_id = :a
                           AND txn_date >= :open AND txn_date < :n) AS bank_net
@@ -443,8 +469,10 @@ class ReconciliationService(FinanceBase):
             account.opening_balance
             + balances.payments_in
             + balances.interest
+            + balances.drawdowns
             - balances.expenses_out
             - balances.charges
+            - balances.debt_service
         )
         bank = account.opening_balance + balances.bank_net
         deposits, unpresented = await self._uncleared(org, account.id, n)
@@ -536,7 +564,7 @@ class ReconciliationService(FinanceBase):
         row = (
             await self.session.execute(
                 text(
-                    "SELECT id, bank_line_id, kind, payment_id, expense_id, adjustment_id, status "
+                    "SELECT id, bank_line_id, kind, payment_id, expense_id, adjustment_id, financing_id, status "
                     "FROM reconciliation_matches WHERE id = :id AND organization_id = :o"
                 ),
                 {"id": match_id, "o": auth.organization.id},
@@ -622,6 +650,14 @@ class ReconciliationService(FinanceBase):
                 ),
                 {"by": auth.user.id, "id": m.id},
             )
+            if m.financing_id:  # a borrowing entry booked from this line goes with the match
+                await self.session.execute(
+                    text(
+                        "UPDATE bank_financing_entries SET voided_at = now(), voided_by = :by, "
+                        "void_reason = 'Unmatched from the bank line' WHERE id = :f AND voided_at IS NULL"
+                    ),
+                    {"by": auth.user.id, "f": m.financing_id},
+                )
             if m.adjustment_id:  # an adjustment made from this line goes with the match
                 await self.session.execute(
                     text(

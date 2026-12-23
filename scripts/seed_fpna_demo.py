@@ -40,6 +40,7 @@ SUBJECTS = (
     "fpna_debt_event",
     "fpna_match",
     "fpna_closure",
+    "fpna_transfer",
 )
 PDF = b"%PDF-1.4\n" + b"synthetic lender statement " * 8
 
