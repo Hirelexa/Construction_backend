@@ -15,16 +15,18 @@ import hashlib
 import json
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import ColumnElement, literal_column, select, text, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import planning_contract as c
+from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.automations.models import CRMDomainEventOutbox
@@ -289,7 +291,7 @@ class PlanRulesService:
                 {"m": d.milestone_id, "p": project_id, "o": org},
             )
             if ok is None:
-                raise UnprocessableError("The milestone is not in this project.")
+                await self._tower_stage(org, project_id, d)
         if d.wbs_id is not None:
             ok = await self.session.scalar(
                 text(
@@ -299,6 +301,24 @@ class PlanRulesService:
             )
             if ok is None:
                 raise UnprocessableError("The work package is not in this project.")
+
+    async def _tower_stage(self, org: uuid.UUID, project_id: uuid.UUID, d: c.MappingDraft) -> None:
+        """A rule for one tower may wait for a construction stage of that same tower."""
+        tower_id = await self.session.scalar(
+            text(
+                "SELECT tower_id FROM construction_milestones WHERE id = :m AND project_id = :p"
+                " AND organization_id = :o"
+            ),
+            {"m": d.milestone_id, "p": project_id, "o": org},
+        )
+        if tower_id is None:
+            raise UnprocessableError("The milestone is not in this project.")
+        if d.scope.kind != "tower":
+            raise UnprocessableError(
+                "This is a tower's construction stage. Only a rule for that tower can wait for it."
+            )
+        if tower_id != d.scope.tower_id:
+            raise UnprocessableError("This construction stage belongs to another tower.")
 
     async def list_rules(
         self,
@@ -532,6 +552,118 @@ async def certify(
     return row
 
 
+def stage_subject(kind: str, ident: Any, label: Any) -> str:
+    """What a certificate without a unit milestone is about, cut to the column's length."""
+    return f"{kind}:{ident}:{label}"[:80]
+
+
+@dataclass
+class TowerStage:
+    milestone_id: uuid.UUID | None
+    ambiguous: bool = False
+
+
+async def legacy_tower_stages(
+    session: AsyncSession,
+    org: uuid.UUID,
+    project_id: uuid.UUID,
+    certs: Sequence[BillingCertificate],
+) -> dict[uuid.UUID, TowerStage]:
+    """The construction stage of each tower certificate written before certificates carried its id.
+
+    Certificates are never edited, so the stage is found by building the same subject from each
+    stage of the tower. When two stages give the same subject the only approved one is meant;
+    otherwise it is not guessed."""
+    towers: dict[uuid.UUID, uuid.UUID] = {}
+    for cert in certs:
+        if cert.milestone_id is None and cert.wbs_id is None:
+            kind, _, rest = cert.subject_key.partition(":")
+            if kind == "tower":
+                try:
+                    towers[cert.id] = uuid.UUID(rest.partition(":")[0])
+                except ValueError:
+                    continue
+    if not towers:
+        return {}
+    by_subject: dict[str, list[Any]] = defaultdict(list)
+    for r in await session.execute(
+        text(
+            "SELECT id, tower_id, code, name, approval_status FROM construction_milestones"
+            " WHERE organization_id = :o AND project_id = :p AND tower_id = ANY(:t)"
+        ),
+        {"o": org, "p": project_id, "t": list(set(towers.values()))},
+    ):
+        by_subject[stage_subject("tower", r.tower_id, r.code or r.name)].append(r)
+    out: dict[uuid.UUID, TowerStage] = {}
+    for cert in certs:
+        if cert.id not in towers:
+            continue
+        found = by_subject.get(cert.subject_key, [])
+        if len(found) > 1:
+            found = [r for r in found if r.approval_status == "approved"] or found
+        out[cert.id] = TowerStage(
+            milestone_id=found[0].id if len(found) == 1 else None, ambiguous=len(found) > 1
+        )
+    return out
+
+
+def _tower_words(name: str) -> str:
+    return name if name.lower().startswith(("tower", "block", "wing")) else f"Tower {name}"
+
+
+async def certificate_labels(
+    session: AsyncSession,
+    org: uuid.UUID,
+    project_id: uuid.UUID,
+    certs: Sequence[BillingCertificate],
+) -> dict[uuid.UUID, str]:
+    """What each certificate is about, in words: the milestone, and the tower or unit it is in."""
+    if not certs:
+        return {}
+    legacy = await legacy_tower_stages(session, org, project_id, certs)
+    stage_of = {
+        x.id: x.milestone_id or (legacy[x.id].milestone_id if x.id in legacy else None)
+        for x in certs
+    }
+    scope = {"o": org, "p": project_id}
+    stages: dict[uuid.UUID, str] = {}
+    ids = [i for i in stage_of.values() if i is not None]
+    if ids:
+        for r in await session.execute(
+            text(
+                "SELECT m.id, m.name, t.name AS tower, NULL AS unit FROM construction_milestones m"
+                " JOIN towers t ON t.id = m.tower_id"
+                " WHERE m.organization_id = :o AND m.project_id = :p AND m.id = ANY(:ids)"
+                " UNION ALL SELECT m.id, m.name, NULL, u.number FROM unit_milestones m"
+                " JOIN units u ON u.id = m.unit_id"
+                " WHERE m.organization_id = :o AND m.project_id = :p AND m.id = ANY(:ids)"
+            ),
+            {**scope, "ids": ids},
+        ):
+            stages[r.id] = f"{r.name}, {f'Unit {r.unit}' if r.unit else _tower_words(r.tower)}"
+    packages: dict[uuid.UUID, str] = {}
+    wbs = [x.wbs_id for x in certs if x.wbs_id is not None]
+    if wbs:
+        for r in await session.execute(
+            text(
+                "SELECT id, name FROM wbs_packages WHERE organization_id = :o AND project_id = :p"
+                " AND id = ANY(:ids)"
+            ),
+            {**scope, "ids": wbs},
+        ):
+            packages[r.id] = r.name
+    out: dict[uuid.UUID, str] = {}
+    for x in certs:
+        stage = stage_of[x.id]
+        out[x.id] = (
+            (stages.get(stage) if stage else None)
+            or (packages.get(x.wbs_id) if x.wbs_id else None)
+            or x.reference
+            or f"Certificate {str(x.id)[:8]}"
+        )
+    return out
+
+
 def func_max() -> Any:
     from sqlalchemy import func
 
@@ -691,7 +823,12 @@ class BillingService:
             raise UnprocessableError("The scope is outside what this certificate covers.")
         eff_scope = scope
         if cert.scope_kind == "tower" and scope.tower_id is None:
-            eff_scope = c.Scope(kind="tower", tower_id=cert.tower_id)
+            # Asking for one unit of the tower stays that unit; it never widens to the tower.
+            eff_scope = c.Scope(
+                kind="unit" if scope.unit_id else "tower",
+                tower_id=cert.tower_id,
+                unit_id=scope.unit_id,
+            )
         if cert.scope_kind == "unit":
             eff_scope = c.Scope(kind="unit", unit_id=cert.unit_id)
         comps = await self._components(org, project_id, eff_scope)
@@ -716,6 +853,21 @@ class BillingService:
         }
         lines: list[c.BillingLine] = []
         exclusions: list[c.Issue] = []
+        # A certificate row is never edited, so an older one's stage is only looked up, not stored.
+        legacy = (await legacy_tower_stages(self.session, org, project_id, [cert])).get(cert.id)
+        certified = cert.milestone_id or (legacy.milestone_id if legacy else None)
+        if legacy is not None and legacy.ambiguous:
+            exclusions.append(
+                c.Issue(
+                    code="certificate_stage_unclear",
+                    message=(
+                        "Two construction stages of this tower share the code this certificate"
+                        " names, so it is not known which one it is for. Nothing is billed from it."
+                    ),
+                    severity="blocking",
+                    source_id=cert.id,
+                )
+            )
         digest_parts: list[Any] = [str(cert.id), cert.version, cert.scope_kind]
         versions: dict[tuple[uuid.UUID, str], int | None] = {}
         for comp in comps:
@@ -727,20 +879,23 @@ class BillingService:
                     self.session, org, comp.plan_id, comp.terms
                 )
             accepted = versions[key]
-            candidates = [
+            governing = [
                 m
                 for m in mappings
                 if m.payment_plan_id == comp.plan_id
                 and m.sequence == comp.seq
-                and (
-                    (cert.milestone_id is not None and m.milestone_id == cert.milestone_id)
-                    or (cert.wbs_id is not None and m.wbs_id == cert.wbs_id)
-                )
+                and (m.milestone_id is not None or m.wbs_id is not None)
                 and (
                     m.scope_kind == "project"
                     or (m.scope_kind == "tower" and m.tower_id == tower_of.get(comp.booking_id))
                     or (m.scope_kind == "unit" and m.unit_id == unit_of.get(comp.booking_id))
                 )
+            ]
+            candidates = [
+                m
+                for m in governing
+                if (certified is not None and m.milestone_id == certified)
+                or (cert.wbs_id is not None and m.wbs_id == cert.wbs_id)
             ]
             if not candidates:
                 continue  # this component does not wait for this certificate
@@ -768,8 +923,14 @@ class BillingService:
                     )
                 )
                 continue
+            # The narrowest rule decides what the stage waits for, even when it names another
+            # milestone: a unit with its own rule is not billed by its tower's certificate.
             rank = {"unit": 0, "tower": 1, "project": 2}
-            mapping = sorted(matching, key=lambda m: (rank[m.scope_kind], str(m.id)))[0]
+            narrowest = min(rank[m.scope_kind] for m in governing if m.plan_version == accepted)
+            matching = [m for m in matching if rank[m.scope_kind] == narrowest]
+            if not matching:
+                continue
+            mapping = min(matching, key=lambda m: str(m.id))
             eligible = comp.amount if self._eligible(comp, mapping, today) else Decimal(0)
             prior = await self._prior_net(comp.booking_id, comp.milestone_id, comp.seq)
             new = delta(eligible, prior)
@@ -920,6 +1081,97 @@ class BillingService:
     ) -> c.BillingBatch:
         await require_project(self.session, caller.organization_id, project_id)
         return self.dto(await self._batch(caller.organization_id, project_id, batch_id), caller)
+
+    async def list_batches(
+        self,
+        caller: ModuleCaller,
+        project_id: uuid.UUID,
+        *,
+        cursor: str | None,
+        limit: int,
+        status: str | None,
+    ) -> c.BillingBatchPage:
+        """The project's batches, newest first. The lines stay in the database: only how many
+        bookings are billed is read, and the certificates of the page are named together."""
+        org = caller.organization_id
+        await require_project(self.session, org, project_id)
+        booking_count: ColumnElement[int] = literal_column(
+            "(SELECT count(DISTINCT l->>'booking_id') FROM jsonb_array_elements(billing_batches.lines) l"
+            " WHERE CAST(l->>'delta' AS numeric) > 0)"
+        ).label("booking_count")
+        stmt = (
+            select(
+                BillingBatch.id,
+                BillingBatch.project_id,
+                BillingBatch.version,
+                BillingBatch.status,
+                BillingBatch.currency,
+                BillingBatch.total,
+                BillingBatch.created_at,
+                BillingBatch.created_by,
+                BillingBatch.submitted_by,
+                BillingBatch.approval_request_id,
+                BillingPreview.certificate_id,
+                booking_count,
+            )
+            .join(BillingPreview, BillingPreview.id == BillingBatch.preview_id)
+            .where(BillingBatch.organization_id == org, BillingBatch.project_id == project_id)
+        )
+        if status:
+            stmt = stmt.where(BillingBatch.status == status)
+        after = decode_cursor(cursor, 2)
+        if after:
+            try:
+                at, last = datetime.fromisoformat(after[0]), uuid.UUID(after[1])
+                if at.tzinfo is None:
+                    raise ValueError("no time zone")
+                at = at.astimezone(UTC)
+            except (ValueError, OverflowError) as exc:
+                raise UnprocessableError("The cursor is not valid.") from exc
+            stmt = stmt.where(tuple_(BillingBatch.created_at, BillingBatch.id) < tuple_(at, last))
+        rows = list(
+            await self.session.execute(
+                stmt.order_by(BillingBatch.created_at.desc(), BillingBatch.id.desc()).limit(
+                    limit + 1
+                )
+            )
+        )
+        page = rows[:limit]
+        certs = list(
+            await self.session.scalars(
+                select(BillingCertificate).where(
+                    BillingCertificate.organization_id == org,
+                    BillingCertificate.project_id == project_id,
+                    BillingCertificate.id.in_({r.certificate_id for r in page}),
+                )
+            )
+        )
+        labels = await certificate_labels(self.session, org, project_id, certs)
+        return c.BillingBatchPage(
+            items=[
+                c.BillingBatchSummary(
+                    id=r.id,
+                    project_id=r.project_id,
+                    version=r.version,
+                    status=r.status,
+                    currency=r.currency,
+                    total=r.total,
+                    booking_count=r.booking_count,
+                    certificate_id=r.certificate_id,
+                    certificate_label=labels.get(
+                        r.certificate_id, f"Certificate {str(r.certificate_id)[:8]}"
+                    ),
+                    created_at=r.created_at,
+                    created_by=r.created_by,
+                    submitted_by=r.submitted_by,
+                    approval_request_id=r.approval_request_id,
+                )
+                for r in page
+            ],
+            next_cursor=encode_cursor(page[-1].created_at.isoformat(), page[-1].id)
+            if len(rows) > limit
+            else None,
+        )
 
     async def create(
         self,
@@ -1312,14 +1564,17 @@ async def _on_milestone_approved(session: AsyncSession, event: CRMDomainEventOut
     subject = (
         f"unit_milestone:{unit_milestone}"
         if unit_milestone
-        else f"{kind}:{unit or tower or event.project_id}:{payload.get('code') or payload.get('name')}"
+        else stage_subject(
+            kind, unit or tower or event.project_id, payload.get("code") or payload.get("name")
+        )
     )
+    stage = payload.get("milestone_id") if kind == "tower" else None
     await certify(
         session,
         organization_id=event.organization_id,
         project_id=event.project_id,
         subject_key=subject[:80],
-        milestone_id=unit_milestone,
+        milestone_id=unit_milestone or (uuid.UUID(str(stage)) if stage else None),
         wbs_id=None,
         scope_kind=kind,
         tower_id=uuid.UUID(str(tower)) if tower and kind != "project" else None,

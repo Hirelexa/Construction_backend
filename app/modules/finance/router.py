@@ -415,7 +415,11 @@ async def record_payment(
 ) -> PaymentRow:
     """Record money received, with optional allocations. Needs an Idempotency-Key. The same cheque
     or
-    UTR cannot be recorded twice for a project."""
+    UTR cannot be recorded twice for a project. Anything but cash names the bank account it was paid
+    into: without it the money cannot be reconciled."""
+    # Checked here and not in the service: booking amounts and payment evidence have no account yet.
+    if data.mode != "cash" and data.bank_account_id is None:
+        raise UnprocessableError("Choose the bank account the money was paid into.")
     row, created = await service.record_payment(
         auth, project_id, data, _key(idempotency_key), client
     )
