@@ -102,6 +102,27 @@ async def _managed(session: Any, org: uuid.UUID, ids: list[uuid.UUID]) -> set[uu
     return await managed_milestones(session, org, ids)
 
 
+def _account_missing(row: Any) -> bool:
+    """Whether the project's collection account, as a demand letter prints it, is incomplete."""
+    return not all(
+        (
+            row.collection_account_name,
+            row.collection_account_no,
+            row.collection_ifsc,
+            row.collection_bank,
+            row.collection_branch,
+        )
+    )
+
+
+def _require_account(row: Any) -> None:
+    if _account_missing(row):
+        raise UnprocessableError(
+            "Set the project's collection account (name, number, IFSC, bank and branch) in "
+            "the project settings first."
+        )
+
+
 class BillingService(FinanceBase):
     def __init__(
         self,
@@ -964,40 +985,9 @@ class BillingService(FinanceBase):
         self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID
     ) -> tuple[str, bytes]:
         """The demand letter for one invoice, as a PDF, with its file name."""
-        await self.project(auth, project_id)
-        row = await self.repo.demand_context(auth.organization.id, project_id, invoice_id)
-        if row is None:
-            raise NotFoundError("Invoice not found.")
-        if row.voided_at is not None:
-            raise ConflictError("A voided invoice has no demand letter.")
-        account = (
-            row.collection_account_name,
-            row.collection_account_no,
-            row.collection_ifsc,
-            row.collection_bank,
-            row.collection_branch,
-        )
-        if not all(account):
-            raise UnprocessableError(
-                "Set the project's collection account (name, number, IFSC, bank and branch) in "
-                "the project settings first."
-            )
-        text = demand.letter(
-            demand.Demand(
-                issued_on=row.issued_on,
-                due_date=row.due_date,
-                buyers=[row.buyers or row.billed_to_name.upper()],
-                unit=row.unit_number,
-                floor=row.floor,
-                project=row.project_name,
-                stage=row.milestone_name,
-                construction_stage=row.milestone_trigger == "on_stage",
-                base=Decimal(row.taxable_amount),
-                gst=Decimal(row.tax_amount),
-                total=Decimal(row.total_amount),
-                account=demand.Account(*account),
-            )
-        )
+        row, model = await self._demand_model(auth, project_id, invoice_id)
+        _require_account(row)
+        text = demand.letter(model)
         name = f"Demand letter {row.unit_number} {row.issued_on:%d-%m-%Y}.pdf"
         return name, make_pdf(text, labelled=False)
 
@@ -1041,7 +1031,7 @@ class BillingService(FinanceBase):
 
     async def demand_letter_html(
         self, auth: AuthContext, project_id: uuid.UUID, invoice_id: uuid.UUID
-    ) -> dict[str, str | None]:
+    ) -> dict[str, str | bool | None]:
         row, model = await self._demand_model(auth, project_id, invoice_id)
         html = demand.letter_html(model, company_name=auth.organization.name)
         return {
@@ -1049,6 +1039,7 @@ class BillingService(FinanceBase):
             "word_filename": f"Demand-letter-{row.unit_number}-{row.issued_on:%d-%m-%Y}.doc",
             "buyer_email": row.billed_to_email,
             "subject": demand.SUBJECT,
+            "account_missing": _account_missing(row),
         }
 
     async def send_demand_letter_email(
@@ -1060,6 +1051,7 @@ class BillingService(FinanceBase):
         to_email: str | None = None,
     ) -> dict[str, str]:
         row, model = await self._demand_model(auth, project_id, invoice_id)
+        _require_account(row)
         recipient = (to_email or row.billed_to_email or "").strip()
         if not recipient or "@" not in recipient:
             raise UnprocessableError("Buyer email is required to send the demand letter.")

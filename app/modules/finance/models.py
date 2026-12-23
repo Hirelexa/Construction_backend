@@ -81,7 +81,7 @@ class FinanceCounter(Base):
 
     __tablename__ = "finance_counters"
     __table_args__ = (
-        CheckConstraint("kind IN ('invoice', 'receipt')", name="kind"),
+        CheckConstraint("kind IN ('invoice', 'receipt', 'demand')", name="kind"),
         CheckConstraint("last_number >= 0", name="last_number"),
         _project_fk("finance_counters"),
     )
@@ -1031,6 +1031,7 @@ class FinanceDemandLetter(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("project_id", "letter_number", name="uq_demand_letter_proj_num"),
         Index("ix_finance_demand_letters_project_status", "project_id", "status"),
+        Index("ix_finance_demand_letters_booking_milestone_id", "booking_milestone_id"),
     )
 
     # Migration 0081 creates no index on organization_id, so not ``_org()``.
@@ -1049,6 +1050,16 @@ class FinanceDemandLetter(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     invoice_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("invoices.id", ondelete="SET NULL")
     )
+    # The stage of the booking's own payment schedule that the letter asks for. The constraint is
+    # named by hand: the conventional name is longer than PostgreSQL allows.
+    booking_milestone_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey(
+            "booking_milestones.id",
+            ondelete="SET NULL",
+            name="fk_finance_demand_letters_booking_milestone_id",
+        ),
+    )
     letter_number: Mapped[str] = mapped_column(String(40), nullable=False)
     milestone_name: Mapped[str] = mapped_column(String(160), nullable=False)
     amount_due: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
@@ -1059,6 +1070,8 @@ class FinanceDemandLetter(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     bank_disbursal_pack_url: Mapped[str | None] = mapped_column(String(500))
     notes: Mapped[str | None] = mapped_column(Text)
+    # Who raised it by hand; none for an automatic letter. The creator cannot review it.
+    created_by: Mapped[uuid.UUID | None] = _user()
 
 
 class FinancePaymentReminderRule(UUIDPrimaryKeyMixin, TimestampMixin, Base):

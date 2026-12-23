@@ -75,6 +75,8 @@ from app.modules.auth.service import AuditContext, IdentityService, slugify
 from app.modules.auth.support import SupportService
 from app.modules.automations.outbox import OutboxProcessor
 from app.modules.automations.runner import AutomationRunner
+from app.modules.finance import automation_ops as _finance_automation  # noqa: F401  (outbox handlers)
+from app.modules.finance import rcv_billing as _finance_billing  # noqa: F401  (outbox handlers)
 from app.modules.finance.billing import BillingService
 from app.modules.finance.interface import overdue_invoices
 from app.modules.forecast.service import process_pending as process_forecast_jobs
