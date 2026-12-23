@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import planning_contract as c
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.wording import past
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.automations.models import CRMDomainEventOutbox
 from app.modules.automations.outbox import emit_domain_event, register_outbox_handler
@@ -1275,7 +1276,7 @@ class BillingService:
             if row.source_digest != body.source_digest:
                 raise StaleVersionError("The batch does not match what you reviewed.")
             if body.action not in STATE_ACTIONS.get(row.status, ()):
-                raise ConflictError(f"A {row.status} batch cannot be {body.action}ed.")
+                raise ConflictError(f"A {row.status} batch cannot be {past(body.action)}.")
             if body.action in ("return", "reject") and not body.reason:
                 raise UnprocessableError("Give a reason for this decision.")
             await getattr(self, f"_do_{body.action}")(caller, row, body)
