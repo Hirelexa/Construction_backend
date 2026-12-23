@@ -2121,3 +2121,44 @@ async def test_a_design_deliverable_takes_an_uploaded_document(
     gone = await ok(await call(api, "DELETE", url))
     assert gone["document_name"] is None
     assert (await call(api, "GET", url)).status_code == 404
+
+
+async def test_a_person_holds_one_active_role_on_a_project(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    roles = [
+        await ok(await add(api, pid, "team-roles", {"name": name, "required": True}), 201)
+        for name in ("Legal counsel", "Finance manager")
+    ]
+    people = [
+        await ok(
+            await call(
+                api,
+                "POST",
+                "/hrms/employees",
+                ADMIN,
+                json={"full_name": name, "joined_on": "2025-01-01"},
+            ),
+            201,
+        )
+        for name in ("Asha Rao", "Ravi Iyer")
+    ]
+
+    def member(person: int, role: int, **over: Any) -> dict[str, Any]:
+        return {"employee_id": people[person]["id"], "role_id": roles[role]["id"], **over}
+
+    first = await ok(await add(api, pid, "team-members", member(0, 0)), 201)
+    # The same person cannot take a second active role, and the answer names the role they hold.
+    refused = await add(api, pid, "team-members", member(0, 1))
+    assert refused.status_code == 422
+    assert "Legal counsel" in refused.text
+    # Someone else can; and the person can hold another role once the first has ended.
+    await ok(await add(api, pid, "team-members", member(1, 1)), 201)
+    ended = await call(
+        api,
+        "PUT",
+        f"/projects/{pid}/team-members/{first['id']}",
+        ADMIN,
+        json=member(0, 0, status="inactive"),
+    )
+    await ok(ended)
+    await ok(await add(api, pid, "team-members", member(0, 1)), 201)

@@ -159,7 +159,8 @@ class WorkflowService:
             levels = await self.repo.levels(organization_id, project_id)
             if row is None or not any(lv.workflow_id == row.id for lv in levels):
                 raise UnprocessableError(
-                    "Add at least one approval level before making the workflow active."
+                    "Add at least one approval level before making the workflow active. Save it "
+                    "as a draft, add a level in Approval levels, then set it to Active."
                 )
 
     async def create_workflow(

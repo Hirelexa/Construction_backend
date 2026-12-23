@@ -238,6 +238,16 @@ class FoundationService:
             organization_id, project_id, data.employee_id, data.role_id, except_id=row_id
         ):
             raise UnprocessableError(f"{employee.name} already holds that role on this project.")
+        if data.status == c.TeamMemberStatus.ACTIVE:
+            # One active role per person on a project: the pick-list only offers people with none.
+            held = await self.repo.active_role_name(
+                organization_id, project_id, data.employee_id, except_id=row_id
+            )
+            if held is not None:
+                raise UnprocessableError(
+                    f"{employee.name} already holds the {held} role on this project. "
+                    "End that role first, or choose someone who has none."
+                )
         if data.reports_to_id is None:
             return
         if data.reports_to_id == row_id:
