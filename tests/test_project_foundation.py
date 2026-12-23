@@ -2260,3 +2260,61 @@ async def test_the_activation_is_asked_for_from_readiness_only(api: AsyncClient)
     assert legal_gate(await ok(await call(api, "GET", readiness))).startswith(
         "Send it for approval"
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("legal-records", {"title": "Title deed", "category": "Land", "version": "v1"}),
+        ("approvals", APPROVAL),
+    ],
+)
+async def test_a_legal_record_and_an_approval_take_an_uploaded_file(
+    api: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    path: str,
+    body: dict[str, Any],
+) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "storage_dir", str(tmp_path))
+    pid = await new_project(api)
+    other = await new_project(api, "Cedar")
+    made = await ok(await add(api, pid, path, body), 201)
+    url = f"/projects/{pid}/{path}/{made['id']}/document"
+    assert made["document_name"] is None
+
+    pdf = b"%PDF-1.4\n% test\n"
+    out = await ok(
+        await call(api, "POST", url, files={"file": ("scan.pdf", pdf, "application/pdf")})
+    )
+    assert (out["document_name"], out["document_type"], out["document_size"]) == (
+        "scan.pdf",
+        "application/pdf",
+        len(pdf),
+    )
+    shown = await call(api, "GET", url)
+    assert shown.status_code == 200
+    assert shown.content == pdf
+    assert shown.headers["content-disposition"].startswith("inline")
+    # The register lists the file's name, and a record of another project cannot reach it.
+    listed = (await ok(await call(api, "GET", f"/projects/{pid}/{path}")))["items"]
+    assert listed[0]["document_name"] == "scan.pdf"
+    assert (
+        await call(api, "GET", f"/projects/{other}/{path}/{made['id']}/document")
+    ).status_code == 404
+
+    refused = await call(api, "POST", url, files={"file": ("run.exe", b"MZ\x90\x00", "x/y")})
+    assert refused.status_code == 415
+    assert (
+        await call(api, "POST", url, VIEWER, files={"file": ("a.pdf", pdf, "x/y")})
+    ).status_code == 403
+
+    # Removing the file leaves the record; removing the record takes the file with it.
+    gone = await ok(await call(api, "DELETE", url))
+    assert gone["document_name"] is None
+    assert (await call(api, "GET", url)).status_code == 404
+    await ok(await call(api, "POST", url, files={"file": ("scan.pdf", pdf, "application/pdf")}))
+    await ok(await call(api, "DELETE", f"/projects/{pid}/{path}/{made['id']}"), 204)
+    assert [f for f in tmp_path.rglob("*") if f.is_file()] == []  # nothing left in storage
