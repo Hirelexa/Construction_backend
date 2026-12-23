@@ -355,3 +355,95 @@ async def create_collection_followups(
     from app.modules.finance.rcv_import import create_followups
 
     return await create_followups(session, caller, project_id, rows)
+
+
+# --- bank reconciliation, for the financial planning matches ----------------------------------------
+
+_MATCH_COLUMN = {"payment": "payment_id", "expense": "expense_id"}
+
+
+async def confirm_bank_match(
+    session: Any, org: Any, line_id: Any, kind: str, entry_id: Any, by: Any
+) -> Any:
+    """Confirm the legacy match of one bank line and one receipt or expense, as the reconciliation
+    screen does: the same table, the same database checks (account, side, amount, nothing matched
+    twice). A refusal is a conflict and the caller's transaction is left to roll back."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    from app.core.errors import ConflictError
+
+    column = _MATCH_COLUMN[kind]
+    try:
+        async with session.begin_nested():
+            existing = (
+                await session.execute(
+                    text(
+                        f"SELECT id, status FROM reconciliation_matches WHERE bank_line_id = :l AND {column} = :e"
+                    ),
+                    {"l": line_id, "e": entry_id},
+                )
+            ).first()
+            if existing is not None and existing.status == "confirmed":
+                return existing.id
+            if existing is not None:
+                await session.execute(
+                    text(
+                        "UPDATE reconciliation_matches SET status = 'confirmed', confidence = NULL, decided_by = :by, decided_at = now() WHERE id = :id"
+                    ),
+                    {"by": by, "id": existing.id},
+                )
+                match_id = existing.id
+            else:
+                match_id = (
+                    await session.execute(
+                        text(
+                            f"INSERT INTO reconciliation_matches (organization_id, bank_line_id, kind, {column}, status, decided_by, decided_at)"
+                            " VALUES (:o, :l, :k, :e, 'confirmed', :by, now()) RETURNING id"
+                        ),
+                        {"o": org, "l": line_id, "k": kind, "e": entry_id, "by": by},
+                    )
+                ).scalar_one()
+            await session.execute(
+                text(
+                    f"DELETE FROM reconciliation_matches WHERE status = 'suggested' AND id <> :id AND (bank_line_id = :l OR {column} = :e)"
+                ),
+                {"id": match_id, "l": line_id, "e": entry_id},
+            )
+            return match_id
+    except DBAPIError as exc:
+        raise ConflictError(
+            "The existing reconciliation refuses that match: " + str(exc.orig)[:160]
+        ) from exc
+
+
+async def unmatch_bank_match(session: Any, line_id: Any, kind: str, entry_id: Any, by: Any) -> bool:
+    """Undo a confirmed legacy match (it becomes 'rejected', as an unmatch does). False if none."""
+    from sqlalchemy import text
+
+    column = _MATCH_COLUMN[kind]
+    done = await session.execute(
+        text(
+            f"UPDATE reconciliation_matches SET status = 'rejected', decided_by = :by, decided_at = now() WHERE bank_line_id = :l AND {column} = :e AND status = 'confirmed'"
+        ),
+        {"by": by, "l": line_id, "e": entry_id},
+    )
+    return bool(done.rowcount)
+
+
+async def legacy_cleared_amount(session: Any, line_id: Any) -> Any:
+    """The bank line's amount when the reconciliation screen has matched it, otherwise zero."""
+    from decimal import Decimal
+
+    from sqlalchemy import text
+
+    row = (
+        await session.execute(
+            text(
+                "SELECT abs(l.credit - l.debit) AS amount FROM bank_statement_lines l WHERE l.id = :l AND EXISTS"
+                " (SELECT 1 FROM reconciliation_matches m WHERE m.bank_line_id = l.id AND m.status = 'confirmed')"
+            ),
+            {"l": line_id},
+        )
+    ).first()
+    return Decimal(row.amount) if row else Decimal(0)

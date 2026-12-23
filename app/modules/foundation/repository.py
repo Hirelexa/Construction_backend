@@ -600,6 +600,29 @@ class FoundationRepository:
             is not None
         )
 
+    async def active_role_name(
+        self,
+        organization_id: uuid.UUID,
+        project_id: uuid.UUID,
+        employee_id: uuid.UUID,
+        *,
+        except_id: uuid.UUID | None,
+    ) -> str | None:
+        """The active role this employee holds on the project, or None."""
+        conditions = [
+            *_mine(m.TeamMember, organization_id, project_id),
+            m.TeamMember.employee_id == employee_id,
+            m.TeamMember.status == c.TeamMemberStatus.ACTIVE,
+        ]
+        if except_id is not None:
+            conditions.append(m.TeamMember.id != except_id)
+        return await self.session.scalar(
+            select(m.TeamRole.name)
+            .join(m.TeamMember, m.TeamMember.role_id == m.TeamRole.id)
+            .where(*conditions)
+            .limit(1)
+        )
+
     async def role_users(
         self, organization_id: uuid.UUID, project_id: uuid.UUID, role_id: uuid.UUID
     ) -> int:

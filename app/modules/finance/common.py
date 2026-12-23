@@ -6,7 +6,7 @@ import uuid
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-from app.core.errors import AppError, ConflictError, UnprocessableError
+from app.core.errors import AppError, ConflictError, LockedPeriodError, UnprocessableError
 
 CENT = Decimal("0.01")
 
@@ -69,6 +69,8 @@ def translate_db_error(exc: Exception) -> AppError:
     """A database rule that the pre-checks did not catch, in words a person can act on. The
     database is the last wall: this only turns its refusal into the one error envelope."""
     text = str(getattr(exc, "orig", exc))
+    if "locked_period:" in text:
+        return LockedPeriodError(text.split("locked_period:", 1)[1].strip().split("\n")[0][:300])
     known: dict[str, AppError] = {
         "uq_payments_reference": ConflictError(
             "This cheque, UTR or reference was already recorded for the same amount."

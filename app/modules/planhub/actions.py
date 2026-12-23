@@ -50,6 +50,38 @@ KINDS = {
         "Follow up an overdue demand",
         "/crm/finance/payments?tab=followups",
     ),
+    # Financial planning (RC4): one action for the approver of each level.
+    "fpna_budget_review": (
+        "fpna_budget:act",
+        "Review an annual budget",
+        "/crm/finance/fpna/approvals",
+    ),
+    "fpna_adjustment_review": (
+        "fpna_transfer:act",
+        "Review a budget movement",
+        "/crm/finance/fpna/approvals",
+    ),
+    "fpna_revenue_review": (
+        "fpna_revenue:act",
+        "Review a revenue plan",
+        "/crm/finance/fpna/approvals",
+    ),
+    "fpna_facility_review": (
+        "fpna_debt:act",
+        "Review a company facility",
+        "/crm/finance/fpna/approvals",
+    ),
+    "fpna_debt_event_review": (
+        "fpna_debt:act",
+        "Review a facility draw, repayment or fee",
+        "/crm/finance/fpna/approvals",
+    ),
+    "fpna_match_review": ("fpna_bank:act", "Review a bank match", "/crm/finance/fpna/approvals"),
+    "fpna_closure_review": (
+        "fpna_close:act",
+        "Review a month close",
+        "/crm/finance/fpna/approvals",
+    ),
 }
 
 

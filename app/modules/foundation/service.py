@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
+from app.modules.auth.interface import accounts_of_users
 from app.modules.foundation import choices as c
 from app.modules.foundation import models as m
 from app.modules.foundation import schemas as s
@@ -23,7 +24,7 @@ from app.modules.foundation.catalogue import (
     Register,
 )
 from app.modules.foundation.repository import FoundationRepository
-from app.modules.hrms.interface import employee_briefs
+from app.modules.hrms.interface import employee_briefs, employee_user_ids
 from app.modules.inventory.interface import (
     TowerLayout,
     count_unit_types,
@@ -35,7 +36,7 @@ from app.modules.inventory.interface import (
     unit_type_exists,
     unit_type_stats,
 )
-from app.modules.projects.interface import general_missing, project_exists
+from app.modules.projects.interface import accounts_with_access, general_missing, project_exists
 
 type Actor = tuple[uuid.UUID, str]  # who is making a change: their id and name
 NUMBER_ATTEMPTS = 4
@@ -238,6 +239,16 @@ class FoundationService:
             organization_id, project_id, data.employee_id, data.role_id, except_id=row_id
         ):
             raise UnprocessableError(f"{employee.name} already holds that role on this project.")
+        if data.status == c.TeamMemberStatus.ACTIVE:
+            # One active role per person on a project: the pick-list only offers people with none.
+            held = await self.repo.active_role_name(
+                organization_id, project_id, data.employee_id, except_id=row_id
+            )
+            if held is not None:
+                raise UnprocessableError(
+                    f"{employee.name} already holds the {held} role on this project. "
+                    "End that role first, or choose someone who has none."
+                )
         if data.reports_to_id is None:
             return
         if data.reports_to_id == row_id:
@@ -685,7 +696,23 @@ class FoundationService:
             totals = await self.repo.allocation_totals(
                 organization_id, {i.employee_id for i in items}
             )
+            logins = await employee_user_ids(
+                self.session, organization_id, {i.employee_id for i in items}
+            )
+            accounts = await accounts_of_users(self.session, organization_id, set(logins.values()))
+            allowed = await accounts_with_access(
+                self.session, organization_id, project_id, set(accounts.values())
+            )
             for item in items:
+                user = logins.get(item.employee_id)
+                account = accounts.get(user) if user is not None else None
+                item.approval_access = (
+                    "no_login"
+                    if account is None
+                    else "ready"
+                    if account in allowed
+                    else "no_project_access"
+                )
                 brief = briefs.get(item.employee_id)
                 item.role_name = roles[item.role_id].name if item.role_id in roles else None
                 if brief is not None:

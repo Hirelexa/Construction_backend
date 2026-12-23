@@ -2,10 +2,10 @@
 
 Additive: the stage an outflow has reached on each forecast entry (planned, committed, certified,
 approved, scheduled, actual, overdue) and the project's forecast settings (contractor payment days and
-the restricted share of cash). Rollback: ``alembic downgrade 0122``.
+the restricted share of cash). Rollback: ``alembic downgrade 0122a``.
 
 Revision ID: 0123
-Revises: 0122
+Revises: 0122a
 Create Date: 2026-12-22 11:01:49.714225
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 revision: str = '0123'
-down_revision: str | None = '0122'
+down_revision: str | None = '0122a'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

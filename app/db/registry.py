@@ -12,6 +12,7 @@ from app.modules.finance import models as finance_models
 from app.modules.finance import rcv_models as finance_rcv_models
 from app.modules.forecast import models as forecast_models
 from app.modules.foundation import models as foundation_models
+from app.modules.fpna import models as fpna_models
 from app.modules.hrms import billing_models as hrms_billing_models
 from app.modules.hrms import clearance_models as hrms_clearance_models
 from app.modules.hrms import labour_safety_models as hrms_labour_safety_models
@@ -50,6 +51,7 @@ __all__ = [
     "finance_rcv_models",
     "forecast_models",
     "foundation_models",
+    "fpna_models",
     "hrms_billing_models",
     "hrms_clearance_models",
     "hrms_labour_safety_models",
