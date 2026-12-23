@@ -5,15 +5,15 @@ organization-wide department assignment needs a second person), budget policies,
 recommendations, automation runs, the original planned date of a collection (``fpna_cash.planned_on``,
 backfilled from the plan month) and its revisions, and the **provenance** of the all-departments grants.
 
-Provenance: the rows migration 0130 wrote are recorded here (inferred: a role that holds the grant and a
-cross-department planning key, which is exactly what 0130's rule granted), so a rollback removes only
-those and never a grant someone gave independently. 0130's ``downgrade`` reads this table when it
-exists. The table is therefore **not** dropped by this migration's downgrade (0130's downgrade drops it);
-upgrading again finds it and keeps it. Rows granted by hand to a role that 0130's rule also covers cannot
-be told apart and are treated as 0130's: review roles with ``scripts/report_fpna_access_impact.py`` first.
+Provenance: the rows migration 0133 wrote are recorded here (inferred: a role that holds the grant and a
+cross-department planning key, which is exactly what 0133's rule granted), so a rollback removes only
+those and never a grant someone gave independently. 0133's ``downgrade`` reads this table when it
+exists. The table is therefore **not** dropped by this migration's downgrade (0133's downgrade drops it);
+upgrading again finds it and keeps it. Rows granted by hand to a role that 0133's rule also covers cannot
+be told apart and are treated as 0133's: review roles with ``scripts/report_fpna_access_impact.py`` first.
 
-Revision ID: 0131
-Revises: 0130
+Revision ID: 0134
+Revises: 0133
 Create Date: 2026-12-23 23:20:34.414849
 """
 
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0131'
-down_revision: str | None = '0130'
+revision: str = '0134'
+down_revision: str | None = '0133'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

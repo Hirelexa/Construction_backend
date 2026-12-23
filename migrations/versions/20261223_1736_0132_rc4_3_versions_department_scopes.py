@@ -6,7 +6,7 @@ unknown version), ``fpna_department_scopes`` (a person limited to some departmen
 project), and ``trigger`` and ``parent_id`` on both forecast job tables. Rollback: ``alembic downgrade
 0128`` (the version and scope rows are dropped with their tables; snapshots themselves are untouched).
 
-Revision ID: 0129
+Revision ID: 0132
 Revises: 0128
 Create Date: 2026-12-23 17:36:11.878241
 """
@@ -17,8 +17,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0129'
-down_revision: str | None = '0128'
+revision: str = '0132'
+down_revision: str | None = '0131'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

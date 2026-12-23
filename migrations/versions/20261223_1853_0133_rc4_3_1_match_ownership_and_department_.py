@@ -11,10 +11,10 @@ Additive and a reviewable data step.
   insight, approval or audit keys are **not** granted it: their people see a department only when one is
   assigned. ``scripts/report_fpna_access_impact.py`` lists, before and after, which roles and how many
   people are affected (a dry run that changes nothing). Rollback removes the grant rows this step wrote
-  (all rows of that key) and the new table and column; ``alembic downgrade 0129``.
+  (all rows of that key) and the new table and column; ``alembic downgrade 0132``.
 
-Revision ID: 0130
-Revises: 0129
+Revision ID: 0133
+Revises: 0132
 Create Date: 2026-12-23 18:53:34.377513
 """
 
@@ -24,8 +24,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0130'
-down_revision: str | None = '0129'
+revision: str = '0133'
+down_revision: str | None = '0132'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

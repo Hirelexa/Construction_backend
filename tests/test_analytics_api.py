@@ -204,7 +204,7 @@ async def test_the_funnel_counts_each_step_once(
     assert (date.fromisoformat(data["date_to"]) - date.fromisoformat(data["date_from"])).days == 90
     assert {name: now[name] for name in FUNNEL} == {
         "leads": 5,  # a, b, c, e, f
-        "contacted": 2,
+        "contacted": 3,  # a, b, and f (a booking, even a cancelled one, moves the lead on)
         "qualified": 1,
         "site_visits": 1,
         "opportunities": 1,
