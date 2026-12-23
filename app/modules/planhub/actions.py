@@ -77,6 +77,11 @@ KINDS = {
         "/crm/finance/fpna/approvals",
     ),
     "fpna_match_review": ("fpna_bank:act", "Review a bank match", "/crm/finance/fpna/approvals"),
+    "fpna_transfer_review": (
+        "fpna_fundtransfer:act",
+        "Review a transfer between projects",
+        "/crm/finance/fpna/approvals",
+    ),
     "fpna_closure_review": (
         "fpna_close:act",
         "Review a month close",

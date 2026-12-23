@@ -26,6 +26,7 @@ SUBJECTS = (
     "fpna_debt_event",
     "fpna_match",
     "fpna_closure",
+    "fpna_transfer",
 )
 P = "/fpna"
 

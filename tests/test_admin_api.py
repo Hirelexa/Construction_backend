@@ -3,6 +3,7 @@
 Each test runs as the superuser and as a plain role, where row level security really applies.
 """
 
+import time
 import uuid
 from typing import cast
 
@@ -59,16 +60,21 @@ async def api(
 
 
 _TOKENS: dict[tuple[int, str], str] = {}
+_ISSUED: dict[tuple[int, str], float] = {}
+_TOKEN_REUSE_SECONDS = 420.0  # a long run must not fail on a token the server rightly expired
 
 
 async def token_for(api: AsyncClient, email: str, *, fresh: bool = False) -> str:
     """Sign in once per person per test (login is throttled, as it should be)."""
     key = (id(api), email)
+    if time.time() - _ISSUED.get(key, 0.0) > _TOKEN_REUSE_SECONDS:
+        _TOKENS.pop(key, None)
     if fresh or key not in _TOKENS:
         api.cookies.clear()
         response = await api.post("/api/v1/auth/login", json={"email": email, "password": PW})
         assert response.status_code == 200, response.text
         _TOKENS[key] = str(response.json()["access_token"])
+        _ISSUED[key] = time.time()
     return _TOKENS[key]
 
 

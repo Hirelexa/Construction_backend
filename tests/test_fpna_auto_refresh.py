@@ -102,3 +102,61 @@ async def test_the_other_sources_a_forecast_reads_each_move_its_stamp(
         seen.add(stamp)
     assert (await freshness(api, ids, first["id"]))["stale"] is True
     assert (await freshness(api, ids, first["id"]))["source_versions"]
+
+
+async def test_a_past_cutoff_stays_put_when_the_snapshot_refreshes_itself(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    import datetime as dt
+
+    ids = await fp.world(api, session, app_role)
+    fin = ids["fin"]
+    past = TODAY - dt.timedelta(days=40)
+    first = await run_forecast(api, session, app_role, ids, as_of=str(past))
+    assert first["data"]["as_of"] == str(past)
+    head = await fs.head(api, fin)
+    await fs.expense(api, fin, head["id"], "25000.00", day=TODAY)
+    assert (await worker(session, app_role))["fpna_refreshed"] == 1
+    fresh = await current(api, ids)
+    assert fresh["id"] != first["id"]
+    assert fresh["data"]["as_of"] == str(past)  # the same cutoff, a new snapshot beside the old one
+
+
+async def test_forecasts_are_listed_newest_first_with_stable_pages(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    ids = await fp.world(api, session, app_role)
+    fin = ids["fin"]
+    made = [await run_forecast(api, session, app_role, ids, months=m) for m in (1, 2, 3)]
+    # snapshots made in one test instant share a timestamp: give them an order, and one tie to break
+    for hours, f in enumerate(made):
+        await fp.sql(
+            session, app_role,
+            "update fpna_forecasts set created_at = timestamptz '2026-12-01 00:00+00' + make_interval(hours => :h) where id = :i",
+            h=0 if hours == 2 else hours, i=f["id"],
+        )  # fmt: skip
+    listed = await fp.get(api, fin, "/forecasts", ADMIN, scope="project")
+    order = [i["id"] for i in listed["items"]]
+    assert set(order) == {f["id"] for f in made}
+    assert (
+        order[0] == made[1]["id"]
+    )  # the latest by time; the tie (made[0], made[2]) falls to the id
+    assert order[1:] == sorted([made[0]["id"], made[2]["id"]], reverse=True)
+    # one at a time gives the same sequence, nothing twice, nothing missing
+    seen: list[str] = []
+    cursor = None
+    while True:
+        page = await fp.get(
+            api,
+            fin,
+            "/forecasts",
+            ADMIN,
+            scope="project",
+            limit=1,
+            **({"cursor": cursor} if cursor else {}),
+        )
+        seen += [i["id"] for i in page["items"]]
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    assert seen == order

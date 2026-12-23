@@ -404,6 +404,7 @@ class MoveMixin(BudgetMixin):
                 caller, project_id, row, body, source_type=SOURCE, subject=SubjectType.FPNA_ADJUSTMENT,
                 action_kind="fpna_adjustment_review", reference=f"Budget movement: {row.kind}"[:160],
                 needs_activation=False, locked_months=months,
+                submit_keys=("fpna_transfer:submit", "fpna_transfer:act"), decide_key="fpna_transfer:act",
             )  # fmt: skip
             return 200, await self.move_dto(caller, row)
 

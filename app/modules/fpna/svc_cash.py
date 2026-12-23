@@ -741,52 +741,59 @@ class CashMixin(DebtMixin):
                 raise UnprocessableError("A reversal undoes exactly the original allocations.")
         return line, list(cash.values())
 
+    async def propose_match_row(
+        self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc4MatchInput
+    ) -> FpnaMatch:
+        """Checks and writes one proposed match (not yet approved), in the caller's transaction."""
+        await self._check_match(caller, project_id, body)
+        m = FpnaMatch(
+            organization_id=caller.organization_id,
+            project_id=project_id,
+            bank_row_id=body.bank_row_id,
+            bank_version=body.bank_version,
+            reason=body.reason,
+            reversal_of=body.reversal_of,
+            created_by=caller.context.actor_id,
+        )
+        self.session.add(m)
+        await self.session.flush()
+        for p in body.allocations:
+            self.session.add(
+                FpnaMatchPart(
+                    organization_id=caller.organization_id,
+                    project_id=project_id,
+                    match_id=m.id,
+                    cash_id=p.cash_id,
+                    cash_version=p.version,
+                    amount=calc.dec(p.amount),
+                )
+            )
+        await self.session.flush()
+        self.audit(
+            caller,
+            project_id,
+            MATCH,
+            m.id,
+            m.version,
+            "proposed",
+            body.reason,
+            [
+                (
+                    "amount",
+                    None,
+                    calc.text(sum((calc.dec(p.amount) for p in body.allocations), Decimal(0))),
+                )
+            ],
+        )
+        return m
+
     async def rc4_propose_match(
         self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc4MatchInput, idempotency_key: str
     ) -> Stored:
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc4Match]:
-            await self._check_match(caller, project_id, body)
-            m = FpnaMatch(
-                organization_id=caller.organization_id,
-                project_id=project_id,
-                bank_row_id=body.bank_row_id,
-                bank_version=body.bank_version,
-                reason=body.reason,
-                reversal_of=body.reversal_of,
-                created_by=caller.context.actor_id,
-            )
-            self.session.add(m)
-            await self.session.flush()
-            for p in body.allocations:
-                self.session.add(
-                    FpnaMatchPart(
-                        organization_id=caller.organization_id,
-                        project_id=project_id,
-                        match_id=m.id,
-                        cash_id=p.cash_id,
-                        cash_version=p.version,
-                        amount=calc.dec(p.amount),
-                    )
-                )
-            await self.session.flush()
-            self.audit(
-                caller,
-                project_id,
-                MATCH,
-                m.id,
-                m.version,
-                "proposed",
-                body.reason,
-                [
-                    (
-                        "amount",
-                        None,
-                        calc.text(sum((calc.dec(p.amount) for p in body.allocations), Decimal(0))),
-                    )
-                ],
-            )
+            m = await self.propose_match_row(caller, project_id, body)
             return 201, await self.match_dto(caller, m)
 
         return await self.idem.run(

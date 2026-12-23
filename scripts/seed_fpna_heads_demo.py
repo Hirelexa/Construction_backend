@@ -33,8 +33,8 @@ HEADS = {
     "finance_head": ("Finance", "finance.head"),
 }
 MARKETING = (
-    "fpna_access:view", "fpna_dashboard:view", "fpna_budget:view", "fpna_budget:edit",
-    "fpna_transfer:view", "fpna_transfer:create", "fpna_cash:view", "fpna_forecast:view",
+    "fpna_access:view", "fpna_dashboard:view", "fpna_budget:view", "fpna_budget:edit", "fpna_budget:submit",
+    "fpna_transfer:view", "fpna_transfer:create", "fpna_transfer:submit", "fpna_cash:view", "fpna_forecast:view",
     "fpna_insight:view", "fpna_approval:view", "fpna_audit:view", "fpna_setup:view",
 )  # fmt: skip
 FINANCE = (

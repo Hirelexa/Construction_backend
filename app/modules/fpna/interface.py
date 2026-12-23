@@ -12,4 +12,6 @@ async def refresh_fpna_forecasts(
     whose records have moved. Returns how many jobs were queued."""
     from app.modules.fpna.svc_forecast import sweep_stale
 
-    return await sweep_stale(session, organization_id=organization_id, project_id=project_id)
+    return await sweep_stale(
+        session, organization_id=organization_id, project_id=project_id, commit=False
+    )

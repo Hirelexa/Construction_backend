@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import NotFoundError, UnprocessableError
@@ -39,6 +39,7 @@ from app.modules.fpna.models import (
     FpnaForecastEntry,
     FpnaJob,
     FpnaScenario,
+    FpnaTransfer,
 )
 from app.modules.fpna.svc_cash import CashMixin
 from app.modules.fpna.svc_debt import _rows_from_json
@@ -498,6 +499,52 @@ class ForecastMixin(CashMixin):
                 i = place(date.fromisoformat(str(d["on"])))
                 if i is not None:
                     flows[i].financing_in += calc.dec(d["amount"])
+        # Transfers between projects: say plainly which are not paired in this view or not yet reconciled.
+        xfers = list(
+            await self.session.scalars(
+                select(FpnaTransfer).where(
+                    FpnaTransfer.organization_id == org,
+                    FpnaTransfer.status.in_(("approved", "recorded")),
+                    or_(
+                        FpnaTransfer.project_id.in_(project_ids),
+                        FpnaTransfer.destination_project_id.in_(project_ids),
+                    ),
+                )
+            )
+        )
+        if xfers:
+            unpaired = sum(
+                1
+                for x in xfers
+                if x.project_id not in project_ids or x.destination_project_id not in project_ids
+            )
+            by_key: dict[str, Decimal] = {}
+            for leg in await self.session.scalars(
+                select(FpnaCash).where(
+                    FpnaCash.project_id.in_(project_ids),
+                    FpnaCash.obligation_key.like("transfer:%"),
+                    FpnaCash.stage != "reversed",
+                )
+            ):
+                by_key[leg.obligation_key] = by_key.get(leg.obligation_key, Decimal(0)) + (
+                    leg.amount - leg.matched
+                )
+            unsettled = sum(1 for v in by_key.values() if v > 0)
+            parts = []
+            if unpaired:
+                parts.append(
+                    f"{unpaired} transfer(s) have a leg in another project outside this view"
+                )
+            if unsettled:
+                parts.append(f"{unsettled} transfer(s) are not fully reconciled to the bank")
+            all_cov.append(
+                {
+                    "source": "internal_transfers",
+                    "status": "partial" if parts else "complete",
+                    "as_of": datetime.now(UTC).isoformat(),
+                    "reason": "; ".join(parts) or None,
+                }
+            )
         merged: dict[str, dict[str, Any]] = {}
         for cv in all_cov:
             cur = merged.get(cv["source"])
@@ -590,7 +637,9 @@ class ForecastMixin(CashMixin):
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM construction_milestones WHERE project_id = :p),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM unit_milestones WHERE project_id = :p),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_source_mappings WHERE project_id = :p),"
-                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_plans WHERE project_id = :p)"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_plans WHERE project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_transfers"
+                    "   WHERE project_id = :p OR destination_project_id = :p)"
                 ),
                 {"p": project_id},
             )
@@ -653,7 +702,9 @@ class ForecastMixin(CashMixin):
             stmt = stmt.where(FpnaForecast.run["as_of"].astext == as_of.isoformat())
         rows = list(
             await self.session.scalars(
-                self.keyset(stmt, FpnaForecast.created_at, FpnaForecast.id, cursor, limit)
+                self.keyset(
+                    stmt, FpnaForecast.created_at, FpnaForecast.id, cursor, limit, newest_first=True
+                )
             )
         )
         return Rc4ForecastPage(
@@ -813,10 +864,21 @@ async def moved_projects(session: Any, f: FpnaForecast) -> list[str]:
 async def queue_refresh(session: Any, f: FpnaForecast) -> bool:
     """Ask for the same run again (the same request waiting already is reused). False if one waits."""
     from app.db.tenancy import bind_tenant
+    from app.modules.forecast.interface import is_rolling
     from app.modules.planhub.models import PlanningAudit
 
     await bind_tenant(session, f.organization_id)
-    key = calc.digest([str(f.project_id), f.run])
+    zone = await session.scalar(
+        text("SELECT timezone FROM projects WHERE id = :p"), {"p": f.project_id}
+    )
+    params = dict(f.run)
+    # A snapshot asked for the day it was made rolls to the new day; one asked for any other day (a past
+    # cutoff) keeps its own, so the same request gives the same figures on any day.
+    if zone and is_rolling(date.fromisoformat(str(f.run["as_of"])), f.generated_at, zone):
+        params["as_of"] = (
+            await session.scalar(text("SELECT (now() AT TIME ZONE :z)::date"), {"z": zone})
+        ).isoformat()
+    key = calc.digest([str(f.project_id), params])
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
         {"k": f"fpna-job:{f.project_id}:{key}"},
@@ -831,7 +893,7 @@ async def queue_refresh(session: Any, f: FpnaForecast) -> bool:
     if waiting is not None:
         return False
     job = FpnaJob(
-        organization_id=f.organization_id, project_id=f.project_id, params=f.run, coalesce_key=key
+        organization_id=f.organization_id, project_id=f.project_id, params=params, coalesce_key=key
     )
     session.add(job)
     await session.flush()
@@ -851,6 +913,7 @@ async def sweep_stale(
     organization_id: uuid.UUID | None = None,
     project_id: uuid.UUID | None = None,
     limit: int = 50,
+    commit: bool = True,
 ) -> int:
     """Queue a fresh run for every latest snapshot (one per project and request) whose source records
     have moved. Called when a change event arrives and on every worker pass, so a change of any source
@@ -863,9 +926,18 @@ async def sweep_stale(
         stmt = stmt.where(FpnaForecast.organization_id == organization_id)
     if project_id is not None:
         stmt = stmt.where(FpnaForecast.project_id == project_id)
+    from app.modules.forecast.interface import is_rolling
+
+    zones = {
+        r.id: r.timezone for r in await session.execute(text("SELECT id, timezone FROM projects"))
+    }
     groups: dict[tuple[str, str], list[FpnaForecast]] = {}
     for f in await session.scalars(stmt):
-        groups.setdefault((str(f.project_id), json.dumps(f.run, sort_keys=True)), []).append(f)
+        shown = dict(f.run)
+        zone = zones.get(f.project_id)
+        if zone and is_rolling(date.fromisoformat(str(f.run["as_of"])), f.generated_at, zone):
+            shown["as_of"] = "rolling"  # a rolling request is one request, whatever day it ran on
+        groups.setdefault((str(f.project_id), json.dumps(shown, sort_keys=True)), []).append(f)
     queued = 0
     for found in list(groups.values())[:limit]:
         # a request is fresh while any of its snapshots still matches the records (the newest two or
@@ -879,5 +951,6 @@ async def sweep_stale(
             continue
         if await queue_refresh(session, found[0]):
             queued += 1
-    await session.commit()
+    if commit:  # a caller inside its own transaction (an event handler) commits for itself
+        await session.commit()
     return queued

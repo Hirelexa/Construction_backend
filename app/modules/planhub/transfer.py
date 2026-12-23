@@ -148,6 +148,17 @@ class TransferService:
                     {"p": project_id, "o": org},
                 )
             }
+            # A plan that belongs to one tower is that tower's plan (a tower has at most one active).
+            tower_plans: dict[uuid.UUID, uuid.UUID] = {
+                r.tower_id: r.id
+                for r in await self.session.execute(
+                    text(
+                        "SELECT id, tower_id FROM payment_plans WHERE project_id = :p"
+                        " AND organization_id = :o AND is_active AND tower_id IS NOT NULL"
+                    ),
+                    {"p": project_id, "o": org},
+                )
+            }
             settings = await load_settings(self.session, org, project_id)
             default_plan = settings.default_plan_id or await self.session.scalar(
                 text(
@@ -171,11 +182,10 @@ class TransferService:
                         )
                     )
                     continue
-                plan_id = (
-                    plans.get(row["payment_plan"].lower())
-                    if row.get("payment_plan")
-                    else default_plan
-                )
+                if row.get("payment_plan"):  # the sheet names a plan: that is the one
+                    plan_id = plans.get(row["payment_plan"].lower())
+                else:  # else the tower's own plan, else the project's default
+                    plan_id = tower_plans.get(tower, default_plan)
                 if plan_id is None:
                     errors.append(
                         c.PlanningImportRowIssue(

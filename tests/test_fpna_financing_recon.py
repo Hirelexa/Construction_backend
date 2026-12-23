@@ -224,3 +224,37 @@ async def test_a_borrowing_movement_dated_in_a_closed_month_is_refused(
     except Exception as exc:
         refused = str(exc)
     assert "locked_period" in refused
+
+
+async def test_unmatching_a_borrowing_line_on_the_reconciliation_screen_voids_its_entry(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    ids = await fp.world(api, session, app_role)
+    fin = ids["fin"]
+    fac = await fp.post(
+        api,
+        fin,
+        "/facilities",
+        ADMIN,
+        terms(ids, sanctioned="50000000.00", rate="0.100000", term=60),
+        201,
+    )
+    fac = await fp.decide(api, ids, "/facilities", fac, ("submit", "approve", "activate"))
+    evidence = await proof(api, session, app_role, fin, "settlement_evidence")
+    draw = await event(api, ids, fac, evidence)
+    line = await bank_line(session, app_role, ids, "0", "1000000.00")
+    await match_of(api, session, app_role, ids, draw, line)
+    path = fin.path(f"/bank-accounts/{ids['account']}/reconciliation")
+    params = {"month": str(TODAY.replace(day=1)), "tab": "all"}
+    shown = (await call(api, "GET", path, ADMIN, params=params)).json()
+    assert D(shown["summary"]["difference"]) == D(0)
+    undone = await call(
+        api, "POST", fin.path("/reconciliation/actions"), ADMIN,
+        json={"action": "unmatch", "match_id": shown["lines"][0]["match_id"]},
+    )  # fmt: skip
+    assert undone.status_code == 200, undone.text
+    assert await legacy(session, app_role, line) == [
+        ("financing", "rejected", "drawdown", D("1000000.00"), True)
+    ]
+    after = (await call(api, "GET", path, ADMIN, params=params)).json()
+    assert D(after["summary"]["difference"]) == D("1000000.00")  # the bank has it, the books do not

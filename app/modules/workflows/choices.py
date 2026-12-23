@@ -26,6 +26,7 @@ class SubjectType(StrEnum):
     FPNA_DEBT_EVENT = "fpna_debt_event"
     FPNA_MATCH = "fpna_match"
     FPNA_CLOSURE = "fpna_closure"
+    FPNA_TRANSFER = "fpna_transfer"
 
 
 SUBJECT_LABELS: dict[SubjectType, str] = {
@@ -45,6 +46,7 @@ SUBJECT_LABELS: dict[SubjectType, str] = {
     SubjectType.FPNA_DEBT_EVENT: "Facility draw, repayment or fee",
     SubjectType.FPNA_MATCH: "Bank match",
     SubjectType.FPNA_CLOSURE: "Month close",
+    SubjectType.FPNA_TRANSFER: "Transfer between projects",
 }
 
 PLANNING_SUBJECTS = frozenset(
@@ -60,6 +62,7 @@ PLANNING_SUBJECTS = frozenset(
         SubjectType.FPNA_DEBT_EVENT.value,
         SubjectType.FPNA_MATCH.value,
         SubjectType.FPNA_CLOSURE.value,
+        SubjectType.FPNA_TRANSFER.value,
     }
 )
 # What a project must configure before it can go live; planning approvals are optional setup.

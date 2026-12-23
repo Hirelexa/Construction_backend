@@ -564,7 +564,7 @@ class ReconciliationService(FinanceBase):
         row = (
             await self.session.execute(
                 text(
-                    "SELECT id, bank_line_id, kind, payment_id, expense_id, adjustment_id, status "
+                    "SELECT id, bank_line_id, kind, payment_id, expense_id, adjustment_id, financing_id, status "
                     "FROM reconciliation_matches WHERE id = :id AND organization_id = :o"
                 ),
                 {"id": match_id, "o": auth.organization.id},
@@ -650,6 +650,14 @@ class ReconciliationService(FinanceBase):
                 ),
                 {"by": auth.user.id, "id": m.id},
             )
+            if m.financing_id:  # a borrowing entry booked from this line goes with the match
+                await self.session.execute(
+                    text(
+                        "UPDATE bank_financing_entries SET voided_at = now(), voided_by = :by, "
+                        "void_reason = 'Unmatched from the bank line' WHERE id = :f AND voided_at IS NULL"
+                    ),
+                    {"by": auth.user.id, "f": m.financing_id},
+                )
             if m.adjustment_id:  # an adjustment made from this line goes with the match
                 await self.session.execute(
                     text(

@@ -44,7 +44,7 @@ import asyncio
 import json
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -573,6 +573,34 @@ async def scan_documents_local(settings: Settings) -> str:
     return await _scan_with(settings, LocalSignatureScanner())
 
 
+async def check_scanner(settings: Settings) -> str:
+    """Prove the malware scanner works before it is relied on: the daemon is reachable, a clean
+    file passes and the standard EICAR test file is refused. Exits naming the missing piece."""
+    if not settings.clamav_host:
+        raise SystemExit(
+            "No malware scanner is configured: set CLAMAV_HOST (and CLAMAV_PORT, default 3310) to a"
+            " running clamd. The local content scanner is not malware protection."
+        )
+    scanner = ClamdScanner(settings.clamav_host, settings.clamav_port, timeout=15)
+
+    async def one(data: bytes) -> AsyncIterator[bytes]:
+        yield data
+
+    try:
+        clean = await scanner.is_clean(one(b"%PDF-1.4\n% a harmless test file\n"))
+        eicar = await scanner.is_clean(one(LocalSignatureScanner.SIGNATURES[0]))
+    except (OSError, TimeoutError, RuntimeError) as exc:
+        raise SystemExit(
+            f"clamd at {settings.clamav_host}:{settings.clamav_port} did not answer: {exc}"
+        ) from exc
+    if not clean or eicar:
+        raise SystemExit(
+            "clamd answered, but it did not pass a clean file and refuse the EICAR test file."
+        )
+    where = f"{settings.clamav_host}:{settings.clamav_port}"
+    return f"clamd at {where}: a clean file passed and the EICAR test file was refused."
+
+
 async def _scan_with(settings: Settings, scanner: Scanner) -> str:
     engine = create_engine(settings)
     try:
@@ -751,6 +779,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     commands.add_parser("purge-documents", help="remove files of deleted owner documents")
     commands.add_parser(
+        "check-scanner", help="prove the clamd scanner passes a clean file and refuses EICAR"
+    )
+    commands.add_parser(
         "send-messages", help="send queued campaign messages and place queued AI calls"
     )
     commands.add_parser("run-automations", help="run every active automation once")
@@ -844,6 +875,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             + "\n"
         )
+        return 0
+    if args.command == "check-scanner":
+        sys.stdout.write(asyncio.run(check_scanner(get_settings())) + "\n")
         return 0
     if args.command == "purge-documents":
         sys.stdout.write(asyncio.run(purge_documents(get_settings())) + "\n")

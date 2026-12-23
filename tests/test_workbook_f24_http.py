@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.sales.plan_calc import add_months
 from tests import finance_support as fs
-from tests import fpna_support as fp
 from tests import test_inventory_api as inv
 from tests.conftest import AppRole
 from tests.finance_support import accounts, api, world  # noqa: F401  (fixtures: both DB roles)
@@ -126,26 +125,62 @@ async def build(api: AsyncClient, session: AsyncSession, app_role: AppRole) -> d
                 201,
             )
             units[(month, tower)] = made["id"]
-    # each tower's construction milestones (a milestone of the tower's first flat, as the template
-    # applied to the tower makes them), then the rule that releases a payment stage on one
+    # Construction milestones through the supported workflow: a template, applied to each tower (it
+    # makes every flat's milestones), then the dates the workbook gives, then the rule that releases a
+    # payment stage on one. Nothing here is written to the database by the test.
+    template = await ok(
+        await call(
+            api,
+            "POST",
+            fin.path("/milestone-templates"),
+            ADMIN,
+            json={
+                "name": "Workbook stages",
+                "total_slabs": 0,
+                "is_default": False,
+                "items": [
+                    {
+                        "code": f"S{seq:02d}",
+                        "name": f"Stage {seq}",
+                        "trigger_type": "unit_construction",
+                        "default_percent": "25",
+                        "due_in_days": 7,
+                        "requires_evidence": False,
+                    }
+                    for seq in (3, 4, 5, 6)
+                ],
+            },
+        ),
+        201,
+    )
     for tower, by_seq in RELEASE.items():
+        await ok(
+            await call(
+                api,
+                "POST",
+                fin.path(f"/milestone-templates/{template['id']}/apply"),
+                ADMIN,
+                json={"tower_id": towers[tower]},
+            )
+        )
+        mine = await ok(
+            await call(
+                api, "GET", fin.path("/unit-milestones"), ADMIN, params={"tower_id": towers[tower]}
+            )
+        )
+        first_flat = units[(0, tower)]
         for seq, when in by_seq.items():
-            milestone = str(uuid.uuid4())
-            await fp.sql(
-                session,
-                app_role,
-                "insert into unit_milestones (id, organization_id, project_id, tower_id, unit_id, seq, code, name,"
-                " trigger_type, status, baseline_date) values (:i, :o, :p, :t, :u, :s, :c, :n,"
-                " 'tower_construction', 'yet_to_start', :d)",
-                i=milestone,
-                o=fin.org,
-                p=fin.project,
-                t=towers[tower],
-                u=units[(0, tower)],
-                s=seq,
-                c=f"S{seq:02d}",
-                n=f"{tower} stage {seq}",
-                d=when,
+            milestone = next(
+                m["id"] for m in mine if m["unit_id"] == first_flat and m["code"] == f"S{seq:02d}"
+            )
+            await ok(
+                await call(
+                    api,
+                    "PATCH",
+                    fin.path(f"/unit-milestones/{milestone}/dates"),
+                    ADMIN,
+                    json={"baseline_date": str(when), "revised_forecast_date": str(when)},
+                )
             )
             plan = plans["C" if tower == "C" else "AB"]
             stage = next(m for m in plan["milestones"] if m["seq"] == seq)
@@ -340,3 +375,159 @@ async def test_tower_by_tower_and_month_by_month_against_every_workbook_cell(
             )
     if os.environ.get("F24_RECON_OUT"):
         _write(os.environ["F24_RECON_OUT"], out)
+
+
+async def journey(api: AsyncClient, session: AsyncSession, app_role: AppRole) -> dict[str, Any]:
+    """Project setup to an active sales plan, a bank account and a baseline scenario, every step through
+    the application's own APIs: towers, flats, payment plans, milestone template and its dates, the
+    mapping rule, sales plan (save, submit, approve, activate)."""
+    w = await build(api, session, app_role)
+    fin = w["fin"]
+    owner = await user_id(session, app_role, ADMIN)
+    await approval_workflow(api, session, app_role, fin, "sales_plan", PM)
+    plan = await ok(
+        await call(
+            api, "POST", fin.path("/sales-plans"), ADMIN, json=body(w, owner), headers=key()
+        ),
+        201,
+    )
+    for who, action in ((ADMIN, "submit"), (PM, "approve"), (PM, "activate")):
+        extra = {"approval_request_id": plan["approval_id"]} if action == "approve" else {}
+        plan = await ok(
+            await call(
+                api,
+                "POST",
+                fin.path(f"/sales-plans/{plan['id']}/actions"),
+                who,
+                json={"action": action, "expected_version": plan["version"], **extra},
+                headers=key(),
+            )
+        )
+    assert plan["status"] == "active"
+    account = await ok(
+        await call(
+            api,
+            "POST",
+            fin.path("/bank-accounts"),
+            ADMIN,
+            json={
+                "name": "Escrow",
+                "bank_name": "State Bank",
+                "account_last4": "1234",
+                "account_type": "current",
+                "opening_balance": "2000000.00",
+                "opening_date": "2026-10-01",
+            },
+        ),
+        201,
+    )
+    scenario = await ok(
+        await call(
+            api,
+            "POST",
+            fin.path("/forecast-scenarios"),
+            ADMIN,
+            headers=key(),
+            json={
+                "name": "Baseline", "kind": "baseline", "sales_plan_id": plan["id"],
+                "price_multiplier": "1", "units_per_month": 0, "cancellation": "0", "cpl": "0.00",
+                "conversion": "0", "collection_lag_days": 0, "loan_lag_days": 0,
+                "milestone_delay_days": 0, "cost_multiplier": "1", "payable_shift_days": 0,
+                "financing": "0.00", "currency": "INR",
+            },
+        ),
+        201,
+    )  # fmt: skip
+    return {**w, "owner": owner, "plan": plan, "account": account, "scenario": scenario}
+
+
+async def run_forecast_job(
+    api: AsyncClient,
+    session: AsyncSession,
+    app_role: AppRole,
+    j: dict[str, Any],
+    as_of: str = "2026-11-01",
+) -> dict[str, Any]:
+    from app.modules.forecast.service import process_pending
+
+    fin = j["fin"]
+    queued = await call(
+        api,
+        "POST",
+        fin.path("/cashflow-forecasts/recalculate"),
+        ADMIN,
+        headers=key(),
+        json={
+            "sales_plan_id": j["plan"]["id"], "as_of": as_of, "date_from": "2026-11-01",
+            "date_to": "2027-06-30", "grain": "month", "reserve": "0.00",
+            "opening_source_id": j["account"]["id"], "currency": "INR", "scenario_id": j["scenario"]["id"],
+        },
+    )  # fmt: skip
+    assert queued.status_code == 202, queued.text
+    async with inv.tamper(session, app_role):
+        await process_pending(session)
+    job = await ok(
+        await call(api, "GET", fin.path(f"/forecast-jobs/{queued.json()['job_id']}"), ADMIN)
+    )
+    assert job["status"] == "succeeded", job
+    return dict(job)
+
+
+async def matrix(api: AsyncClient, fin: Any, forecast_id: str) -> dict[tuple[str, str], D]:
+    """The collection matrix of one forecast, read through the API: (month, stage) to amount."""
+    got: dict[tuple[str, str], D] = {}
+    cursor = None
+    while True:
+        page = await ok(
+            await call(
+                api,
+                "GET",
+                fin.path("/collection-forecasts"),
+                ADMIN,
+                params={
+                    "forecast_id": forecast_id,
+                    "limit": 100,
+                    **({"cursor": cursor} if cursor else {}),
+                },
+            )
+        )
+        for e in page["items"]:
+            when = e["expected_on"] or e["contract_due_on"] or e["actual_on"] or e["basis"]
+            got[(when[:7], e["stage"])] = got.get((when[:7], e["stage"]), D(0)) + D(e["amount"])
+        cursor = page.get("next_cursor")
+        if not cursor:
+            return got
+
+
+def assert_workbook(got: dict[tuple[str, str], D]) -> None:
+    """All eight months, by stage, to the paisa, and the two running totals."""
+    for month, (booking, aos, clp, total) in EXPECTED.items():
+        key_ = f"{month:%Y-%m}"
+        seen = (
+            got.get((key_, "booking"), D(0)),
+            got.get((key_, "aos"), D(0)),
+            got.get((key_, "clp"), D(0)),
+        )
+        assert seen == (D(booking), D(aos), D(clp)), (key_, seen)
+        assert sum(seen, D(0)) == D(total), key_
+
+    def through(last: str) -> D:
+        return sum(
+            (
+                v
+                for (m, stage), v in got.items()
+                if m <= last and stage in ("booking", "aos", "clp")
+            ),
+            D(0),
+        )
+
+    assert through("2027-04") == D("123738050.00")
+    assert through("2027-06") == D("163682550.00")
+
+
+async def test_the_whole_supported_journey_ends_in_the_workbook_collection_matrix(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    j = await journey(api, session, app_role)
+    job = await run_forecast_job(api, session, app_role, j)
+    assert_workbook(await matrix(api, j["fin"], job["result_id"]))
