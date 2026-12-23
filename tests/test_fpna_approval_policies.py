@@ -95,7 +95,19 @@ async def test_policies_are_validated_versioned_and_activated_by_a_second_person
     two = [ids["viewer_role"], ids["pm_role"]]
     low = await create(api, fin, policy(two, "0.00", "1000000.00", name="Low"))
     assert low["status"] == "draft"
-    assert low["actions"] == []  # the editor cannot activate their own
+    assert low["actions"] == ["retire"]  # the editor may withdraw it but cannot activate their own
+    # a second person rejects a draft: it ends as retired and nothing becomes active
+    spare = await create(api, fin, policy(two, "5000000.00", "6000000.00", name="Rejected"))
+    rej = await call(
+        api,
+        "POST",
+        fp.path(fin, f"/approval-policies/{spare['id']}/actions"),
+        PM,
+        headers=key(),
+        json={"expected_version": spare["version"], "action": "retire", "reason": "Not approved"},
+    )
+    assert rej.status_code == 200, rej.text
+    assert rej.json()["status"] == "retired"
     # an overlapping band for the same scope, a gap and a single-approver policy are caught before saving
     clash = await call(
         api,

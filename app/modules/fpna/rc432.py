@@ -176,8 +176,8 @@ class PolicyMixin(VersionMixin):
         if caller.can("fpna_policy:manage"):
             if p.status == "draft" and editor != caller.context.actor_id:
                 acts.append("activate")
-            if p.status == "active":
-                acts.append("retire")
+            if p.status in ("draft", "active"):
+                acts.append("retire")  # on a draft this is a rejection (or the editor's withdrawal)
         return Rc432Policy(
             id=p.id, version=p.version, status=p.status, policy_key=p.policy_key, name=p.name,
             transaction_type=p.transaction_type, project_id=p.project_id, department_id=p.department_id,
@@ -449,7 +449,7 @@ class PolicyMixin(VersionMixin):
                     old.status = "superseded"
                 row.status, row.activated_by = "active", who
             else:
-                if row.status != "active":
+                if row.status not in ("draft", "active"):
                     raise ConflictError(f"A {row.status} policy cannot be retired.")
                 row.status = "retired"
             await self.session.flush()

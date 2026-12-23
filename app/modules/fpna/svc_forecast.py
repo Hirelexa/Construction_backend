@@ -478,12 +478,16 @@ class ForecastMixin(CashMixin):
                         "reason": None,
                     }
                 )
-            versions[str(pid)] = {
-                "cash_rows": len(cash),
-                "fingerprint": await self._fingerprint(org, pid),
-            }
+            rows_used = len(cash)
             if savepoint is not None:
                 await savepoint.rollback()
+            # The fingerprint describes the source state that is actually stored. A pinned run's
+            # transient register (undone just above) is never part of it; fingerprinting inside the
+            # savepoint made every historical snapshot look stale at once and refreshed it forever.
+            versions[str(pid)] = {
+                "cash_rows": rows_used,
+                "fingerprint": await self._fingerprint(org, pid),
+            }
         if scenario and financing_on:
             for d in scenario.get("financing_draws", []):
                 i = place(date.fromisoformat(str(d["on"])))
@@ -605,11 +609,14 @@ class ForecastMixin(CashMixin):
     async def _fingerprint(self, org: uuid.UUID, project_id: uuid.UUID) -> str:
         from app.modules.forecast.service import ForecastService
 
+        # Only the register rows that are themselves sources (debt, transfer, assumption) count: the
+        # obligation rows are derived from the records fingerprinted below, so rebuilding them is not a change.
         base = await ForecastService(self.session).inputs_fingerprint(org, project_id)
         extra = (
             await self.session.execute(
                 text(
-                    "SELECT (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_cash WHERE project_id = :p),"
+                    "SELECT (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_cash WHERE project_id = :p"
+                    "   AND (obligation_key LIKE 'debt:%' OR obligation_key LIKE 'transfer:%' OR obligation_key LIKE 'assumption:%')),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_debt_events WHERE project_id = :p),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_facilities WHERE project_id = :p),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_matches WHERE project_id = :p),"

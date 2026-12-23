@@ -217,8 +217,8 @@ class BudgetMixin2(ReadsMixin):
         if caller.can("fpna_policy:manage"):
             if p.status == "draft" and (p.edited_by or p.created_by) != caller.context.actor_id:
                 acts.append("activate")
-            if p.status == "active":
-                acts.append("retire")
+            if p.status in ("draft", "active"):
+                acts.append("retire")  # on a draft: a rejection or the editor's withdrawal
         return Rc432BudgetPolicy(
             id=p.id, version=p.version, status=p.status, name=p.name, project_id=p.project_id, department_id=p.department_id,
             eligible_category_ids=[uuid.UUID(str(x)) for x in p.eligible_category_ids], actions_allowed=list(p.actions_allowed),
@@ -422,7 +422,7 @@ class BudgetMixin2(ReadsMixin):
                     )
                 row.status = "active"
             else:
-                if row.status != "active":
+                if row.status not in ("draft", "active"):
                     raise ConflictError(f"A {row.status} policy cannot be retired.")
                 row.status = "retired"
             row.version += 1
