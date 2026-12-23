@@ -876,7 +876,10 @@ class MilestoneService:
         existing_tower = await self._rows(org, data.tower_id, lock=True)
         if existing_tower:
             if not data.replace_existing:
-                raise ConflictError("Tower already has milestones. Pass replace_existing=true.")
+                raise ConflictError(
+                    "This tower already has milestones. Reapply only if you intend to replace "
+                    "its unapproved tower and unit milestones."
+                )
             if any(
                 m.approval_status == "approved" or m.status == "completed" for m in existing_tower
             ):
