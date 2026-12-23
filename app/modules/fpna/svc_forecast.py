@@ -401,7 +401,14 @@ class ForecastMixin(CashMixin):
                         amount *= k_factor
                     amount = calc.q(amount)
                     expected = True
-                    if not financing_on and c.direction == "in" and c.class_ == "financing":
+                    # "Without new borrowing" drops funding that is still to come. A draw dated on or
+                    # before the as-of day has happened: it stays, exactly as in the run with funding.
+                    if (
+                        not financing_on
+                        and c.direction == "in"
+                        and c.class_ == "financing"
+                        and (d0 or run.as_of) > run.as_of
+                    ):
                         continue
                     i = place(d)
                     if i is None:
@@ -568,7 +575,22 @@ class ForecastMixin(CashMixin):
                     "SELECT (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_cash WHERE project_id = :p),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_debt_events WHERE project_id = :p),"
                     " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_facilities WHERE project_id = :p),"
-                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_matches WHERE project_id = :p)"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_matches WHERE project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(m.decided_at)::text, '') FROM reconciliation_matches m"
+                    "   JOIN bank_statement_lines l ON l.id = m.bank_line_id JOIN bank_accounts a ON a.id = l.bank_account_id"
+                    "   WHERE a.project_id = :p AND m.status = 'confirmed'),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM bank_financing_entries WHERE project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(x.updated_at)::text, '') FROM bank_adjustments x"
+                    "   JOIN bank_accounts a ON a.id = x.bank_account_id WHERE a.project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM sales_plans WHERE project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(sum(m.percent)::text, '') || ':' || coalesce(max(m.expected_on)::text, '')"
+                    "   || ':' || coalesce(max(m.completed_on)::text, '') FROM payment_plan_milestones m"
+                    "   JOIN payment_plans pl ON pl.id = m.plan_id WHERE pl.project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM payment_milestone_mappings WHERE project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM construction_milestones WHERE project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM unit_milestones WHERE project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_source_mappings WHERE project_id = :p),"
+                    " (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM fpna_plans WHERE project_id = :p)"
                 ),
                 {"p": project_id},
             )
@@ -772,3 +794,90 @@ async def process_jobs(session: Any, *, limit: int = 20) -> dict[str, int]:
             counts["failed"] += 1
         await session.commit()
     return counts
+
+
+# --- keeping snapshots fresh ----------------------------------------------------------------------
+
+
+async def moved_projects(session: Any, f: FpnaForecast) -> list[str]:
+    """The projects of this snapshot whose records have changed since it was worked out."""
+    svc = ForecastMixin(session)
+    moved = []
+    for pid in f.scope_projects:
+        now = await svc._fingerprint(f.organization_id, uuid.UUID(pid))
+        if (f.source_versions.get(pid) or {}).get("fingerprint") != now:
+            moved.append(pid)
+    return moved
+
+
+async def queue_refresh(session: Any, f: FpnaForecast) -> bool:
+    """Ask for the same run again (the same request waiting already is reused). False if one waits."""
+    from app.db.tenancy import bind_tenant
+    from app.modules.planhub.models import PlanningAudit
+
+    await bind_tenant(session, f.organization_id)
+    key = calc.digest([str(f.project_id), f.run])
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": f"fpna-job:{f.project_id}:{key}"},
+    )
+    waiting = await session.scalar(
+        select(FpnaJob.id).where(
+            FpnaJob.project_id == f.project_id,
+            FpnaJob.coalesce_key == key,
+            FpnaJob.state.in_(("queued", "running")),
+        )
+    )
+    if waiting is not None:
+        return False
+    job = FpnaJob(
+        organization_id=f.organization_id, project_id=f.project_id, params=f.run, coalesce_key=key
+    )
+    session.add(job)
+    await session.flush()
+    session.add(
+        PlanningAudit(
+            organization_id=f.organization_id, project_id=f.project_id, actor_id=None,
+            source_type="fpna_forecast_job", source_id=job.id, source_version=1,
+            action="queued", reason="A record it reads changed; refreshed automatically", detail={},
+        )
+    )  # fmt: skip
+    return True
+
+
+async def sweep_stale(
+    session: Any,
+    *,
+    organization_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
+    limit: int = 50,
+) -> int:
+    """Queue a fresh run for every latest snapshot (one per project and request) whose source records
+    have moved. Called when a change event arrives and on every worker pass, so a change of any source
+    produces a fresh forecast without anyone pressing Recalculate. Failures and retries are the job's
+    own (``process_jobs``); a burst of changes is one job."""
+    import json
+
+    stmt = select(FpnaForecast).order_by(FpnaForecast.generated_at.desc()).limit(500)
+    if organization_id is not None:
+        stmt = stmt.where(FpnaForecast.organization_id == organization_id)
+    if project_id is not None:
+        stmt = stmt.where(FpnaForecast.project_id == project_id)
+    groups: dict[tuple[str, str], list[FpnaForecast]] = {}
+    for f in await session.scalars(stmt):
+        groups.setdefault((str(f.project_id), json.dumps(f.run, sort_keys=True)), []).append(f)
+    queued = 0
+    for found in list(groups.values())[:limit]:
+        # a request is fresh while any of its snapshots still matches the records (the newest two or
+        # three are enough: older ones are never fresher than the newest)
+        fresh = False
+        for f in found[:3]:
+            if not await moved_projects(session, f):
+                fresh = True
+                break
+        if fresh:
+            continue
+        if await queue_refresh(session, found[0]):
+            queued += 1
+    await session.commit()
+    return queued

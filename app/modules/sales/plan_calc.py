@@ -11,7 +11,7 @@ month and the percentages add to 100, the paisa left over after rounding goes to
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -116,6 +116,29 @@ def eligible_month(stage: Stage, booked: date) -> date | None:
     return month_of(stage.eligible_on) if stage.eligible_on else None
 
 
+def tower_terms(
+    plans: Mapping[uuid.UUID, Sequence[Stage]],
+    release: Mapping[tuple[uuid.UUID, int, uuid.UUID | None], date],
+    towers: Iterable[uuid.UUID],
+) -> dict[tuple[uuid.UUID, uuid.UUID], list[Stage]]:
+    """The stages of each plan as one tower earns them. A stage mapped to a milestone of that tower
+    (or of the whole project) is earned on the milestone's date; any other stage keeps what the plan
+    says. Only plan and tower pairs with at least one mapped stage are returned."""
+    out: dict[tuple[uuid.UUID, uuid.UUID], list[Stage]] = {}
+    for plan_id, stages in plans.items():
+        for tower in set(towers):
+            found = {
+                s.seq: release.get((plan_id, s.seq, tower)) or release.get((plan_id, s.seq, None))
+                for s in stages
+            }
+            if not any(found.values()):
+                continue
+            out[(plan_id, tower)] = [
+                replace(s, eligible_on=found[s.seq]) if found[s.seq] else s for s in stages
+            ]
+    return out
+
+
 @dataclass
 class MonthReceipts:
     booking: Decimal = Decimal(0)
@@ -142,6 +165,7 @@ def receipts(
     last: date,
     *,
     catchup_months: int = DEFAULT_CATCHUP_MONTHS,
+    tower_plans: Mapping[tuple[uuid.UUID, uuid.UUID], Sequence[Stage]] | None = None,
 ) -> ReceiptPlan:
     """The money each month a plan's bookings are to pay, by kind, from the first to the last month.
 
@@ -153,7 +177,8 @@ def receipts(
     out = ReceiptPlan(months={m: MonthReceipts() for m in months_between(first, last)})
     horizon = month_of(last)
     for line in lines:
-        stages = sorted(plans.get(line.payment_plan_id, ()), key=lambda s: s.seq)
+        own = (tower_plans or {}).get((line.payment_plan_id, line.tower_id))
+        stages = sorted(own or plans.get(line.payment_plan_id, ()), key=lambda s: s.seq)
         if not stages:
             out.issues.append(f"payment plan {line.payment_plan_id} has no stages")
             continue

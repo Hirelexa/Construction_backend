@@ -53,7 +53,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.files import ClamdScanner, Scanner, TrustAllScanner
+from app.core.files import ClamdScanner, LocalSignatureScanner, Scanner, TrustAllScanner
 from app.core.mailer import Email, build_email_sender
 from app.core.s3_tools import check_storage, copy_files_to_s3
 from app.core.security.passwords import PasswordService
@@ -564,6 +564,16 @@ async def scan_documents(settings: Settings, *, trust: bool) -> str:
         scanner = ClamdScanner(settings.clamav_host, settings.clamav_port)
     else:
         raise SystemExit("CLAMAV_HOST is not set (use --trust only for local development).")
+    return await _scan_with(settings, scanner)
+
+
+async def scan_documents_local(settings: Settings) -> str:
+    """Local only: really read each file and refuse one holding the EICAR test string."""
+    ensure_local(settings)
+    return await _scan_with(settings, LocalSignatureScanner())
+
+
+async def _scan_with(settings: Settings, scanner: Scanner) -> str:
     engine = create_engine(settings)
     try:
         async with create_session_factory(engine)() as session:
@@ -734,6 +744,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("purge-attachments", help="delete files of removed marketing uploads")
     scan = commands.add_parser("scan-documents", help="virus scan uploaded owner documents")
     scan.add_argument("--trust", action="store_true", help="local only: mark clean, no scan")
+    scan.add_argument(
+        "--local",
+        action="store_true",
+        help="local only: scan content for the EICAR test string (no ClamAV needed)",
+    )
     commands.add_parser("purge-documents", help="remove files of deleted owner documents")
     commands.add_parser(
         "send-messages", help="send queued campaign messages and place queued AI calls"
@@ -821,7 +836,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(asyncio.run(copy_files_to_s3(get_settings(), dry_run=args.dry_run)) + "\n")
         return 0
     if args.command == "scan-documents":
-        sys.stdout.write(asyncio.run(scan_documents(get_settings(), trust=args.trust)) + "\n")
+        sys.stdout.write(
+            asyncio.run(
+                scan_documents_local(get_settings())
+                if args.local
+                else scan_documents(get_settings(), trust=args.trust)
+            )
+            + "\n"
+        )
         return 0
     if args.command == "purge-documents":
         sys.stdout.write(asyncio.run(purge_documents(get_settings())) + "\n")

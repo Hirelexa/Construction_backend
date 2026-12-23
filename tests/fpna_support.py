@@ -227,3 +227,11 @@ def month_of(plan: dict[str, Any], index: int) -> str:
 
 
 __all__ = ["ADMIN", "FY", "PM", "TODAY", "ok"]
+
+
+async def fingerprint_of(session: AsyncSession, app_role: AppRole, org: str, project: str) -> str:
+    """What the planning forecast stamps on a snapshot: it changes when any record it reads changes."""
+    from app.modules.fpna.svc_forecast import ForecastMixin
+
+    async with inv.tamper(session, app_role):
+        return await ForecastMixin(session)._fingerprint(uuid.UUID(org), uuid.UUID(project))

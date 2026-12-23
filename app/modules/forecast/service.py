@@ -1178,6 +1178,7 @@ async def process_pending(session: AsyncSession, *, limit: int = 20) -> dict[str
         "recovered": 0,
         "refreshed": 0,
         "fpna_done": 0,
+        "fpna_refreshed": 0,
         "fpna_failed": 0,
     }
     now = datetime.now(UTC)
@@ -1193,7 +1194,9 @@ async def process_pending(session: AsyncSession, *, limit: int = 20) -> dict[str
     await session.commit()
     counts["refreshed"] = await sweep_stale(session)  # new jobs are worked out in this same pass
     from app.modules.fpna.svc_forecast import process_jobs as process_fpna_jobs
+    from app.modules.fpna.svc_forecast import sweep_stale as sweep_fpna_stale
 
+    counts["fpna_refreshed"] = await sweep_fpna_stale(session)  # the same pass works them out
     fpna = await process_fpna_jobs(session)
     counts["fpna_done"] = fpna["succeeded"]
     counts["fpna_failed"] = fpna["failed"]
