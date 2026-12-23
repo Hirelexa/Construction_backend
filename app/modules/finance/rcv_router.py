@@ -182,6 +182,20 @@ async def create_billing_batch(
     return respond(await service.create(caller, project_id, body, idempotency_key))
 
 
+@router.get(
+    "/billing-batches", response_model=c.BillingBatchPage, operation_id="listBillingBatches"
+)
+async def list_billing_batches(
+    project_id: uuid.UUID,
+    service: Billing,
+    caller: Annotated[Caller, FinanceView],
+    cursor: Cursor = None,
+    limit: Limit = 20,
+    status: c.BillingBatchStatus | None = None,
+) -> c.BillingBatchPage:
+    return await service.list_batches(caller, project_id, cursor=cursor, limit=limit, status=status)
+
+
 @router.get("/billing-batches/{id}", response_model=c.BillingBatch, operation_id="getBillingBatch")
 async def get_billing_batch(
     project_id: uuid.UUID,

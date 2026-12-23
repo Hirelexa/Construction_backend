@@ -139,6 +139,24 @@ class LevelOut(BaseModel):
         return f"L{self.level_order} • {self.name}"
 
 
+# --- Whether billing batches and refunds can be sent for approval ----------------------
+
+
+class ReadinessItem(BaseModel):
+    subject_type: c.SubjectType
+    workflow_id: uuid.UUID | None
+    workflow_status: c.WorkflowStatus | None
+    approver_roles: list[str]  # who may decide level 1: the roles, then a named alternate
+    approver_count: int  # the logins who may decide level 1 now
+    ready: bool
+    message: str | None  # what to do about it, in plain words
+    created: bool = False  # this call has just added the workflow
+
+
+class ReadinessOut(BaseModel):
+    items: list[ReadinessItem]
+
+
 # --- Requests ----------------------------------------------------
 
 

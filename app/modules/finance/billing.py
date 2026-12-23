@@ -18,6 +18,8 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from sqlalchemy import func, update
+
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.files import FileStorage
 from app.core.mailer import Email, EmailSender
@@ -121,6 +123,9 @@ def _require_account(row: Any) -> None:
             "Set the project's collection account (name, number, IFSC, bank and branch) in "
             "the project settings first."
         )
+
+
+BOUNCING_MODES = ("cheque", "demand_draft")
 
 
 class BillingService(FinanceBase):
@@ -1321,6 +1326,10 @@ class BillingService(FinanceBase):
             status = "bounced" if data.action == "bounce" else "void"
             if payment.status != "recorded":
                 raise ConflictError(f"This payment is already {payment.status}.")
+            if status == "bounced" and payment.mode not in BOUNCING_MODES:
+                raise UnprocessableError(
+                    "Only a cheque or a demand draft can bounce. Void this payment instead."
+                )
             await self.guarded(
                 lambda: self.repo.void_allocations(payment.id, f"Payment {status}: {reason}")
             )
@@ -1337,6 +1346,50 @@ class BillingService(FinanceBase):
                 target_type="payment",
                 target_id=payment.id,
             )
+        await self.commit()
+        return await self._payment_row(auth, project_id, payment.id)
+
+    async def set_payment_account(
+        self,
+        auth: AuthContext,
+        project_id: uuid.UUID,
+        payment_id: uuid.UUID,
+        bank_account_id: uuid.UUID,
+        client: ClientInfo,
+    ) -> PaymentRow:
+        """Add the bank account a receipt was paid into, when it was recorded without one, so that
+        it can be reconciled. An account that is already there is never changed."""
+        await self.project(auth, project_id)
+        org = auth.organization.id
+        payment = await self.repo.payment(org, project_id, payment_id)
+        if payment is None:
+            raise NotFoundError("Payment not found.")
+        if payment.status != "recorded":
+            raise ConflictError(f"This payment is already {payment.status}.")
+        account = await self.repo.bank_account(org, project_id, bank_account_id)
+        if account is None:
+            raise NotFoundError("Bank account not found.")
+        done = await self.session.scalars(
+            update(Payment)
+            .where(
+                Payment.id == payment_id,
+                Payment.status == "recorded",
+                Payment.bank_account_id.is_(None),
+            )
+            .values(bank_account_id=account.id, updated_at=func.now())
+            .returning(Payment.id)
+            .execution_options(synchronize_session=False)
+        )
+        if done.first() is None:
+            raise ConflictError("This payment already has a bank account.")
+        await self.audit(
+            auth,
+            client,
+            "Added payment bank account",
+            f"{payment.receipt_number}: {account.name}",
+            target_type="payment",
+            target_id=payment.id,
+        )
         await self.commit()
         return await self._payment_row(auth, project_id, payment.id)
 
@@ -1505,6 +1558,8 @@ class BillingService(FinanceBase):
         booking = await self.repo.booking(org, project_id, booking_id)
         if booking is None:
             raise NotFoundError("Booking not found.")
+        if booking.status != "cancelled":
+            raise ConflictError("Cancel the booking first. Only a cancelled booking is settled.")
         if await self.repo.settlement(org, booking_id) is not None:
             raise ConflictError("This booking already has a settlement.")
         received = await self.repo.recorded_total(org, booking_id)

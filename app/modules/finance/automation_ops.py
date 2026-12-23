@@ -36,6 +36,38 @@ Manager = require_module_permission("crm", "finance:payments")
 
 router = APIRouter(tags=["finance"])
 
+# What most projects start with: name, stage, days after the due date, message. Email, and paused
+# until someone has read the words and switched the rule on.
+SUGGESTED_RULES = (
+    (
+        "Due today",
+        "due_today",
+        0,
+        "Dear Customer, your installment of {{amount}} is due today, {{due_date}}.",
+    ),
+    (
+        "7 days overdue",
+        "overdue_7",
+        7,
+        "Dear Customer, your installment of {{amount}} was due on {{due_date}} and is now 7 days "
+        "overdue. Please pay it, or tell us if you already have.",
+    ),
+    (
+        "15 days overdue",
+        "overdue_15",
+        15,
+        "Dear Customer, your installment of {{amount}} was due on {{due_date}} and is now 15 days "
+        "overdue. Please pay it at the earliest.",
+    ),
+    (
+        "30 days overdue",
+        "overdue_30",
+        30,
+        "Dear Customer, your installment of {{amount}} was due on {{due_date}} and is now 30 days "
+        "overdue. Please contact us to settle it.",
+    ),
+)
+
 OPEN_LETTERS = ("draft", "reviewed", "sent", "overdue")
 
 
@@ -99,6 +131,10 @@ class ReminderRuleOut(BaseModel):
     is_active: bool
 
 
+class ReminderRuleUpdate(BaseModel):
+    is_active: bool
+
+
 class ReminderLogOut(BaseModel):
     id: uuid.UUID
     invoice_id: uuid.UUID
@@ -128,6 +164,19 @@ class InflowProjectionOut(BaseModel):
     total_pending_demands: str
     total_upcoming_milestones: str
     buckets: list[InflowBucketOut]
+
+
+def _to_rule_out(row: FinancePaymentReminderRule) -> ReminderRuleOut:
+    return ReminderRuleOut(
+        id=row.id,
+        project_id=row.project_id,
+        name=row.name,
+        stage=row.stage,
+        offset_days=row.offset_days,
+        channel=row.channel,
+        template_body=row.template_body,
+        is_active=row.is_active,
+    )
 
 
 def _to_letter_out(row: FinanceDemandLetter) -> DemandLetterOut:
@@ -424,19 +473,7 @@ async def list_reminder_rules(
             .order_by(FinancePaymentReminderRule.offset_days)
         )
     )
-    return [
-        ReminderRuleOut(
-            id=r.id,
-            project_id=r.project_id,
-            name=r.name,
-            stage=r.stage,
-            offset_days=r.offset_days,
-            channel=r.channel,
-            template_body=r.template_body,
-            is_active=r.is_active,
-        )
-        for r in rows
-    ]
+    return [_to_rule_out(r) for r in rows]
 
 
 @router.post(
@@ -465,16 +502,84 @@ async def create_reminder_rule(
     session.add(row)
     await session.commit()
     await session.refresh(row)
-    return ReminderRuleOut(
-        id=row.id,
-        project_id=row.project_id,
-        name=row.name,
-        stage=row.stage,
-        offset_days=row.offset_days,
-        channel=row.channel,
-        template_body=row.template_body,
-        is_active=row.is_active,
+    return _to_rule_out(row)
+
+
+@router.post(
+    "/payment-reminders/rules/suggested",
+    response_model=list[ReminderRuleOut],
+    dependencies=[Manager],
+)
+async def add_suggested_rules(
+    project_id: uuid.UUID,
+    session: SessionDep,
+    auth: CurrentAuth,
+) -> list[ReminderRuleOut]:
+    """Add the suggested reminder rules, by email and paused, for the stages that have no rule yet.
+    Answers the rules added: none when every stage has one."""
+    org = auth.organization.id
+    await _assert_project(session, org, project_id)
+    # Two clicks at once: the second one sees what the first one added.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 6))"),
+        {"k": f"payment-reminder-rules:{project_id}"},
     )
+    taken = set(
+        await session.scalars(
+            select(FinancePaymentReminderRule.stage).where(
+                FinancePaymentReminderRule.organization_id == org,
+                FinancePaymentReminderRule.project_id == project_id,
+            )
+        )
+    )
+    rows = [
+        FinancePaymentReminderRule(
+            organization_id=org,
+            project_id=project_id,
+            name=name,
+            stage=stage,
+            offset_days=days,
+            channel="email",
+            template_body=body,
+            is_active=False,
+        )
+        for name, stage, days, body in SUGGESTED_RULES
+        if stage not in taken
+    ]
+    session.add_all(rows)
+    await session.flush()
+    added = [_to_rule_out(r) for r in rows]
+    await session.commit()
+    return added
+
+
+@router.patch(
+    "/payment-reminders/rules/{rule_id}",
+    response_model=ReminderRuleOut,
+    dependencies=[Manager],
+)
+async def update_reminder_rule(
+    project_id: uuid.UUID,
+    rule_id: uuid.UUID,
+    data: ReminderRuleUpdate,
+    session: SessionDep,
+    auth: CurrentAuth,
+) -> ReminderRuleOut:
+    """Switch a reminder rule on or pause it."""
+    row = await session.scalar(
+        select(FinancePaymentReminderRule).where(
+            FinancePaymentReminderRule.id == rule_id,
+            FinancePaymentReminderRule.project_id == project_id,
+            FinancePaymentReminderRule.organization_id == auth.organization.id,
+        )
+    )
+    if row is None:
+        raise NotFoundError("Reminder rule not found.")
+    row.is_active = data.is_active
+    await session.flush()
+    out = _to_rule_out(row)
+    await session.commit()
+    return out
 
 
 @router.post(

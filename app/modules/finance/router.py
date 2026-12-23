@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response, status
+from pydantic import BaseModel
 
 from app.api.deps import EmailSenderDep, SessionDep
 from app.core.errors import ErrorResponse, UnprocessableError
@@ -385,6 +386,10 @@ def payment_filters(
 PaymentFiltersDep = Annotated[PaymentFilters, Depends(payment_filters)]
 
 
+class PaymentAccountIn(BaseModel):
+    bank_account_id: uuid.UUID
+
+
 @router.get("/payments", response_model=PaymentPage, dependencies=[Viewer])
 async def list_payments(
     project_id: uuid.UUID,
@@ -415,7 +420,11 @@ async def record_payment(
 ) -> PaymentRow:
     """Record money received, with optional allocations. Needs an Idempotency-Key. The same cheque
     or
-    UTR cannot be recorded twice for a project."""
+    UTR cannot be recorded twice for a project. Anything but cash names the bank account it was paid
+    into: without it the money cannot be reconciled."""
+    # Checked here and not in the service: booking amounts and payment evidence have no account yet.
+    if data.mode != "cash" and data.bank_account_id is None:
+        raise UnprocessableError("Choose the bank account the money was paid into.")
     row, created = await service.record_payment(
         auth, project_id, data, _key(idempotency_key), client
     )
@@ -437,6 +446,26 @@ async def payment_actions(
     """Allocate, deallocate, bounce or void. Bouncing or voiding first voids the allocations, so the
     invoices it paid reopen, in one transaction."""
     return await service.payment_action(auth, project_id, data, client)
+
+
+@router.put(
+    "/payments/{payment_id}/bank-account",
+    response_model=PaymentRow,
+    dependencies=[Payer],
+    responses=CONFLICT,
+)
+async def set_payment_account(
+    project_id: uuid.UUID,
+    payment_id: uuid.UUID,
+    data: PaymentAccountIn,
+    service: BillingDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> PaymentRow:
+    """Add the bank account to a receipt that was recorded without one."""
+    return await service.set_payment_account(
+        auth, project_id, payment_id, data.bank_account_id, client
+    )
 
 
 @router.get(
