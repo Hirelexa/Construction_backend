@@ -21,7 +21,7 @@ from app.modules.fpna.errors import (
     ScopeDeniedError,
     StalePreviewError,
 )
-from app.modules.fpna.models import FpnaPeriodLock, FpnaPreview
+from app.modules.fpna.models import FpnaCash, FpnaPeriodLock, FpnaPreview
 from app.modules.planhub.actions import close_action, open_action
 from app.modules.planhub.approvals import (
     bound_request,
@@ -67,6 +67,36 @@ class Rc4Base:
 
     async def project(self, caller: ModuleCaller, project_id: uuid.UUID) -> None:
         await require_project(self.session, caller.organization_id, project_id)
+
+    async def internal_transfer_legs(self, project_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+        """The cash entries that are both legs of one transfer between two projects of the view.
+
+        Money moved between two projects of the same group adds nothing to the group: an out leg and
+        an in leg of the same amount, both in the view, are left out of every consolidated total
+        (the organization register, the organization forecast, the dashboard, exports). Both stay in
+        each project's own register, in the bank rows and in the transfer's history, so the audit
+        trail is whole. A transfer with only one leg in the view is external to that view and stays.
+        """
+        ids = list(project_ids)
+        if len(ids) < 2:
+            return set()
+        legs: dict[str, list[FpnaCash]] = {}
+        for c in await self.session.scalars(
+            select(FpnaCash).where(
+                FpnaCash.project_id.in_(ids),
+                FpnaCash.obligation_key.like("transfer:%"),
+                FpnaCash.stage != "reversed",
+            )
+        ):
+            legs.setdefault(c.obligation_key, []).append(c)
+        return {
+            c.id
+            for rows in legs.values()
+            if {r.direction for r in rows} == {"in", "out"}
+            and len({r.project_id for r in rows}) > 1
+            and len({r.amount for r in rows}) == 1
+            for c in rows
+        }
 
     async def scope_projects(
         self, caller: ModuleCaller, project_id: uuid.UUID, scope: str

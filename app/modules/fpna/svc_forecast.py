@@ -317,26 +317,14 @@ class ForecastMixin(CashMixin):
 
         from app.modules.forecast import sources as fs
 
-        # Money moved between two projects of the same group adds nothing to the group: the matched
-        # out and in legs of one transfer are both left out of an organization view.
-        transfers: dict[str, list[FpnaCash]] = {}
-        for tc in await self.session.scalars(
-            select(FpnaCash).where(
-                FpnaCash.project_id.in_(project_ids),
-                FpnaCash.obligation_key.like("transfer:%"),
-                FpnaCash.stage != "reversed",
-            )
-        ):
-            transfers.setdefault(tc.obligation_key.split(":", 1)[1], []).append(tc)
-        skip = {
-            tc.id
-            for rows in transfers.values()
-            if {r.direction for r in rows} == {"in", "out"}
-            and len({r.project_id for r in rows}) > 1
-            and len({r.amount for r in rows}) == 1
-            for tc in rows
-        }
+        # Both legs of a transfer between two projects of the view add nothing to it.
+        skip = await self.internal_transfer_legs(project_ids)
+        # A forecast of a past day reads the cash register as that day saw it, in a savepoint that is
+        # undone afterwards: the shared register always describes today and a pinned run never
+        # rewrites it (a later rolling view would otherwise see the past, or the past the present).
+        pinned = run.as_of < date.today()
         for pid in project_ids:
+            savepoint = await self.session.begin_nested() if pinned else None
             statuses = await self.rebuild_cash(org, pid, run.as_of)
             all_cov += _coverage(statuses)
             account = (
@@ -494,6 +482,8 @@ class ForecastMixin(CashMixin):
                 "cash_rows": len(cash),
                 "fingerprint": await self._fingerprint(org, pid),
             }
+            if savepoint is not None:
+                await savepoint.rollback()
         if scenario and financing_on:
             for d in scenario.get("financing_draws", []):
                 i = place(date.fromisoformat(str(d["on"])))

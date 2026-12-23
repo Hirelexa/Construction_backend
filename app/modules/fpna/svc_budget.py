@@ -859,6 +859,21 @@ class BudgetMixin(Rc4Base):
             for p in await self.session.scalars(stmt.order_by(FpnaPlan.fiscal_start, FpnaPlan.id))
             if calc.add_months(p.fiscal_start, 12) > start and p.fiscal_start <= end
         ]
+        allowed = await self.dept_scope(caller, project_ids[0])
+        if allowed is not None and rows:
+            # The same rule as the budget register: a budget with another department's lines is not
+            # theirs, so the dashboard and the use of budget never count it either.
+            foreign = set(
+                await self.session.scalars(
+                    select(FpnaPlanLine.plan_id)
+                    .where(
+                        FpnaPlanLine.plan_id.in_([p.id for p in rows]),
+                        FpnaPlanLine.department_id.notin_(allowed),
+                    )
+                    .distinct()
+                )
+            )
+            rows = [p for p in rows if p.id not in foreign]
         if plan_id is not None and not rows:
             raise NotFoundError("Budget not found.")
         return rows

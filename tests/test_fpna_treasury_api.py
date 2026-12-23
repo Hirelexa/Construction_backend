@@ -316,6 +316,29 @@ async def test_f11_f12_a_sanction_is_not_cash_and_schedules_conserve_principal(
     )
     assert ov["financing_received"] == "20000000.00"
     assert ov["recognized_revenue"] is None  # a draw is not revenue
+    # F11: ₹50 lakh opening + ₹1 crore collection + the ₹2 crore draw = ₹3.5 crore before expenses;
+    # the sanction left ₹3 crore undrawn and ₹2 crore outstanding, and none of it is revenue
+    await cash(session, app_role, ids, "collection", "in", "10000000.00", nxt(1), hint="booking")
+    fc = await run_forecast(api, session, app_role, ids, months=3)
+    collected = sum((D(p["collected"]) for p in fc["periods"]), D(0))
+    drawn = sum((D(p["financing_in"]) for p in fc["periods"]), D(0))
+    assert (D(fc["periods"][0]["opening"]), collected, drawn) == (
+        D("5000000.00"), D("10000000.00"), D("20000000.00"),
+    )  # fmt: skip
+    assert D(fc["periods"][0]["opening"]) + collected + drawn == D("35000000.00")  # before expenses
+    # what lowers the closing balance below that is the facility's own scheduled repayments, nothing else
+    paid = sum(
+        (
+            D(p["principal"])
+            + D(p["interest"])
+            + D(p["fees"])
+            + D(p["operating_out"])
+            + D(p["investing_out"])
+            for p in fc["periods"]
+        ),
+        D(0),
+    )
+    assert D(fc["periods"][-1]["closing"]) == D("35000000.00") - paid
 
 
 def terms(

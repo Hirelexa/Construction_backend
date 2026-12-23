@@ -437,8 +437,13 @@ class CashMixin(DebtMixin):
                     )  # fmt: skip
                 )
             elif (
-                row.digest != digest and row.matched == 0
-            ):  # money cleared through a match is not rewritten
+                row.digest != digest
+                or (
+                    row.stage == "reversed"
+                    and not key.startswith(("debt:", "transfer:", "assumption:"))
+                )
+            ) and row.matched == 0:  # money cleared through a match is not rewritten; a source that
+                # lists an obligation again (an earlier day's view) brings it back
                 row.source, row.stage, row.amount, row.remaining, row.class_ = (
                     src,
                     stage,
@@ -501,6 +506,12 @@ class CashMixin(DebtMixin):
             stmt = stmt.where(
                 FpnaCash.dimensions["department_id"].astext.in_([str(d) for d in limit_to])
             )
+        if source_module != "fpna":
+            # A consolidated view lists external cash: both legs of a transfer between two projects of
+            # the view are left out. ``source_module=fpna`` is the explicit audit listing of them.
+            internal = await self.internal_transfer_legs(projects)
+            if internal:
+                stmt = stmt.where(FpnaCash.id.not_in(internal))
         if source_module:
             stmt = stmt.where(FpnaCash.source["module"].astext == source_module)
         if stage:

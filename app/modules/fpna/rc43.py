@@ -106,6 +106,7 @@ class Rc431Access(Rc43):
     """What one person can reach on this project: ``all`` (the role grant), ``departments`` or ``none``."""
 
     user_id: uuid.UUID
+    user_name: str
     mode: Literal["all", "departments", "none"]
     all_departments_grant: bool
     departments: list[Rc43Department]
@@ -332,10 +333,11 @@ class VersionMixin(TransferMixin):
         """Review one person's access on this project, as the server applies it (read only)."""
         await self.project(caller, project_id)
         org = caller.organization_id
-        if not await self.session.scalar(
-            text("SELECT 1 FROM users WHERE id = :u AND organization_id = :o"),
+        who = await self.session.scalar(
+            text("SELECT name FROM users WHERE id = :u AND organization_id = :o"),
             {"u": user_id, "o": org},
-        ):
+        )
+        if who is None:
             raise NotFoundError("That person is not found.")
         grant = await self.user_can(org, user_id, "fpna_access:all_departments")
         rows = (
@@ -361,7 +363,7 @@ class VersionMixin(TransferMixin):
         else:
             mode, note = "none", "No departmental access on this project: nothing is assigned."
         return Rc431Access(
-            user_id=user_id, mode=mode, all_departments_grant=grant,
+            user_id=user_id, user_name=who, mode=mode, all_departments_grant=grant,
             departments=[] if grant else names, assignments=assignments, note=note,
         )  # fmt: skip
 
