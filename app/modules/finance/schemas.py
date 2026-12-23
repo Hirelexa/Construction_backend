@@ -252,6 +252,8 @@ class InvoiceStats(BaseModel):
     overdue: Decimal
     invoice_count: int
     overdue_count: int
+    # Receipts (whole project, whatever the filters) not yet applied to any invoice.
+    unapplied: Decimal = Decimal(0)
 
 
 class TimelineEntry(BaseModel):

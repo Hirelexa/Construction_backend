@@ -20,6 +20,7 @@ from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.core.files import FileStorage, new_key
 from app.core.textpdf import make_pdf
+from app.core.wording import past
 from app.modules.auth.dependencies import ModuleCaller
 from app.modules.finance.rcv_models import CollectionFollowup
 from app.modules.finance.repository import RECON_STATE
@@ -37,6 +38,74 @@ from app.modules.planhub.models import PlanningAudit, PlanningFile
 
 CENT = Decimal("0.01")
 SOURCE = "collection_followup"
+
+
+def _not_in_the_past(day: date | None, today: date, what: str) -> None:
+    if day is not None and day < today:
+        raise UnprocessableError(f"{what} cannot be in the past (today is {today.isoformat()}).")
+
+
+async def close_paid_followups(
+    session: AsyncSession,
+    auth: Any,
+    client: Any,
+    project_id: uuid.UUID,
+    invoice_ids: list[uuid.UUID],
+) -> int:
+    """Close the live follow-up of every one of these invoices that is now paid in full, so a
+    collector is not chased for money already received. Returns how many were closed. Call it
+    in the same transaction that applies a payment to an invoice."""
+    ids = list(dict.fromkeys(invoice_ids))
+    if not ids:
+        return 0
+    org = auth.organization_id
+    rows = await session.scalars(
+        select(CollectionFollowup)
+        .where(
+            CollectionFollowup.organization_id == org,
+            CollectionFollowup.project_id == project_id,
+            CollectionFollowup.invoice_id.in_(ids),
+            CollectionFollowup.status != "resolved",
+        )
+        .with_for_update()
+    )
+    closed = 0
+    for row in list(rows):
+        paid = await session.scalar(
+            text(
+                "SELECT 1 FROM invoices WHERE id = :i AND organization_id = :o"
+                " AND received_amount >= total_amount"
+            ),
+            {"i": row.invoice_id, "o": org},
+        )
+        if paid is None:
+            continue
+        row.status = "resolved"
+        row.version += 1
+        await session.flush()
+        add_audit(
+            session,
+            auth,
+            client,
+            project_id=project_id,
+            source_type=SOURCE,
+            source_id=row.id,
+            source_version=row.version,
+            action="resolve",
+            reason="The invoice was paid in full.",
+        )
+        await resolve_issue(
+            session,
+            organization_id=org,
+            project_id=project_id,
+            dedupe_key=f"followup-escalated:{row.id}",
+            actor_id=auth.actor_id,
+        )
+        closed += 1
+    await session.flush()
+    return closed
+
+
 _STAGE = {
     "on_booking": "booking",
     "booking": "booking",
@@ -337,6 +406,7 @@ class PositionService:
                 " ON f.invoice_id = i.id AND f.status <> 'resolved'"
                 " WHERE i.project_id = :p AND i.organization_id = :o AND i.voided_at IS NULL"
                 " AND i.received_amount < i.total_amount AND i.issued_on <= CAST(:d AS date)"
+                " AND b.status <> 'cancelled'"
                 " AND (CAST(:t AS uuid) IS NULL OR u.tower_id = CAST(:t AS uuid))"
                 " AND (CAST(:b AS uuid) IS NULL OR i.booking_id = CAST(:b AS uuid))"
                 " AND (CAST(:c AS uuid) IS NULL OR f.owner_id = CAST(:c AS uuid))) x"
@@ -450,6 +520,12 @@ class PositionService:
         stmt = select(CollectionFollowup).where(
             CollectionFollowup.organization_id == org, CollectionFollowup.project_id == project_id
         )
+        stmt = stmt.where(
+            text(
+                "NOT EXISTS (SELECT 1 FROM invoices i JOIN bookings b ON b.id = i.booking_id"
+                " WHERE i.id = collection_followups.invoice_id AND b.status = 'cancelled')"
+            )
+        )
         if invoice_id:
             stmt = stmt.where(CollectionFollowup.invoice_id == invoice_id)
         if owner_id:
@@ -546,6 +622,9 @@ class PositionService:
     ) -> Stored:
         org = caller.organization_id
         await require_project(self.session, org, project_id)
+        today = await project_today(self.session, org, project_id)
+        _not_in_the_past(body.next_on, today, "The date to follow up")
+        _not_in_the_past(body.promise_on, today, "The promised date")
 
         async def work() -> tuple[int, c.Followup]:
             return 201, await self.dto(await self.create_row(caller, project_id, body))
@@ -570,6 +649,9 @@ class PositionService:
     ) -> Stored:
         org = caller.organization_id
         await require_project(self.session, org, project_id)
+        today = await project_today(self.session, org, project_id)
+        _not_in_the_past(body.promise_on, today, "The promised date")
+        _not_in_the_past(body.next_on, today, "The date to look at this again")
 
         async def work() -> tuple[int, c.Followup]:
             row = await self._row(org, project_id, fid, lock=True)
@@ -579,7 +661,7 @@ class PositionService:
             if row.version != body.expected_version:
                 raise StaleVersionError
             if body.action not in STATE_ACTIONS.get(row.status, ()):
-                raise ConflictError(f"A {row.status} follow-up cannot be {body.action}ed.")
+                raise ConflictError(f"A {row.status} follow-up cannot be {past(body.action)}.")
             if body.action in ("snooze", "dispute", "escalate", "resolve") and not body.reason:
                 raise UnprocessableError("Give a reason.")
             if body.action == "assign":
@@ -591,6 +673,8 @@ class PositionService:
                 if body.promise_on is None:
                     raise UnprocessableError("Give the date promised.")
                 row.promise_on = body.promise_on
+                if body.next_on is not None:
+                    row.next_on = body.next_on
                 row.status = "open"
             elif body.action == "snooze":
                 if body.next_on is None:

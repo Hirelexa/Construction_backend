@@ -13,7 +13,7 @@ from datetime import date
 
 from sqlalchemy import text
 
-from app.core.errors import NotFoundError, UnprocessableError
+from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo
 from app.modules.finance.base import FinanceBase, request_hash
 from app.modules.finance.common import decode_cursor, encode_cursor, money, need
@@ -111,6 +111,20 @@ class LedgerService(FinanceBase):
             await self.repo.bank_account(org, project_id, data.bank_account_id) is None
         ):
             raise NotFoundError("Bank account not found.")
+        if data.reference and data.reference.strip() and data.payee and data.payee.strip():
+            twin = await self.repo.same_expense(
+                org,
+                project_id,
+                payee=data.payee,
+                reference=data.reference,
+                amount=data.amount,
+            )
+            if twin is not None:
+                raise ConflictError(
+                    f"This expense is already recorded: {data.payee.strip()}, reference "
+                    f"{data.reference.strip()}, {data.amount}. If it is a different payment, "
+                    "use a different reference."
+                )
 
         settlement_id: uuid.UUID | None = None
         if data.settlement_id is not None:

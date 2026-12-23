@@ -123,6 +123,9 @@ def _require_account(row: Any) -> None:
         )
 
 
+BOUNCING_MODES = ("cheque", "demand_draft")
+
+
 class BillingService(FinanceBase):
     def __init__(
         self,
@@ -962,6 +965,7 @@ class BillingService(FinanceBase):
             overdue=money(row.overdue),
             invoice_count=row.invoice_count,
             overdue_count=row.overdue_count,
+            unapplied=money(row.unapplied),
         )
 
     async def invoice_detail(
@@ -1321,6 +1325,10 @@ class BillingService(FinanceBase):
             status = "bounced" if data.action == "bounce" else "void"
             if payment.status != "recorded":
                 raise ConflictError(f"This payment is already {payment.status}.")
+            if status == "bounced" and payment.mode not in BOUNCING_MODES:
+                raise UnprocessableError(
+                    "Only a cheque or a demand draft can bounce. Void this payment instead."
+                )
             await self.guarded(
                 lambda: self.repo.void_allocations(payment.id, f"Payment {status}: {reason}")
             )
@@ -1505,6 +1513,8 @@ class BillingService(FinanceBase):
         booking = await self.repo.booking(org, project_id, booking_id)
         if booking is None:
             raise NotFoundError("Booking not found.")
+        if booking.status != "cancelled":
+            raise ConflictError("Cancel the booking first. Only a cancelled booking is settled.")
         if await self.repo.settlement(org, booking_id) is not None:
             raise ConflictError("This booking already has a settlement.")
         received = await self.repo.recorded_total(org, booking_id)
