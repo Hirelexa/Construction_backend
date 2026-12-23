@@ -12,7 +12,7 @@ from app.api.deps import SessionDep
 from app.core.files import MAX_MULTIPART_BYTES
 from app.core.planning_contract import Document
 from app.core.storage import document_storage
-from app.modules.auth.dependencies import ModuleCaller, SettingsDep, require_module_caller
+from app.modules.auth.dependencies import ModuleCaller, SettingsDep
 from app.modules.fpna.contract import Rc4Error
 from app.modules.fpna.rc41 import (
     Rc41Basis,
@@ -28,13 +28,14 @@ from app.modules.fpna.rc41 import (
     Rc41MappingPage,
     Rc41PersonPage,
 )
+from app.modules.fpna.scope import scoped_gate
 from app.modules.fpna.service import Rc4Service
 from app.modules.planhub.files import PlanningFiles
 from app.modules.planhub.interface import respond
 
 router = APIRouter(prefix="/projects/{project_id}/fpna", tags=["rc4_1"])
 GATES = {
-    p: require_module_caller("crm", p)
+    p: scoped_gate("closed", p)
     for p in (
         "fpna_setup:view",
         "fpna_setup:manage",
@@ -45,6 +46,7 @@ GATES = {
         "fpna_forecast:view",
     )
 }
+PEOPLE_GATE = scoped_gate("rc41ResolvePeople", "fpna_access:view")
 ERR: dict[int | str, dict[str, object]] = {
     c: {"model": Rc4Error, "description": d}
     for c, d in (
@@ -287,7 +289,7 @@ __all__ = ["Rc41Basis", "router"]
 )
 async def rc41_resolve_people(
     project_id: UUID,
-    caller: Annotated[ModuleCaller, GATES["fpna_access:view"]],
+    caller: Annotated[ModuleCaller, PEOPLE_GATE],
     service: Service,
     ids: Annotated[list[UUID], Query(min_length=1, max_length=100)],
 ) -> Rc41PersonPage:

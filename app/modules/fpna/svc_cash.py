@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import func, select, text
 
 from app.core.cursor import decode_cursor, encode_cursor
-from app.core.errors import NotFoundError, UnprocessableError
+from app.core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.automations.models import CRMDomainEventOutbox
 from app.modules.fpna import calc
@@ -86,7 +86,7 @@ class CashMixin(DebtMixin):
                 name=p.name, fiscal_start=p.fiscal_start, months=[Rc4Bucket(**m) for m in p.months], reason=p.reason,
                 source=Rc4Source.model_validate(p.source),
             ),
-            actions=[a for a in allowed_actions(p.status, caller.can("fpna_revenue:act")) if a != "activate"],
+            actions=[a for a in allowed_actions(p.status, caller.can("fpna_revenue:act"), submitted_by=p.submitted_by, actor=caller.context.actor_id) if a != "activate"],
         )  # fmt: skip
 
     async def _revenue_plan(
@@ -482,6 +482,9 @@ class CashMixin(DebtMixin):
         campaign_id: uuid.UUID | None = None, cursor: str | None = None, limit: int = 50,
     ) -> Rc4CashPage:  # fmt: skip
         projects = await self.scope_projects(caller, project_id, scope)
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None and scope != "project":
+            raise ForbiddenError("The organization view covers every department.")
         for pid in projects:
             await self.rebuild_cash(caller.organization_id, pid, date.today())
         await self.session.commit()
@@ -493,6 +496,10 @@ class CashMixin(DebtMixin):
             when >= start,
             when <= end,
         )
+        if limit_to is not None:  # only lines coded to one of their departments
+            stmt = stmt.where(
+                FpnaCash.dimensions["department_id"].astext.in_([str(d) for d in limit_to])
+            )
         if source_module:
             stmt = stmt.where(FpnaCash.source["module"].astext == source_module)
         if stage:
@@ -527,6 +534,11 @@ class CashMixin(DebtMixin):
             )
         )
         if row is None:
+            raise NotFoundError("Cash entry not found.")
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None and str((row.dimensions or {}).get("department_id")) not in {
+            str(d) for d in limit_to
+        }:
             raise NotFoundError("Cash entry not found.")
         return self.cash_dto(row)
 
@@ -668,7 +680,7 @@ class CashMixin(DebtMixin):
                 bank_row_id=m.bank_row_id, bank_version=m.bank_version, reason=m.reason, reversal_of=m.reversal_of,
                 allocations=[Rc4MatchPart(cash_id=p.cash_id, version=p.cash_version, amount=calc.text(p.amount)) for p in parts],
             ),
-            actions=[a for a in allowed_actions(m.status, caller.can("fpna_bank:act")) if a != "activate"],
+            actions=[a for a in allowed_actions(m.status, caller.can("fpna_bank:act"), can_submit=caller.can("fpna_bank:submit"), submitted_by=m.submitted_by, actor=caller.context.actor_id) if a != "activate"],
         )  # fmt: skip
 
     async def _check_match(
@@ -860,6 +872,7 @@ class CashMixin(DebtMixin):
             await self.act(
                 caller, project_id, m, body, source_type=MATCH, subject=SubjectType.FPNA_MATCH, action_kind="fpna_match_review",
                 reference=f"Bank match {m.id}"[:160], needs_activation=False, locked_months=months,
+                submit_keys=("fpna_bank:submit", "fpna_bank:act"), decide_key="fpna_bank:act",
             )  # fmt: skip
             return 200, await self.match_dto(caller, m)
 

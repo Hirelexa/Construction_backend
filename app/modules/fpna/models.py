@@ -565,6 +565,8 @@ class FpnaJob(Rc4Row):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     requested_by: Mapped[uuid.UUID | None] = _user()
+    trigger: Mapped[str] = mapped_column(String(14), server_default="manual", default="manual")
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class FpnaForecast(Rc4Row):
@@ -819,3 +821,41 @@ class FpnaTransfer(Rc4Row):
     reversed_by: Mapped[uuid.UUID | None] = _user()
     reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reversal_reason: Mapped[str | None] = mapped_column(String(1000))
+
+
+class FpnaDepartmentScope(Rc4Row):
+    """A person limited to some departments of the budget (optionally on one project only). A person with
+    no row here is not limited; a person with the ``fpna_access:all_departments`` grant is never limited.
+    The department and the person must belong to the organization; the project, when given, too."""
+
+    __tablename__ = "fpna_department_scopes"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "department_id",
+            "project_id",
+            name="uq_fpna_department_scopes_grant",
+            postgresql_nulls_not_distinct=True,
+        ),
+        ForeignKeyConstraint(
+            ["department_id", "organization_id"],
+            ["departments.id", "departments.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_department_scopes_department_id_departments",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_department_scopes_project_id_projects",
+        ),
+        Index("ix_fpna_department_scopes_user", "organization_id", "user_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    department_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_by: Mapped[uuid.UUID | None] = _user()

@@ -833,6 +833,20 @@ async def process_jobs(session: Any, *, limit: int = 20) -> dict[str, int]:
                     await session.flush()
                     row = twin
                     counts["reused"] += 1
+                else:  # a new snapshot keeps how it was made
+                    from app.modules.forecast.interface import is_rolling, project_zone
+                    from app.modules.forecast.versions import stamp
+
+                    zone = await project_zone(session, job.organization_id, job.project_id)
+                    rolling = zone is not None and is_rolling(run.as_of, row.generated_at, zone)
+                    await stamp(
+                        session, kind="planning", organization_id=job.organization_id,
+                        project_id=job.project_id, forecast_id=row.id, as_of=run.as_of,
+                        calculated_at=row.generated_at, pinned=not rolling, scenario_id=run.scenario_id,
+                        source_fingerprint=row.fingerprint, source_versions=row.source_versions,
+                        assumptions={"run": job.params, "scenario": scenario},
+                        trigger=job.trigger, parent_id=job.parent_id,
+                    )  # fmt: skip
             job.state, job.result_id, job.error, job.locked_at = "succeeded", row.id, None, None
             counts["succeeded"] += 1
         except Exception as exc:  # recorded on the job, retried with back-off
@@ -893,7 +907,12 @@ async def queue_refresh(session: Any, f: FpnaForecast) -> bool:
     if waiting is not None:
         return False
     job = FpnaJob(
-        organization_id=f.organization_id, project_id=f.project_id, params=params, coalesce_key=key
+        organization_id=f.organization_id,
+        project_id=f.project_id,
+        params=params,
+        coalesce_key=key,
+        trigger="automatic",
+        parent_id=f.id,
     )
     session.add(job)
     await session.flush()

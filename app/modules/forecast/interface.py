@@ -69,6 +69,86 @@ def is_rolling(as_of: date, computed_at: datetime, timezone: str) -> bool:
     return as_of == computed_at.astimezone(ZoneInfo(timezone)).date()
 
 
+async def project_zone(
+    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+) -> str | None:
+    from sqlalchemy import text
+
+    zone = await session.scalar(
+        text("SELECT timezone FROM projects WHERE id = :p AND organization_id = :o"),
+        {"p": project_id, "o": organization_id},
+    )
+    return str(zone) if zone is not None else None
+
+
+async def queue_forecast_job(
+    session: AsyncSession,
+    f: Any,
+    *,
+    as_of: date,
+    trigger: str,
+    requested_by: uuid.UUID | None = None,
+) -> bool:
+    """Ask for the forecast ``f`` again at ``as_of`` (the job follows ``f``). A run already waiting
+    with the same inputs is reused. Returns whether a job was queued."""
+    import hashlib
+    import json
+
+    from sqlalchemy import func, select
+    from sqlalchemy.exc import IntegrityError
+
+    from app.modules.forecast.models import ForecastJob
+
+    params = {
+        "sales_plan_id": str(f.sales_plan_id),
+        "as_of": as_of.isoformat(),
+        "date_from": f.date_from.isoformat(),
+        "date_to": f.date_to.isoformat(),
+        "grain": f.grain,
+        "reserve": f"{f.reserve:.2f}",
+        "opening_source_id": str(f.opening_source_id),
+        "currency": f.currency,
+        "scenario_id": str(f.scenario_id),
+    }
+    coalesce = hashlib.sha256(
+        json.dumps([str(f.project_id), f.scenario_version, params], sort_keys=True).encode()
+    ).hexdigest()
+    waiting = await session.scalar(
+        select(ForecastJob.id).where(
+            ForecastJob.project_id == f.project_id,
+            ForecastJob.coalesce_key == coalesce,
+            ForecastJob.status.in_(("queued", "running")),
+        )
+    )
+    if waiting is not None:
+        return False
+    sequence = await session.scalar(
+        select(func.coalesce(func.max(ForecastJob.sequence), 0) + 1).where(
+            ForecastJob.project_id == f.project_id
+        )
+    )
+    try:
+        async with session.begin_nested():
+            session.add(
+                ForecastJob(
+                    organization_id=f.organization_id,
+                    project_id=f.project_id,
+                    coalesce_key=coalesce,
+                    scenario_id=f.scenario_id,
+                    scenario_version=f.scenario_version,
+                    params=params,
+                    sequence=int(sequence or 1),
+                    requested_by=requested_by,
+                    trigger=trigger,
+                    parent_id=f.id,
+                )
+            )
+            await session.flush()
+    except IntegrityError:
+        return False  # another processor queued the same run a moment ago
+    return True
+
+
 async def refresh_forecasts(
     session: AsyncSession,
     organization_id: uuid.UUID,
@@ -82,13 +162,10 @@ async def refresh_forecasts(
     day, and a new snapshot is made beside the old one (which is never changed). A run already waiting
     with the same inputs is reused, so a burst of changes costs one job. ``today`` is for tests.
     Returns how many jobs were queued."""
-    import hashlib
-    import json
 
-    from sqlalchemy import func, select, text
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy import select, text
 
-    from app.modules.forecast.models import CashflowForecast, ForecastJob
+    from app.modules.forecast.models import CashflowForecast
 
     zone = await session.scalar(
         text("SELECT timezone FROM projects WHERE id = :p AND organization_id = :o"),
@@ -118,52 +195,9 @@ async def refresh_forecasts(
         latest.setdefault((f.scenario_id, kind), f)
     queued = 0
     for (_scenario, kind), f in list(latest.items())[:20]:
-        params = {
-            "sales_plan_id": str(f.sales_plan_id),
-            "as_of": today.isoformat() if kind == "rolling" else f.as_of.isoformat(),
-            "date_from": f.date_from.isoformat(),
-            "date_to": f.date_to.isoformat(),
-            "grain": f.grain,
-            "reserve": f"{f.reserve:.2f}",
-            "opening_source_id": str(f.opening_source_id),
-            "currency": f.currency,
-            "scenario_id": str(f.scenario_id),
-        }
-        coalesce = hashlib.sha256(
-            json.dumps([str(project_id), f.scenario_version, params], sort_keys=True).encode()
-        ).hexdigest()
-        waiting = await session.scalar(
-            select(ForecastJob.id).where(
-                ForecastJob.project_id == project_id,
-                ForecastJob.coalesce_key == coalesce,
-                ForecastJob.status.in_(("queued", "running")),
-            )
-        )
-        if waiting is not None:
-            continue
-        sequence = await session.scalar(
-            select(func.coalesce(func.max(ForecastJob.sequence), 0) + 1).where(
-                ForecastJob.project_id == project_id
-            )
-        )
-        try:
-            async with session.begin_nested():
-                session.add(
-                    ForecastJob(
-                        organization_id=organization_id,
-                        project_id=project_id,
-                        coalesce_key=coalesce,
-                        scenario_id=f.scenario_id,
-                        scenario_version=f.scenario_version,
-                        params=params,
-                        sequence=int(sequence or 1),
-                        requested_by=None,
-                    )
-                )
-                await session.flush()
-        except IntegrityError:
-            continue  # another processor queued the same run a moment ago
-        queued += 1
+        as_of = today if kind == "rolling" else f.as_of
+        if await queue_forecast_job(session, f, as_of=as_of, trigger="automatic"):
+            queued += 1
     await session.flush()
     return queued
 

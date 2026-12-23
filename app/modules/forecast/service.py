@@ -24,6 +24,7 @@ from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import ModuleCaller
 from app.modules.forecast import engine as eng
 from app.modules.forecast import sources
+from app.modules.forecast.interface import is_rolling
 from app.modules.forecast.models import (
     CashflowForecast,
     ForecastEntry,
@@ -803,6 +804,21 @@ class ForecastService:
             return False
         job.status, job.progress, job.result_id = "succeeded", 100, forecast.id
         job.error, job.locked_at = None, None
+        if same is None:  # a new snapshot keeps how it was made; a reused one already has its own
+            from app.modules.forecast.interface import project_zone
+            from app.modules.forecast.versions import stamp
+
+            zone = await project_zone(self.session, job.organization_id, job.project_id)
+            rolling = zone is not None and is_rolling(p.as_of, forecast.computed_at, zone)
+            await stamp(
+                self.session, kind="collections", organization_id=job.organization_id,
+                project_id=job.project_id, forecast_id=forecast.id, as_of=p.as_of,
+                calculated_at=forecast.computed_at, pinned=not rolling,
+                scenario_id=job.scenario_id,
+                source_fingerprint=fingerprint,
+                source_versions={"scenario_version": scenario.version, "sales_plan_id": str(p.sales_plan_id)},
+                assumptions=p.model_dump(mode="json"), trigger=job.trigger, parent_id=job.parent_id,
+            )  # fmt: skip
         self.session.add(
             PlanningAudit(
                 organization_id=job.organization_id,

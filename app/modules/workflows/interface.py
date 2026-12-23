@@ -166,3 +166,29 @@ __all__ = [
     "workflow_id_for",
     "workflow_summary",
 ]
+
+
+async def may_decide(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_id: uuid.UUID,
+    actor_id: uuid.UUID,
+) -> bool:
+    """Whether this person could decide the request now, by the same rules ``decide`` applies: it is
+    pending, they did not submit it and they hold the role of its current level. Reads only."""
+    from app.modules.workflows.service import WorkflowService
+
+    service = WorkflowService(session)
+    try:
+        row = await service._request(organization_id, project_id, request_id)
+        if row.status != "pending" or row.current_level is None or row.submitted_by == actor_id:
+            return False
+        flow = await service._workflow(organization_id, project_id, row.workflow_id)
+        levels = await service._levels_of(organization_id, project_id, flow.id)
+        level = next((lv for lv in levels if lv.level_order == row.current_level), None)
+        if level is None:
+            return False
+        return actor_id in await service._level_users(organization_id, project_id, level)
+    except Exception:
+        return False
