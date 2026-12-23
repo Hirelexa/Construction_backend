@@ -171,6 +171,21 @@ class ReportService(FinanceBase):
               SELECT 'outflow', spend_date, amount, 'Marketing'
                 FROM spend_entries WHERE organization_id = :org AND project_id = :project
                  AND voided_at IS NULL AND spend_date >= :d_from AND spend_date < :d_to
+              UNION ALL
+              SELECT 'outflow', q.settled_on, q.amount, 'Customer refunds'
+                FROM (SELECT r.*, row_number() OVER (
+                               PARTITION BY r.settlement_id, r.amount
+                               ORDER BY r.settled_on, r.id) AS nth
+                        FROM refund_requests r
+                       WHERE r.organization_id = :org AND r.project_id = :project
+                         AND r.status IN ('settled', 'reconciled')
+                         AND r.settled_on IS NOT NULL) q
+               WHERE q.settled_on >= :d_from AND q.settled_on < :d_to
+                 AND q.nth > (SELECT count(*) FROM expenses e
+                               WHERE e.organization_id = q.organization_id
+                                 AND e.project_id = q.project_id AND e.voided_at IS NULL
+                                 AND e.origin = 'refund' AND e.settlement_id = q.settlement_id
+                                 AND e.amount = q.amount)
             )
             SELECT {bucket_sql("d", granularity)} AS period, stream, head, sum(a) AS total
               FROM facts GROUP BY 1, 2, 3

@@ -442,6 +442,19 @@ class SalesRepository:
 
     # --- numbering -----------------------------------------------------------------------------
 
+    async def open_opportunity_for_lead(
+        self, org: uuid.UUID, project: uuid.UUID, lead_id: uuid.UUID
+    ) -> Opportunity | None:
+        """The open opportunity a site visit already started for the lead, if any."""
+        return await self.session.scalar(
+            select(Opportunity).where(
+                Opportunity.organization_id == org,
+                Opportunity.project_id == project,
+                Opportunity.lead_id == lead_id,
+                Opportunity.outcome == "open",
+            )
+        )
+
     async def next_number(self, org: uuid.UUID, project: uuid.UUID, kind: str) -> int:
         """One atomic upsert per project and kind: two people never get the same number."""
         upsert = (

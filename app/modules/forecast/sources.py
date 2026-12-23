@@ -464,7 +464,7 @@ async def _refunds(
     rows = (
         await session.execute(
             text(
-                "SELECT id, settlement_id, amount, status, updated_at FROM refund_requests WHERE project_id = :p"
+                "SELECT id, settlement_id, amount, status, updated_at, settled_on FROM refund_requests WHERE project_id = :p"
                 " AND organization_id = :o AND status IN ('approved', 'settled', 'reconciled')"
             ),
             {"p": project_id, "o": org},
@@ -486,6 +486,7 @@ async def _refunds(
     for r in rows:
         paid = r.status in ("settled", "reconciled")
         when: datetime = r.updated_at
+        paid_on = r.settled_on or when.date()
         key = (r.settlement_id, Decimal(r.amount))
         if paid and key in recorded:
             recorded.remove(key)  # already an expense of the refund head: paid cash counted once
@@ -499,7 +500,7 @@ async def _refunds(
                 source_type="refund_request",
                 source_id=r.id,
                 amount=money(Decimal(r.amount)),
-                actual_on=when.date() if paid else None,
+                actual_on=paid_on if paid else None,
                 expected_on=None if paid else as_of,
                 explanation="refund " + ("paid" if paid else "approved, not yet paid"),
                 is_cash=paid,

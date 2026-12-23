@@ -68,6 +68,13 @@ PLANNING_SUBJECTS = frozenset(
 # What a project must configure before it can go live; planning approvals are optional setup.
 SETUP_SUBJECTS = tuple(k for k in SubjectType if k.value not in PLANNING_SUBJECTS)
 
+# The kinds that can be set up with one click, and what several of them are called in a sentence.
+DEFAULT_SUBJECTS: dict[SubjectType, str] = {
+    SubjectType.BILLING_BATCH: "billing batches",
+    SubjectType.REFUND_REQUEST: "refunds",
+}
+DEFAULT_APPROVER = "Project Manager"  # the team role that approves them, at a single level
+
 
 class WorkflowStatus(StrEnum):
     DRAFT = "draft"

@@ -2121,3 +2121,200 @@ async def test_a_design_deliverable_takes_an_uploaded_document(
     gone = await ok(await call(api, "DELETE", url))
     assert gone["document_name"] is None
     assert (await call(api, "GET", url)).status_code == 404
+
+
+async def test_a_person_holds_one_active_role_on_a_project(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    roles = [
+        await ok(await add(api, pid, "team-roles", {"name": name, "required": True}), 201)
+        for name in ("Legal counsel", "Finance manager")
+    ]
+    people = [
+        await ok(
+            await call(
+                api,
+                "POST",
+                "/hrms/employees",
+                ADMIN,
+                json={"full_name": name, "joined_on": "2025-01-01"},
+            ),
+            201,
+        )
+        for name in ("Asha Rao", "Ravi Iyer")
+    ]
+
+    def member(person: int, role: int, **over: Any) -> dict[str, Any]:
+        return {"employee_id": people[person]["id"], "role_id": roles[role]["id"], **over}
+
+    first = await ok(await add(api, pid, "team-members", member(0, 0)), 201)
+    # The same person cannot take a second active role, and the answer names the role they hold.
+    refused = await add(api, pid, "team-members", member(0, 1))
+    assert refused.status_code == 422
+    assert "Legal counsel" in refused.text
+    # Someone else can; and the person can hold another role once the first has ended.
+    await ok(await add(api, pid, "team-members", member(1, 1)), 201)
+    ended = await call(
+        api,
+        "PUT",
+        f"/projects/{pid}/team-members/{first['id']}",
+        ADMIN,
+        json=member(0, 0, status="inactive"),
+    )
+    await ok(ended)
+    await ok(await add(api, pid, "team-members", member(0, 1)), 201)
+
+
+async def test_the_roster_says_who_can_act_on_approvals(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    role = await ok(await add(api, pid, "team-roles", {"name": "Director", "required": True}), 201)
+    other = await ok(await add(api, pid, "team-roles", {"name": "Engineer"}), 201)
+    me = await ok(await call(api, "GET", "/auth/me", ADMIN))
+    people = (
+        ({"full_name": "Asha Rao", "user_id": me["id"]}, role),
+        ({"full_name": "Ravi Iyer"}, other),
+    )
+    for employee, held in people:
+        made = await ok(
+            await call(
+                api, "POST", "/hrms/employees", ADMIN, json={"joined_on": "2025-01-01", **employee}
+            ),
+            201,
+        )
+        body = {"employee_id": made["id"], "role_id": held["id"]}
+        await ok(await add(api, pid, "team-members", body), 201)
+    rows = (await ok(await call(api, "GET", f"/projects/{pid}/team-members", ADMIN)))["items"]
+    access = {r["employee_name"]: r["approval_access"] for r in rows}
+    # A login with access to the project can approve; someone with no login cannot.
+    assert access == {"Asha Rao": "ready", "Ravi Iyer": "no_login"}
+
+
+async def test_the_activation_is_asked_for_from_readiness_only(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    role = await ok(await add(api, pid, "team-roles", {"name": "Director", "required": True}), 201)
+    flows = f"/projects/{pid}/approval-workflows"
+
+    def flow(subject: str, status: str) -> dict[str, Any]:
+        return {"name": f"{subject} flow", "subject_type": subject, "status": status}
+
+    activation = await ok(
+        await call(api, "POST", flows, ADMIN, json=flow("project_activation", "draft")), 201
+    )
+    level = {"level_order": 1, "name": "Director", "approver_role_id": role["id"]}
+    await ok(
+        await call(
+            api,
+            "POST",
+            f"/projects/{pid}/approval-levels",
+            ADMIN,
+            json={**level, "workflow_id": activation["id"]},
+        ),
+        201,
+    )
+    await ok(
+        await call(
+            api,
+            "PUT",
+            f"{flows}/{activation['id']}",
+            ADMIN,
+            json=flow("project_activation", "active"),
+        )
+    )
+    # Sent by hand, the request would skip the readiness gates: it is refused.
+    by_hand = await call(
+        api,
+        "POST",
+        f"/projects/{pid}/approval-requests",
+        ADMIN,
+        json={"workflow_id": activation["id"], "reference": "Go live"},
+    )
+    assert by_hand.status_code == 422
+    assert "Readiness & Activation" in by_hand.json()["error"]["message"]
+
+    def legal_gate(readiness: dict[str, Any]) -> str:
+        return str(next(g for g in readiness["gates"] if g["key"] == "legal")["detail"])
+
+    readiness = f"/projects/{pid}/readiness"
+    assert "Set up the Legal clearance" in legal_gate(await ok(await call(api, "GET", readiness)))
+    # A draft workflow, or one without levels, cannot take a request yet, and the gate says so.
+    legal = await ok(
+        await call(api, "POST", flows, ADMIN, json=flow("legal_clearance", "draft")), 201
+    )
+    assert "Make the Legal clearance workflow active" in legal_gate(
+        await ok(await call(api, "GET", readiness))
+    )
+    await ok(
+        await call(
+            api,
+            "POST",
+            f"/projects/{pid}/approval-levels",
+            ADMIN,
+            json={**level, "workflow_id": legal["id"]},
+        ),
+        201,
+    )
+    await ok(
+        await call(
+            api, "PUT", f"{flows}/{legal['id']}", ADMIN, json=flow("legal_clearance", "active")
+        )
+    )
+    assert legal_gate(await ok(await call(api, "GET", readiness))).startswith(
+        "Send it for approval"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("legal-records", {"title": "Title deed", "category": "Land", "version": "v1"}),
+        ("approvals", APPROVAL),
+    ],
+)
+async def test_a_legal_record_and_an_approval_take_an_uploaded_file(
+    api: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    path: str,
+    body: dict[str, Any],
+) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "storage_dir", str(tmp_path))
+    pid = await new_project(api)
+    other = await new_project(api, "Cedar")
+    made = await ok(await add(api, pid, path, body), 201)
+    url = f"/projects/{pid}/{path}/{made['id']}/document"
+    assert made["document_name"] is None
+
+    pdf = b"%PDF-1.4\n% test\n"
+    out = await ok(
+        await call(api, "POST", url, files={"file": ("scan.pdf", pdf, "application/pdf")})
+    )
+    assert (out["document_name"], out["document_type"], out["document_size"]) == (
+        "scan.pdf",
+        "application/pdf",
+        len(pdf),
+    )
+    shown = await call(api, "GET", url)
+    assert shown.status_code == 200
+    assert shown.content == pdf
+    assert shown.headers["content-disposition"].startswith("inline")
+    # The register lists the file's name, and a record of another project cannot reach it.
+    listed = (await ok(await call(api, "GET", f"/projects/{pid}/{path}")))["items"]
+    assert listed[0]["document_name"] == "scan.pdf"
+    assert (
+        await call(api, "GET", f"/projects/{other}/{path}/{made['id']}/document")
+    ).status_code == 404
+
+    refused = await call(api, "POST", url, files={"file": ("run.exe", b"MZ\x90\x00", "x/y")})
+    assert refused.status_code == 415
+    assert (
+        await call(api, "POST", url, VIEWER, files={"file": ("a.pdf", pdf, "x/y")})
+    ).status_code == 403
+
+    # Removing the file leaves the record; removing the record takes the file with it.
+    gone = await ok(await call(api, "DELETE", url))
+    assert gone["document_name"] is None
+    assert (await call(api, "GET", url)).status_code == 404
+    await ok(await call(api, "POST", url, files={"file": ("scan.pdf", pdf, "application/pdf")}))
+    await ok(await call(api, "DELETE", f"/projects/{pid}/{path}/{made['id']}"), 204)
+    assert [f for f in tmp_path.rglob("*") if f.is_file()] == []  # nothing left in storage

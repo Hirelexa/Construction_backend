@@ -58,6 +58,8 @@ from app.modules.inventory.schemas import (
     StructureGenerate,
     StructureGenerated,
     StructureOut,
+    TowerBaysFromFlats,
+    TowerBaysPlan,
     TowerCreate,
     TowerOut,
     TowerParkingOut,
@@ -65,6 +67,7 @@ from app.modules.inventory.schemas import (
     TowerUpdate,
     TransitionRequest,
     TransitionResult,
+    UnitBayOut,
     UnitCreate,
     UnitDetail,
     UnitDetailsUpdate,
@@ -329,6 +332,18 @@ async def get_parking_options(
     return await service.parking_options(auth, project_id, unit_id)
 
 
+@router.get(
+    "/units/{unit_id}/parking-bays",
+    response_model=list[UnitBayOut],
+    dependencies=[Reader],
+)
+async def get_unit_parking_bays(
+    project_id: uuid.UUID, unit_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
+) -> list[UnitBayOut]:
+    """The free and for-sale bays in this flat's tower, each with what it would add to the price."""
+    return await service.unit_bays(auth, project_id, unit_id)
+
+
 @router.get("/units/{unit_id}/floor-plan", response_model=FloorPlanOut, dependencies=[Reader])
 async def get_floor_plan(
     project_id: uuid.UUID, unit_id: uuid.UUID, service: ServiceDep, auth: CurrentAuth
@@ -504,6 +519,25 @@ async def set_tower_parking(
     client: ClientDep,
 ) -> TowerParkingOut:
     return await service.set_tower_parking(auth, project_id, tower_id, data, client)
+
+
+@router.post(
+    "/towers/{tower_id}/parking-from-flats",
+    response_model=TowerBaysPlan,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def set_tower_bays_from_flats(
+    project_id: uuid.UUID,
+    tower_id: uuid.UUID,
+    data: TowerBaysFromFlats,
+    service: ServiceDep,
+    auth: CurrentAuth,
+    client: ClientDep,
+) -> TowerBaysPlan:
+    """Set a tower's bays up from its flat count: one per flat and some more for sale. With
+    ``preview`` it only says what would be added."""
+    return await service.set_tower_bays_from_flats(auth, project_id, tower_id, data, client)
 
 
 @router.patch(

@@ -252,6 +252,8 @@ class InvoiceStats(BaseModel):
     overdue: Decimal
     invoice_count: int
     overdue_count: int
+    # Receipts (whole project, whatever the filters) not yet applied to any invoice.
+    unapplied: Decimal = Decimal(0)
 
 
 class TimelineEntry(BaseModel):
@@ -493,6 +495,7 @@ class InvestmentCreate(Strict):
         Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)] | None
     ) = None
     note: Note300 | None = None
+    bank_account_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _rate(self) -> Self:
@@ -509,6 +512,7 @@ class InvestmentRow(BaseModel):
     invested_on: date
     interest_rate: Decimal | None
     note: str | None
+    bank_account_id: uuid.UUID | None = None
     voided_at: datetime | None
     void_reason: str | None
 

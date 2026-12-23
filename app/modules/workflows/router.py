@@ -8,12 +8,18 @@ level, and the service checks exactly that. Nobody decides their own request.
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.api.deps import SessionDep
 from app.core.errors import ErrorResponse, ForbiddenError
 from app.core.pagination import Page, PageQuery
-from app.modules.auth.dependencies import ClientDep, CurrentAuth, require_permission
+from app.modules.auth.dependencies import (
+    ClientDep,
+    CurrentAuth,
+    require_module_enabled,
+    require_permission,
+)
+from app.modules.auth.interface import module_permissions
 from app.modules.workflows import choices as c
 from app.modules.workflows import schemas as s
 from app.modules.workflows.service import WorkflowService
@@ -41,6 +47,18 @@ def _service(session: SessionDep) -> WorkflowService:
 
 def _everyone(auth: CurrentAuth) -> bool:
     return "roles:manage" in auth.permissions
+
+
+async def _setup_or_finance(auth: CurrentAuth, session: SessionDep) -> None:
+    """The people who set workflows up, and the finance users whose submission needs one."""
+    if _everyone(auth):
+        return
+    if auth.account is None:
+        raise ForbiddenError
+    org = auth.organization_id
+    await require_module_enabled(session, org, "crm")
+    if "finance:view" not in await module_permissions(session, org, auth.account.id, "crm"):
+        raise ForbiddenError
 
 
 @router.get(
@@ -97,6 +115,33 @@ async def add_workflow(
     client: ClientDep,
 ) -> s.WorkflowOut:
     return await _service(session).create_workflow(auth, client, project_id, data)
+
+
+# The two fixed paths come before every ``/{workflow_id}`` route.
+@router.post(
+    "/{project_id}/approval-workflows/defaults",
+    response_model=s.ReadinessOut,
+    dependencies=[Manager],
+    responses=CONFLICT,
+)
+async def add_default_workflows(
+    project_id: uuid.UUID, session: SessionDep, auth: CurrentAuth, client: ClientDep
+) -> s.ReadinessOut:
+    """Set up the approval of billing batches and refunds where the project has none. Calling it
+    again changes nothing."""
+    return await _service(session).create_defaults(auth, client, project_id)
+
+
+@router.get(
+    "/{project_id}/approval-workflows/readiness",
+    response_model=s.ReadinessOut,
+    dependencies=[Depends(_setup_or_finance)],
+)
+async def get_workflow_readiness(
+    project_id: uuid.UUID, session: SessionDep, auth: CurrentAuth
+) -> s.ReadinessOut:
+    """Whether billing batches and refunds can be sent for approval, and what to do if not."""
+    return await _service(session).readiness(auth.organization_id, project_id)
 
 
 @router.put(
@@ -246,7 +291,7 @@ async def submit_request(
     auth: CurrentAuth,
     client: ClientDep,
 ) -> s.RequestOut:
-    return await _service(session).submit(auth, client, project_id, data)
+    return await _service(session).submit(auth, client, project_id, data, by_hand=True)
 
 
 def _decision(kind: c.ActionKind, path: str) -> None:

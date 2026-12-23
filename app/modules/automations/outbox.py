@@ -160,6 +160,21 @@ CRM_TRIGGER_CATALOG: tuple[TriggerCatalogItem, ...] = (
     ),
 )
 
+# Event types that some module handles (every type passed to ``register_outbox_handler``). A process
+# that did not load that module must not mark them processed: the work would be lost silently. Add
+# the type here when a module registers a handler for a new one. Every other type has no handler on
+# purpose and is processed as it is.
+HANDLED_EVENT_TYPES = frozenset(
+    {
+        "billing.batch_issued",
+        "booking.changed",
+        "milestone.approved",
+        "payment.reminder_triggered",
+        "planning.changed",
+        "sales_plan.approved",
+    }
+)
+
 _HANDLERS: dict[str, list[EventHandler]] = {}
 
 
@@ -287,8 +302,13 @@ class OutboxProcessor:
         for event in rows:
             event.status = "processing"
             try:
+                handlers = _HANDLERS.get(event.event_type, ())
+                if not handlers and event.event_type in HANDLED_EVENT_TYPES:
+                    raise RuntimeError(
+                        f"No handler for {event.event_type} is loaded in this process."
+                    )
                 async with self.session.begin_nested():
-                    for handler in _HANDLERS.get(event.event_type, ()):
+                    for handler in handlers:
                         await handler(self.session, event)
                 event.status = "processed"
                 event.processed_at = datetime.now(UTC)

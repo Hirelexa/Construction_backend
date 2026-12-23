@@ -1,6 +1,7 @@
 # ruff: noqa: F811  (imported pytest fixtures are re-declared as test parameters)
 """Parking is set up with the towers and sold as priced packages (B1, B1+B2, B2+B2 ...)."""
 
+from collections import Counter
 from typing import Any
 
 from httpx import AsyncClient
@@ -560,3 +561,133 @@ async def test_only_people_who_can_see_inventory_read_the_options(
     path = site.path(f"/units/{site.units['A-0101']}/parking-options")
     assert (await call(api, "GET", path, VIEWER)).status_code == 200
     assert (await call(api, "GET", path, None)).status_code == 401
+
+
+# --- bays made from the number of flats --------------------------------------------------------
+
+
+async def bays_from_flats(
+    api: AsyncClient,
+    where: Empty | Site,
+    tower: str,
+    who: str | None = ADMIN,
+    **body: Any,
+) -> Any:
+    return await call(
+        api, "POST", where.path(f"/towers/{tower}/parking-from-flats"), who, json=body
+    )
+
+
+async def test_a_tower_gets_a_bay_per_flat_and_half_as_many_again_for_sale(
+    api: AsyncClient, empty: Empty
+) -> None:
+    await ok(await generate(api, empty, [empty.tower("A", 5, 4)]), 201)  # 20 flats
+    tower = await tower_id(api, empty)
+    await price(api, empty, "B1", "100000.00")
+    seen = await ok(
+        await bays_from_flats(api, empty, tower, levels=2, extra_price="40000.00", preview=True)
+    )
+    assert (seen["flats"], seen["included_added"], seen["extra_added"]) == (20, 20, 10)
+    assert seen["applied"] is False
+    assert seen["unpriced_levels"] == ["B2"]  # only B1 has a common price listed
+    assert (await structure(api, empty))["parking_areas"] == []  # a preview writes nothing
+
+    done = await ok(await bays_from_flats(api, empty, tower, levels=2, extra_price="40000.00"))
+    assert done["applied"] is True
+    assert done["tower"]["parking_levels"] == 2
+    bays = await bays_of(api, empty)
+    assert len(bays) == 30
+    assert sum(b["status"] == "free" for b in bays) == 20
+    for_sale = [b for b in bays if b["status"] == "separate_sale"]
+    assert len(for_sale) == 10
+    assert {b["sale_price"] for b in for_sale} == {"40000.00"}
+    assert {b["level_code"] for b in bays} == {"B1", "B2"}
+    assert sorted(b["bay_number"] for b in bays) == list(range(1, 31))
+    per_level = Counter(b["level_code"] for b in bays)
+    assert per_level["B1"] == per_level["B2"] == 15
+
+    # Asking again creates nothing more, and a smaller ratio never removes bays.
+    again = await ok(await bays_from_flats(api, empty, tower, levels=2, extra_price="40000.00"))
+    assert (again["included_added"], again["extra_added"], again["applied"]) == (0, 0, False)
+    fewer = await ok(await bays_from_flats(api, empty, tower, extra_percent=0))
+    assert fewer["included_added"] == fewer["extra_added"] == 0
+    assert len(await bays_of(api, empty)) == 30
+    # Two bays a flat adds the missing included bays only.
+    more = await ok(await bays_from_flats(api, empty, tower, bays_per_flat=2, extra_percent=0))
+    assert (more["included_added"], more["extra_added"]) == (20, 0)
+
+
+async def test_bays_from_flats_is_checked_and_permissioned(api: AsyncClient, empty: Empty) -> None:
+    await ok(await generate(api, empty, [empty.tower("A", 3, 2)]), 201)
+    tower = await tower_id(api, empty)
+    for bad in (
+        {"bays_per_flat": 0},
+        {"bays_per_flat": 5},
+        {"extra_percent": -1},
+        {"extra_percent": 201},
+        {"levels": 0},
+        {"levels": 11},
+        {"extra_price": "-1"},
+        {"surprise": 1},
+    ):
+        assert (await bays_from_flats(api, empty, tower, **bad)).status_code == 422, bad
+    for who in (VIEWER, SALES):
+        assert (await bays_from_flats(api, empty, tower, who)).status_code == 403, who
+    unknown = await bays_from_flats(api, empty, "00000000-0000-0000-0000-0000000000aa")
+    assert unknown.status_code == 404
+    other = await make_empty(api, "oak")
+    assert (await bays_from_flats(api, other, tower)).status_code == 404
+    # Levels cannot be taken away, and a tower with parking levels keeps them.
+    await ok(await set_parking(api, empty, tower, [1, 1]))
+    assert (await bays_from_flats(api, empty, tower, levels=1)).status_code == 422
+    kept = await ok(await bays_from_flats(api, empty, tower))
+    assert kept["levels"] == 2
+
+
+async def test_a_tower_with_no_flats_has_nothing_to_size(api: AsyncClient, empty: Empty) -> None:
+    made = await ok(
+        await call(
+            api,
+            "POST",
+            empty.path("/towers"),
+            json={"name": "Z", "floors": 3, "kind": "tower"},
+        ),
+        201,
+    )
+    refused = await bays_from_flats(api, empty, made["id"])
+    assert refused.status_code == 422
+    assert "no flats" in refused.text
+
+
+async def test_a_picked_bay_with_the_flat_costs_the_common_price_and_a_sale_bay_its_own(
+    api: AsyncClient, site: Site, source: str
+) -> None:
+    await price(api, site, "B1", "100000.00")
+    await add_bays(api, site, {"B1": 2})
+    page = await ok(await call(api, "GET", site.path("/parking-slots?limit=100&offset=0")))
+    free_bay, sale_bay = [b for b in page["items"] if b["level_code"] == "B1"][:2]
+    await ok(
+        await call(
+            api,
+            "PATCH",
+            site.path(f"/parking-slots/{sale_bay['id']}"),
+            json={
+                "status": "separate_sale",
+                "sale_price": "25000.00",
+                "version": sale_bay["version"],
+            },
+        )
+    )
+    path = site.path(f"/units/{site.units['A-0101']}/parking-bays")
+    listed = await ok(await call(api, "GET", path))
+    assert {(b["id"], b["for_sale"], b["charge"]) for b in listed} == {
+        (free_bay["id"], False, "100000.00"),
+        (sale_bay["id"], True, "25000.00"),
+    }
+    assert (await call(api, "GET", path, VIEWER)).status_code == 200
+    lead_id = await lead(api, site, source, "+919876500302")
+    created = await ok(
+        await book(api, site, lead_id, parking_slot_ids=[free_bay["id"], sale_bay["id"]]), 201
+    )
+    assert created["parking_amount"] == "125000.00"
+    assert created["agreement_value"] == "5125000.00"
