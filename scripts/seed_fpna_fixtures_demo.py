@@ -8,7 +8,7 @@
 F03 ("F03 Budget Acceptance"): an active Marketing budget of Rs 1,20,00,000 a year (Rs 10,00,000 a month) on four
 independent lines, for the fiscal year containing today. On the first line, in the fiscal year's first month:
 Rs 6,00,000 paid expense, a separate Rs 1,00,000 unpaid contractor invoice, a Rs 1,00,000 unbilled labour-cost
-commitment -> consumed 7, cleared 6, committed 1, transferable Rs 2,00,000 lakh. The other three lines have
+commitment -> consumed 7, cleared 6, committed 1, transferable Rs 2,00,000. The other three lines have
 nothing spent (independent lines for retain, surrender and redistribution tests).
 F11 ("F11 Treasury Acceptance"): Rs 50 lakh opening, Rs 5 crore facility (through the API: draft, submit,
 approve, activate), a Rs 2 crore draw with evidence (approved: financing, never revenue), a Rs 1 crore cleared
@@ -350,7 +350,7 @@ async def main() -> None:
             i=lender,
         )
     await workflows(p11, ("fpna_facility", "fpna_debt_event"))
-    terms = {"lender_id": str(lender), "reference": f"F11-{uuid.uuid4().hex[:6]}", "purpose": "Construction finance (synthetic)", "sanctioned": "500000000.00", "currency": "INR", "annual_rate": "0.100000", "term_months": 60, "first_due": str(TODAY + timedelta(days=30)), "method": "emi", "moratorium_months": 0, "interest_treatment": "pay", "fees": "0.00"}  # fmt: skip
+    terms = {"lender_id": str(lender), "reference": f"F11-{uuid.uuid4().hex[:6]}", "purpose": "Construction finance (synthetic)", "sanctioned": "50000000.00", "currency": "INR", "annual_rate": "0.100000", "term_months": 60, "first_due": str(TODAY + timedelta(days=30)), "method": "emi", "moratorium_months": 0, "interest_treatment": "pay", "fees": "0.00"}  # fmt: skip
     fac = await call("admin", "POST", f"/projects/{p11}/fpna/facilities", terms)
     fac = await decide(p11, "facilities", fac, ("submit", "approve", "activate"))
     up = await call(
@@ -360,7 +360,7 @@ async def main() -> None:
         files={"file": ("draw.pdf", io.BytesIO(PDF + uuid.uuid4().bytes), "application/pdf")},
     )
     evidence = up["document_id"]
-    event_body = {"expected_version": fac["version"], "kind": "draw", "on": str(TODAY), "principal": "200000000.00", "interest": "0.00", "fees": "0.00", "reference": f"UTR-F11-{uuid.uuid4().hex[:6]}", "evidence_id": evidence, "reason": "Synthetic first draw"}  # fmt: skip
+    event_body = {"expected_version": fac["version"], "kind": "draw", "on": str(TODAY), "principal": "20000000.00", "interest": "0.00", "fees": "0.00", "reference": f"UTR-F11-{uuid.uuid4().hex[:6]}", "evidence_id": evidence, "reason": "Synthetic first draw"}  # fmt: skip
     event: dict[str, Any] = {}
     for _ in range(12):  # the worker scans the file within a pass or two
         r = await http.post(
@@ -442,9 +442,9 @@ async def main() -> None:
         fac_now["drawn"],
         revenue["recognized_revenue"],
     )
-    if figures != ("350000000.00", "200000000.00", "300000000.00", "200000000.00", None):
+    if figures != ("35000000.00", "20000000.00", "30000000.00", "20000000.00", None):
         raise SystemExit(f"unexpected F11 figures: {figures}")
-    out["f11"] = {"project_id": p11, "bank_account_id": account["id"], "facility_id": fac["id"], "facility_reference": terms["reference"], "draw_event_id": event["id"], "forecast_id": state["result_id"], "opening": "5000000.00", "sanctioned": "500000000.00", "cleared_draw": "200000000.00", "cleared_customer_receipt": "10000000.00", "cash_before_expenses": "350000000.00", "outstanding": "200000000.00", "undrawn": "300000000.00", "recognized_revenue": None, "classification": "the draw is financing_in (never revenue); the receipt is a customer collection", "fixture_note": "the customer receipt row is an isolated synthetic fixture; the facility, draw and approvals went through the API"}  # fmt: skip
+    out["f11"] = {"project_id": p11, "bank_account_id": account["id"], "facility_id": fac["id"], "facility_reference": terms["reference"], "draw_event_id": event["id"], "forecast_id": state["result_id"], "opening": "5000000.00", "sanctioned": "50000000.00", "cleared_draw": "20000000.00", "cleared_customer_receipt": "10000000.00", "cash_before_expenses": "35000000.00", "outstanding": "20000000.00", "undrawn": "30000000.00", "recognized_revenue": None, "classification": "the draw is financing_in (never revenue); the receipt is a customer collection", "fixture_note": "the customer receipt row is an isolated synthetic fixture; the facility, draw and approvals went through the API"}  # fmt: skip
     await engine.dispose()
     Path(args.out).write_text(json.dumps(out, indent=1))
     print(
