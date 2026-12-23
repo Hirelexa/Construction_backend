@@ -217,8 +217,8 @@ FPNA_KEYS = {
     for module, actions in {
         "fpna_access": ("view", "organization"),
         "fpna_dashboard": ("view",),
-        "fpna_budget": ("view", "edit", "act"),
-        "fpna_transfer": ("view", "create", "act"),
+        "fpna_budget": ("view", "edit", "submit", "act"),
+        "fpna_transfer": ("view", "create", "submit", "act"),
         "fpna_revenue": ("view", "edit", "act"),
         "fpna_cash": ("view",),
         "fpna_debt": ("view", "create", "record", "act"),
@@ -231,6 +231,7 @@ FPNA_KEYS = {
         "fpna_audit": ("view",),
         "fpna_report": ("export",),
         "fpna_setup": ("view", "manage"),
+        "fpna_fundtransfer": ("view", "create", "act", "record", "reverse"),
     }.items()
     for action in actions
 }

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.automations.models import CRMDomainEventOutbox
 from app.modules.automations.outbox import register_outbox_handler
 from app.modules.forecast.interface import refresh_forecasts
+from app.modules.fpna.interface import refresh_fpna_forecasts
 from app.modules.marketing.interface import generate_budget_drafts
 from app.modules.planhub.events import consume, event_version
 from app.modules.sales.interface import rematch_plans_for_booking
@@ -26,6 +27,7 @@ async def _booking_changed(session: AsyncSession, event: CRMDomainEventOutbox) -
             session, event.organization_id, event.project_id, event.entity_id
         )
         await refresh_forecasts(session, event.organization_id, event.project_id)
+        await refresh_fpna_forecasts(session, event.organization_id, event.project_id)
 
     await consume(session, event, "planning.booking", work, version=event_version(event))
 
@@ -33,6 +35,7 @@ async def _booking_changed(session: AsyncSession, event: CRMDomainEventOutbox) -
 async def _cash_changed(session: AsyncSession, event: CRMDomainEventOutbox) -> None:
     async def work() -> None:
         await refresh_forecasts(session, event.organization_id, event.project_id)
+        await refresh_fpna_forecasts(session, event.organization_id, event.project_id)
 
     await consume(session, event, "planning.forecast", work, version=event_version(event))
 

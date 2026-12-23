@@ -94,8 +94,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     # are separate grants; the workflow still checks the assigned level and refuses self-approval.
     "fpna_access": ("view", "organization"),
     "fpna_dashboard": ("view",),
-    "fpna_budget": ("view", "edit", "act"),
-    "fpna_transfer": ("view", "create", "act"),
+    "fpna_budget": ("view", "edit", "submit", "act"),
+    "fpna_transfer": ("view", "create", "submit", "act"),
     "fpna_revenue": ("view", "edit", "act"),
     "fpna_cash": ("view",),
     "fpna_debt": ("view", "create", "record", "act"),
@@ -109,6 +109,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "fpna_report": ("export",),
     # RC4.1: lenders, the sources that map to budget lines and their availability.
     "fpna_setup": ("view", "manage"),
+    # RC4.2: money moved between two projects of the organization (approved, recorded, reconciled).
+    "fpna_fundtransfer": ("view", "create", "act", "record", "reverse"),
     "hrms": (
         "view",
         "manage",
@@ -209,8 +211,10 @@ _ACCOUNTS_FPNA = frozenset(
         "fpna_dashboard:view",
         "fpna_budget:view",
         "fpna_budget:edit",
+        "fpna_budget:submit",
         "fpna_transfer:view",
         "fpna_transfer:create",
+        "fpna_transfer:submit",
         "fpna_revenue:view",
         "fpna_revenue:edit",
         "fpna_cash:view",
@@ -227,6 +231,9 @@ _ACCOUNTS_FPNA = frozenset(
         "fpna_close:view",
         "fpna_close:prepare",
         "fpna_approval:view",
+        "fpna_fundtransfer:view",
+        "fpna_fundtransfer:create",
+        "fpna_fundtransfer:record",
     }
 )
 _ADMIN_PERMISSIONS = ("users:invite", "users:manage", "roles:manage", "audit:view")

@@ -163,6 +163,11 @@ class ReportService(FinanceBase):
                WHERE a.organization_id = :org AND k.project_id = :project AND a.kind = 'charges'
                  AND a.voided_at IS NULL AND a.adj_date >= :d_from AND a.adj_date < :d_to
               UNION ALL
+              SELECT 'outflow', f.entry_date, f.amount, 'Loan servicing'
+                FROM bank_financing_entries f
+               WHERE f.organization_id = :org AND f.project_id = :project AND f.kind <> 'drawdown'
+                 AND f.voided_at IS NULL AND f.entry_date >= :d_from AND f.entry_date < :d_to
+              UNION ALL
               SELECT 'outflow', spend_date, amount, 'Marketing'
                 FROM spend_entries WHERE organization_id = :org AND project_id = :project
                  AND voided_at IS NULL AND spend_date >= :d_from AND spend_date < :d_to

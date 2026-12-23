@@ -86,6 +86,8 @@ ERRORS: dict[int | str, dict[str, Any]] = {
 CONFLICT: dict[int | str, dict[str, Any]] = {409: {"model": ErrorResponse}}
 
 Viewer = require_module_permission("crm", "sales:view")
+# Sources and sub-sources are names only (no lead is in them); marketing planning needs them too.
+SourceViewer = require_any_permission("sales:view", "marketing:view")
 Editor = require_module_permission("crm", "sales:edit")
 ViewAll = require_module_permission("crm", "sales:view_all")
 Exporter = require_module_permission("crm", "sales:export")
@@ -203,7 +205,7 @@ GroupBy = Annotated[str, Query(pattern="^(" + "|".join(STAT_GROUPS) + ")$")]
 org_router = APIRouter(prefix="/lead-sources", tags=["leads"], responses=ERRORS)
 
 
-@org_router.get("", response_model=SourceList, dependencies=[Viewer])
+@org_router.get("", response_model=SourceList, dependencies=[SourceViewer])
 async def list_sources(
     service: SourceServiceDep,
     auth: CurrentAuth,

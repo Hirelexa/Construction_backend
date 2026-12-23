@@ -40,12 +40,17 @@ async def test_the_cost_sheet_list_names_the_buyer_and_the_total(
     second = await ok(await sheet(api, site, lead_id, "A-0101"), 201)
     page = await get(api, site, "/cost-sheets?limit=1")
     rest = await get(api, site, f"/cost-sheets?limit=1&cursor={page['next_cursor']}")
-    assert [
+    # Both sheets can carry the same timestamp inside one test transaction, so which comes first is
+    # not defined; the pages must still hold each sheet exactly once.
+    got = sorted(
         (r["id"], r["lead_name"], r["total_amount"]) for r in page["items"] + rest["items"]
-    ] == [
-        (second["id"], "Asha Rao", second["total_amount"]),
-        (first["id"], "Asha Rao", first["total_amount"]),
-    ]
+    )
+    assert got == sorted(
+        [
+            (second["id"], "Asha Rao", second["total_amount"]),
+            (first["id"], "Asha Rao", first["total_amount"]),
+        ]
+    )
     assert rest["next_cursor"] is None
     detail = await get(api, site, f"/opportunities/{opportunity['id']}")
     assert {s["lead_name"] for s in detail["cost_sheets"]} == {"Asha Rao"}

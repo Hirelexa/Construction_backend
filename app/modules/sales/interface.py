@@ -209,7 +209,7 @@ async def planned_receipts(
     receipts would be if that many flats were sold each month instead (a scenario)."""
     from sqlalchemy import text
 
-    from app.modules.finance.interface import payment_plan_stages
+    from app.modules.finance.interface import payment_plan_stages, stage_release_dates
     from app.modules.sales import plan_calc as calc
     from app.modules.sales.plan_models import SalesPlan, SalesPlanLine
 
@@ -298,7 +298,19 @@ async def planned_receipts(
         for pid, found in stages.items()
     }
     last = calc.month_of(date_to - timedelta(days=1))
-    result = calc.receipts(residual, terms, this_month, last)
+    release = await stage_release_dates(
+        session,
+        organization_id,
+        project_id,
+        sorted({line.payment_plan_id for line in lines}, key=str),
+    )
+    result = calc.receipts(
+        residual,
+        terms,
+        this_month,
+        last,
+        tower_plans=calc.tower_terms(terms, release, {line.tower_id for line in residual}),
+    )
     planned_units: dict[date, int] = {}
     for line in residual:
         planned_units[line.month] = planned_units.get(line.month, 0) + line.quantity

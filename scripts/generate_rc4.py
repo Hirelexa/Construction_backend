@@ -23,6 +23,13 @@ doc = json.loads(raw)
 S: dict[str, Any] = doc["components"]["schemas"]
 OUT = Path("app/modules/fpna")
 PREFIX = "/api/v1/projects/{project_id}/fpna"
+# The contract names one grant per route (``x-permission`` is published as written). For these the route
+# admits the holder of any listed grant and the service decides per action: submit and withdraw need
+# the maker's ``submit`` grant (or ``act``), approve, return, reject and activate need ``act``.
+ANY_OF = {
+    "rc4ActBudget": ("fpna_budget:submit", "fpna_budget:act"),
+    "rc4ActAdjustment": ("fpna_transfer:submit", "fpna_transfer:act"),
+}
 KEYWORDS = {"class", "from", "import", "global", "in", "is", "not", "or", "and", "lambda"}
 
 
@@ -242,7 +249,8 @@ for path, method, op_id, op in sorted(ops, key=lambda x: (x[0], x[1])):
         sig.append(
             'idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)]'
         )
-    sig.append(f"caller: Annotated[ModuleCaller, GATES[{perm!r}]]")
+    gate = f"GATES_ANY[{op_id!r}]" if op_id in ANY_OF else f"GATES[{perm!r}]"
+    sig.append(f"caller: Annotated[ModuleCaller, {gate}]")
     sig.append("service: Service")
     sig = [s for s in sig if "= " not in s] + [s for s in sig if "= " in s]
     errors = {int(c): d["description"] for c, d in op["responses"].items() if not c.startswith("2")}
@@ -293,6 +301,9 @@ from app.modules.planhub.interface import respond
 router = APIRouter(prefix="/projects/{{project_id}}/fpna")
 GATES = {{
     {("," + chr(10) + "    ").join(f"{p!r}: require_module_caller('crm', {p!r})" for p in sorted(perms))},
+}}
+GATES_ANY = {{
+    {("," + chr(10) + "    ").join(f"{k!r}: require_module_caller('crm', {', '.join(repr(x) for x in v)}, any_of=True)" for k, v in sorted(ANY_OF.items()))}
 }}
 DESCRIPTIONS = {{
     400: "Malformed",

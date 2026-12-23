@@ -24,7 +24,7 @@ from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.automations.models import CRMDomainEventOutbox
-from app.modules.finance.interface import PlanStage, payment_plan_stages
+from app.modules.finance.interface import PlanStage, payment_plan_stages, stage_release_dates
 from app.modules.planhub.actions import close_action, open_action
 from app.modules.planhub.interface import (
     ApprovalUnavailableError,
@@ -163,6 +163,7 @@ class Checked:
     conflicts: list[c.Issue]
     warnings: list[c.Issue]
     stages: dict[uuid.UUID, list[PlanStage]]
+    release: dict[tuple[uuid.UUID, int, uuid.UUID | None], date]
 
 
 class SalesPlanService:
@@ -317,6 +318,7 @@ class SalesPlanService:
         }
         plan_ids = sorted({line.payment_plan_id for line in draft.lines}, key=str)
         stages = await payment_plan_stages(self.session, org, project_id, plan_ids)
+        release = await stage_release_dates(self.session, org, project_id, plan_ids)
         unit_rows = {
             r.id: r
             for r in await self.session.execute(
@@ -533,6 +535,7 @@ class SalesPlanService:
             conflicts=conflicts,
             warnings=warnings,
             stages=stages,
+            release=release,
         )
 
     async def _overlap(
@@ -557,7 +560,13 @@ class SalesPlanService:
     def _receipts(self, checked: Checked, draft: c.PlanDraft) -> list[c.ReceiptMonth]:
         plans = {pid: [_stage(s) for s in found] for pid, found in checked.stages.items()}
         plan = calc.receipts(
-            checked.lines, plans, calc.month_of(draft.date_from), calc.month_of(draft.date_to)
+            checked.lines,
+            plans,
+            calc.month_of(draft.date_from),
+            calc.month_of(draft.date_to),
+            tower_plans=calc.tower_terms(
+                plans, checked.release, {x.tower_id for x in checked.lines}
+            ),
         )
         return [
             c.ReceiptMonth(month=m, booking=r.booking, aos=r.aos, clp=r.clp, total=r.total)

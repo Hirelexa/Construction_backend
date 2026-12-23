@@ -823,20 +823,79 @@ class BankAdjustment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     void_reason: Mapped[str | None] = mapped_column(String(300))
 
 
+class BankFinancingEntry(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """What a bank line of company borrowing is in the books: a drawdown in, or a repayment,
+    prepayment or fee out. Made once from the financial planning debt record that the line clears
+    (never typed twice), matched to its line like a receipt or an expense, and voided with it."""
+
+    __tablename__ = "bank_financing_entries"
+    __table_args__ = (
+        CheckConstraint("kind IN ('drawdown', 'repayment', 'prepayment', 'fee')", name="kind"),
+        CheckConstraint("amount > 0", name="amount"),
+        CheckConstraint(
+            "principal >= 0 AND interest >= 0 AND fees >= 0"
+            " AND principal + interest + fees = amount",
+            name="parts",
+        ),
+        CheckConstraint("(voided_at IS NULL) = (void_reason IS NULL)", name="void"),
+        UniqueConstraint(
+            "id", "organization_id", name="uq_bank_financing_entries_id_organization_id"
+        ),
+        ForeignKeyConstraint(
+            ["bank_account_id", "organization_id"],
+            ["bank_accounts.id", "bank_accounts.organization_id"],
+            name="fk_bank_financing_entries_bank_account_id_bank_accounts",
+        ),
+        _project_fk("bank_financing_entries"),
+        Index(
+            "uq_bank_financing_entries_source",
+            "organization_id",
+            "source_type",
+            "source_id",
+            unique=True,
+            postgresql_where=text("voided_at IS NULL"),
+        ),
+        Index(
+            "ix_bank_financing_entries_account_date",
+            "bank_account_id",
+            "entry_date",
+            postgresql_where=text("voided_at IS NULL"),
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    bank_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(10))
+    amount: Mapped[Decimal] = _money()
+    principal: Mapped[Decimal] = _money()
+    interest: Mapped[Decimal] = _money()
+    fees: Mapped[Decimal] = _money()
+    entry_date: Mapped[date] = mapped_column(Date)
+    source_type: Mapped[str] = mapped_column(String(30))
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    reference: Mapped[str | None] = mapped_column(String(100))
+    created_by: Mapped[uuid.UUID | None] = _user()
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    voided_by: Mapped[uuid.UUID | None] = _user()
+    void_reason: Mapped[str | None] = mapped_column(String(300))
+
+
 class ReconciliationMatch(UUIDPrimaryKeyMixin, Base):
     """Pairs one bank line with one book entry. ``suggested`` is the system's guess, ``confirmed``
     is a decision, ``rejected`` records "not a match" so it is not suggested again."""
 
     __tablename__ = "reconciliation_matches"
     __table_args__ = (
-        CheckConstraint("kind IN ('payment', 'expense', 'adjustment')", name="kind"),
+        CheckConstraint("kind IN ('payment', 'expense', 'adjustment', 'financing')", name="kind"),
         CheckConstraint("status IN ('suggested', 'confirmed', 'rejected')", name="status"),
         CheckConstraint("confidence BETWEEN 0 AND 100", name="confidence"),
         CheckConstraint(
-            "num_nonnulls(payment_id, expense_id, adjustment_id) = 1"
+            "num_nonnulls(payment_id, expense_id, adjustment_id, financing_id) = 1"
             " AND (kind = 'payment') = (payment_id IS NOT NULL)"
             " AND (kind = 'expense') = (expense_id IS NOT NULL)"
-            " AND (kind = 'adjustment') = (adjustment_id IS NOT NULL)",
+            " AND (kind = 'adjustment') = (adjustment_id IS NOT NULL)"
+            " AND (kind = 'financing') = (financing_id IS NOT NULL)",
             name="matches_one_target",
         ),
         CheckConstraint("(status = 'suggested') = (decided_at IS NULL)", name="matches_decided"),
@@ -860,6 +919,17 @@ class ReconciliationMatch(UUIDPrimaryKeyMixin, Base):
             ["adjustment_id", "organization_id"],
             ["bank_adjustments.id", "bank_adjustments.organization_id"],
             name="fk_reconciliation_matches_adjustment_id_bank_adjustments",
+        ),
+        ForeignKeyConstraint(
+            ["financing_id", "organization_id"],
+            ["bank_financing_entries.id", "bank_financing_entries.organization_id"],
+            name="fk_reconciliation_matches_financing_id_bank_financing_entries",
+        ),
+        Index(
+            "uq_matches_financing_confirmed",
+            "financing_id",
+            unique=True,
+            postgresql_where=text("status = 'confirmed' AND financing_id IS NOT NULL"),
         ),
         Index(
             "uq_matches_line_confirmed",
@@ -907,6 +977,7 @@ class ReconciliationMatch(UUIDPrimaryKeyMixin, Base):
     payment_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     expense_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     adjustment_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    financing_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(10))
     confidence: Mapped[int | None] = mapped_column(SmallInteger)
     decided_by: Mapped[uuid.UUID | None] = _user()

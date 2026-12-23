@@ -741,52 +741,59 @@ class CashMixin(DebtMixin):
                 raise UnprocessableError("A reversal undoes exactly the original allocations.")
         return line, list(cash.values())
 
+    async def propose_match_row(
+        self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc4MatchInput
+    ) -> FpnaMatch:
+        """Checks and writes one proposed match (not yet approved), in the caller's transaction."""
+        await self._check_match(caller, project_id, body)
+        m = FpnaMatch(
+            organization_id=caller.organization_id,
+            project_id=project_id,
+            bank_row_id=body.bank_row_id,
+            bank_version=body.bank_version,
+            reason=body.reason,
+            reversal_of=body.reversal_of,
+            created_by=caller.context.actor_id,
+        )
+        self.session.add(m)
+        await self.session.flush()
+        for p in body.allocations:
+            self.session.add(
+                FpnaMatchPart(
+                    organization_id=caller.organization_id,
+                    project_id=project_id,
+                    match_id=m.id,
+                    cash_id=p.cash_id,
+                    cash_version=p.version,
+                    amount=calc.dec(p.amount),
+                )
+            )
+        await self.session.flush()
+        self.audit(
+            caller,
+            project_id,
+            MATCH,
+            m.id,
+            m.version,
+            "proposed",
+            body.reason,
+            [
+                (
+                    "amount",
+                    None,
+                    calc.text(sum((calc.dec(p.amount) for p in body.allocations), Decimal(0))),
+                )
+            ],
+        )
+        return m
+
     async def rc4_propose_match(
         self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc4MatchInput, idempotency_key: str
     ) -> Stored:
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc4Match]:
-            await self._check_match(caller, project_id, body)
-            m = FpnaMatch(
-                organization_id=caller.organization_id,
-                project_id=project_id,
-                bank_row_id=body.bank_row_id,
-                bank_version=body.bank_version,
-                reason=body.reason,
-                reversal_of=body.reversal_of,
-                created_by=caller.context.actor_id,
-            )
-            self.session.add(m)
-            await self.session.flush()
-            for p in body.allocations:
-                self.session.add(
-                    FpnaMatchPart(
-                        organization_id=caller.organization_id,
-                        project_id=project_id,
-                        match_id=m.id,
-                        cash_id=p.cash_id,
-                        cash_version=p.version,
-                        amount=calc.dec(p.amount),
-                    )
-                )
-            await self.session.flush()
-            self.audit(
-                caller,
-                project_id,
-                MATCH,
-                m.id,
-                m.version,
-                "proposed",
-                body.reason,
-                [
-                    (
-                        "amount",
-                        None,
-                        calc.text(sum((calc.dec(p.amount) for p in body.allocations), Decimal(0))),
-                    )
-                ],
-            )
+            m = await self.propose_match_row(caller, project_id, body)
             return 201, await self.match_dto(caller, m)
 
         return await self.idem.run(
@@ -1261,9 +1268,12 @@ async def _sync_legacy(
     if len(groups) != 1:
         return
     (kind, entry), total = next(iter(groups.items()))
-    if kind not in ("payment", "expense") or total != abs(
-        Decimal(line.credit) - Decimal(line.debit)
-    ):
+    if total != abs(Decimal(line.credit) - Decimal(line.debit)):
+        return
+    if kind == "debt_event":
+        await _sync_financing(session, auth, m, line, uuid.UUID(entry))
+        return
+    if kind not in ("payment", "expense"):
         return
     if m.reversal_of:
         await unmatch_bank_match(session, line.id, kind, uuid.UUID(entry), auth.actor_id)
@@ -1271,6 +1281,30 @@ async def _sync_legacy(
         await confirm_bank_match(
             session, m.organization_id, line.id, kind, uuid.UUID(entry), auth.actor_id
         )
+
+
+async def _sync_financing(
+    session: Any, auth: AuthContext, m: FpnaMatch, line: Any, event_id: uuid.UUID
+) -> None:
+    """A whole bank line that clears one approved debt event (a drawdown, a repayment, a prepayment or
+    a fee) is booked and matched on the reconciliation screen's own records."""
+    from app.modules.finance.interface import confirm_financing_match, unmatch_financing_match
+    from app.modules.fpna.models import FpnaDebtEvent
+
+    e = await session.get(FpnaDebtEvent, event_id)
+    kinds = {"draw": "drawdown", "repayment": "repayment", "prepayment": "prepayment", "fee": "fee"}
+    if e is None or e.kind not in kinds:
+        return
+    if m.reversal_of:
+        await unmatch_financing_match(
+            session, line.id, source_type="fpna_debt_event", source_id=e.id, by=auth.actor_id
+        )
+    else:
+        await confirm_financing_match(
+            session, m.organization_id, line.id, source_type="fpna_debt_event", source_id=e.id,
+            kind=kinds[e.kind], principal=e.principal, interest=e.interest, fees=e.fees,
+            reference=e.reference, by=auth.actor_id,
+        )  # fmt: skip
 
 
 async def _apply_match(

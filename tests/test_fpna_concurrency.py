@@ -122,6 +122,7 @@ async def setup(conc: dict[str, Any]) -> dict[str, Any]:
         "fpna_facility",
         "fpna_debt_event",
         "fpna_match",
+        "fpna_transfer",
     ):
         await workflow(conc, subject)
     acc = (
@@ -460,4 +461,47 @@ async def test_forecast_runs_asked_together_are_one_job_and_workers_make_one_sna
     assert (
         await scalar(conc, "select count(*) from fpna_forecasts where id = :i", i=job["result_id"])
         == 1
+    )
+
+
+async def test_two_approvals_of_one_transfer_post_one_pair_of_legs(conc: dict[str, Any]) -> None:
+    from tests import test_inventory_api as inv
+
+    ids = await setup(conc)
+    other = (
+        await inv.call(
+            conc["client"], "POST", "/projects", ADMIN, json={"code": "birch", "name": "Birch"}
+        )
+    ).json()
+    acct = (
+        await inv.call(
+            conc["client"], "POST", f"/projects/{other['id']}/bank-accounts", ADMIN,
+            json={
+                "name": "Birch", "bank_name": "SBI", "account_last4": "9999", "account_type": "current",
+                "opening_balance": "1000000.00", "opening_date": str(TODAY - timedelta(days=100)),
+            },
+        )
+    ).json()  # fmt: skip
+    made = (
+        await fpna(
+            conc, "POST", "/transfers",
+            json={
+                "destination_project_id": other["id"], "source_account_id": ids["account"],
+                "destination_account_id": acct["id"], "amount": "250000.00", "currency": "INR",
+                "transfer_date": str(TODAY), "reference": f"TRF-{uuid.uuid4().hex[:8]}", "reason": "Site works",
+            },
+            headers=key(),
+        )
+    ).json()  # fmt: skip
+    t = await submit(conc, "/transfers", made)
+    results = await asyncio.gather(*[decide(conc, "/transfers", t) for _ in range(4)])
+    assert sorted(r.status_code for r in results).count(200) == 1, [r.status_code for r in results]
+    assert all(r.status_code in (200, 409) for r in results)
+    assert (
+        await scalar(
+            conc,
+            "select count(*) from fpna_cash where obligation_key = :k",
+            k=f"transfer:{t['reference']}",
+        )
+        == 2
     )

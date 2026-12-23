@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.deps import SessionDep
 from app.core.files import MAX_MULTIPART_BYTES
+from app.core.planning_contract import Document
 from app.core.storage import document_storage
 from app.modules.auth.dependencies import ModuleCaller, SettingsDep, require_module_caller
 from app.modules.fpna.contract import Rc4Error
@@ -18,12 +19,14 @@ from app.modules.fpna.rc41 import (
     Rc41BasisPage,
     Rc41CashState,
     Rc41FinancialSourcePage,
+    Rc41Freshness,
     Rc41LenderInput,
     Rc41LenderPage,
     Rc41LenderPatch,
     Rc41MappingChange,
     Rc41MappingInput,
     Rc41MappingPage,
+    Rc41PersonPage,
 )
 from app.modules.fpna.service import Rc4Service
 from app.modules.planhub.files import PlanningFiles
@@ -38,6 +41,8 @@ GATES = {
         "fpna_budget:view",
         "fpna_debt:record",
         "fpna_cash:view",
+        "fpna_access:view",
+        "fpna_forecast:view",
     )
 }
 ERR: dict[int | str, dict[str, object]] = {
@@ -231,7 +236,7 @@ def _files(session: SessionDep, settings: SettingsDep) -> PlanningFiles:
     "/facilities/{id}/evidence",
     operation_id="rc41UploadDebtEvidence",
     status_code=201,
-    response_model=None,
+    response_model=Document,
     responses=ERR,
     openapi_extra={"x-permission": "fpna_debt:record"},
 )
@@ -271,3 +276,35 @@ async def rc41_get_cash_state(
 
 
 __all__ = ["Rc41Basis", "router"]
+
+
+@router.get(
+    "/people",
+    operation_id="rc41ResolvePeople",
+    response_model=Rc41PersonPage,
+    responses=ERR,
+    openapi_extra={"x-permission": "fpna_access:view"},
+)
+async def rc41_resolve_people(
+    project_id: UUID,
+    caller: Annotated[ModuleCaller, GATES["fpna_access:view"]],
+    service: Service,
+    ids: Annotated[list[UUID], Query(min_length=1, max_length=100)],
+) -> Rc41PersonPage:
+    return await service.rc41_resolve_people(caller, project_id, ids)
+
+
+@router.get(
+    "/forecasts/{id}/freshness",
+    operation_id="rc41GetForecastFreshness",
+    response_model=Rc41Freshness,
+    responses=ERR,
+    openapi_extra={"x-permission": "fpna_forecast:view"},
+)
+async def rc41_get_forecast_freshness(
+    project_id: UUID,
+    id: UUID,
+    caller: Annotated[ModuleCaller, GATES["fpna_forecast:view"]],
+    service: Service,
+) -> Rc41Freshness:
+    return await service.rc41_get_forecast_freshness(caller, project_id, id)

@@ -285,6 +285,47 @@ async def payment_plan_stages(
     return out
 
 
+async def stage_release_dates(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    plan_ids: list[uuid.UUID],
+) -> dict[tuple[uuid.UUID, int, uuid.UUID | None], date]:
+    """When each construction-linked stage is expected to be earned, by plan, stage and tower.
+
+    The date comes from the construction milestone the stage is mapped to for that tower (or for the
+    whole project): the date the milestone was approved, else its revised forecast, else its baseline.
+    The mapping's offset is the days allowed to pay after the demand, not a delay in earning. It is a
+    planning date: whether a demand may really be raised is still decided by the certificate policy
+    at billing. A stage with no mapped milestone has no entry, and
+    the caller falls back to the plan's own date or leaves the stage unscheduled; nothing is invented."""
+    if not plan_ids:
+        return {}
+    from sqlalchemy import text
+
+    rows = await session.execute(
+        text(
+            "SELECT m.payment_plan_id, m.sequence, m.tower_id, d.released FROM payment_milestone_mappings m"
+            " JOIN payment_plans p ON p.id = m.payment_plan_id AND p.organization_id = m.organization_id"
+            " CROSS JOIN LATERAL ("
+            "   SELECT coalesce(x.actual_approved_date, x.revised_forecast_date, x.baseline_date) AS released"
+            "   FROM (SELECT actual_approved_date, revised_forecast_date, baseline_date"
+            "           FROM construction_milestones WHERE id = m.milestone_id AND organization_id = m.organization_id"
+            "         UNION ALL"
+            "         SELECT actual_approved_date, revised_forecast_date, baseline_date"
+            "           FROM unit_milestones WHERE id = m.milestone_id AND organization_id = m.organization_id) x"
+            "   LIMIT 1) d"
+            " WHERE m.organization_id = :o AND m.project_id = :p AND p.is_active"
+            "   AND m.payment_plan_id = ANY(:ids) AND m.trigger = 'on_stage' AND m.unit_id IS NULL"
+            "   AND m.plan_version = (SELECT max(version) FROM payment_plan_versions v"
+            "                          WHERE v.plan_id = m.payment_plan_id)"
+            "   AND d.released IS NOT NULL"
+        ),
+        {"o": organization_id, "p": project_id, "ids": plan_ids},
+    )
+    return {(r.payment_plan_id, r.sequence, r.tower_id): r.released for r in rows}
+
+
 # --- tables for the planning exports ---------------------------------------------------------------
 
 
@@ -447,3 +488,154 @@ async def legacy_cleared_amount(session: Any, line_id: Any) -> Any:
         )
     ).first()
     return Decimal(row.amount) if row else Decimal(0)
+
+
+async def confirm_financing_match(
+    session: Any,
+    org: Any,
+    line_id: Any,
+    *,
+    source_type: str,
+    source_id: Any,
+    kind: str,
+    principal: Any,
+    interest: Any,
+    fees: Any,
+    reference: str | None,
+    by: Any,
+) -> Any:
+    """Book a bank line of company borrowing and confirm its match, once.
+
+    A drawdown is money in; a repayment, prepayment or fee is money out. The entry is made from the
+    record that owns the movement (``source_type``, ``source_id``), so asking again finds it instead of
+    posting a second one, and the bank line can only ever be confirmed to one book entry. The amount
+    must be the whole bank line: a part of a line has no form in this reconciliation."""
+    from decimal import Decimal
+
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    from app.core.errors import ConflictError
+
+    line = (
+        await session.execute(
+            text(
+                "SELECT l.bank_account_id, l.txn_date, l.debit, l.credit, a.project_id"
+                " FROM bank_statement_lines l JOIN bank_accounts a ON a.id = l.bank_account_id"
+                " AND a.organization_id = l.organization_id"
+                " WHERE l.id = :l AND l.organization_id = :o"
+            ),
+            {"l": line_id, "o": org},
+        )
+    ).first()
+    if line is None:
+        raise ConflictError("The bank line is not in this organization.")
+    amount = Decimal(line.credit) if kind == "drawdown" else Decimal(line.debit)
+    if amount <= 0 or Decimal(principal) + Decimal(interest) + Decimal(fees) != amount:
+        raise ConflictError("The borrowing record does not equal the whole bank line.")
+    try:
+        async with session.begin_nested():
+            entry = (
+                await session.execute(
+                    text(
+                        "SELECT id FROM bank_financing_entries WHERE organization_id = :o"
+                        " AND source_type = :t AND source_id = :s AND voided_at IS NULL"
+                    ),
+                    {"o": org, "t": source_type, "s": source_id},
+                )
+            ).scalar_one_or_none()
+            if entry is None:
+                entry = (
+                    await session.execute(
+                        text(
+                            "INSERT INTO bank_financing_entries (organization_id, project_id, bank_account_id,"
+                            " kind, amount, principal, interest, fees, entry_date, source_type, source_id,"
+                            " reference, created_by) VALUES (:o, :p, :a, :k, :amt, :pr, :i, :f, :d, :t, :s, :r, :by)"
+                            " RETURNING id"
+                        ),
+                        {
+                            "o": org,
+                            "p": line.project_id,
+                            "a": line.bank_account_id,
+                            "k": kind,
+                            "amt": amount,
+                            "pr": principal,
+                            "i": interest,
+                            "f": fees,
+                            "d": line.txn_date,
+                            "t": source_type,
+                            "s": source_id,
+                            "r": (reference or "")[:100] or None,
+                            "by": by,
+                        },
+                    )
+                ).scalar_one()
+            existing = (
+                await session.execute(
+                    text(
+                        "SELECT id, status FROM reconciliation_matches"
+                        " WHERE bank_line_id = :l AND kind = 'financing'"
+                    ),
+                    {"l": line_id},
+                )
+            ).first()
+            if existing is not None:
+                await session.execute(
+                    text(
+                        "UPDATE reconciliation_matches SET financing_id = :e, status = 'confirmed',"
+                        " confidence = NULL, decided_by = :by, decided_at = now() WHERE id = :id"
+                    ),
+                    {"e": entry, "by": by, "id": existing.id},
+                )
+                match_id = existing.id
+            else:
+                match_id = (
+                    await session.execute(
+                        text(
+                            "INSERT INTO reconciliation_matches (organization_id, bank_line_id, kind,"
+                            " financing_id, status, decided_by, decided_at)"
+                            " VALUES (:o, :l, 'financing', :e, 'confirmed', :by, now()) RETURNING id"
+                        ),
+                        {"o": org, "l": line_id, "e": entry, "by": by},
+                    )
+                ).scalar_one()
+            await session.execute(
+                text(
+                    "DELETE FROM reconciliation_matches WHERE status = 'suggested' AND id <> :id"
+                    " AND bank_line_id = :l"
+                ),
+                {"id": match_id, "l": line_id},
+            )
+            return match_id
+    except DBAPIError as exc:
+        raise ConflictError(
+            "The existing reconciliation refuses that match: " + str(exc.orig)[:160]
+        ) from exc
+
+
+async def unmatch_financing_match(
+    session: Any, line_id: Any, *, source_type: str, source_id: Any, by: Any
+) -> bool:
+    """Undo a confirmed borrowing match: the match is rejected and the book entry voided with it."""
+    from sqlalchemy import text
+
+    done = await session.execute(
+        text(
+            "UPDATE reconciliation_matches m SET status = 'rejected', decided_by = :by, decided_at = now()"
+            " FROM bank_financing_entries e WHERE m.bank_line_id = :l AND m.status = 'confirmed'"
+            " AND m.financing_id = e.id AND e.source_type = :t AND e.source_id = :s"
+            " RETURNING m.financing_id"
+        ),
+        {"by": by, "l": line_id, "t": source_type, "s": source_id},
+    )
+    entry = done.scalar_one_or_none()
+    if entry is None:
+        return False
+    await session.execute(
+        text(
+            "UPDATE bank_financing_entries SET voided_at = now(), voided_by = :by,"
+            " void_reason = 'Match reversed' WHERE id = :e AND voided_at IS NULL"
+        ),
+        {"by": by, "e": entry},
+    )
+    return True

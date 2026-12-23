@@ -522,3 +522,37 @@ def test_the_document_jobs_are_run_by_their_own_names(monkeypatch: pytest.Monkey
     assert cli.main(["scan-documents", "--trust"]) == 0
     assert cli.main(["purge-documents"]) == 0
     assert seen == ["scan trust=False", "scan trust=True", "purge"]
+
+
+async def test_check_scanner_needs_a_daemon_that_passes_clean_and_refuses_eicar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.files import LocalSignatureScanner
+    from tests.test_owners_units import _clamd
+
+    settings = get_settings()
+    with pytest.raises(SystemExit, match="CLAMAV_HOST"):
+        await cli.check_scanner(settings.model_copy(update={"clamav_host": ""}))
+
+    def real(data: bytes) -> bytes:  # a daemon that behaves
+        found = LocalSignatureScanner.SIGNATURES[0] in data
+        return b"stream: Eicar-Test-Signature FOUND\0" if found else b"stream: OK\0"
+
+    server, port = await _clamd(real)
+    try:
+        said = await cli.check_scanner(
+            settings.model_copy(update={"clamav_host": "127.0.0.1", "clamav_port": port})
+        )
+        assert "EICAR test file was refused" in said
+    finally:
+        server.close()
+        await server.wait_closed()
+    server, port = await _clamd(lambda data: b"stream: OK\0")  # one that passes everything
+    try:
+        with pytest.raises(SystemExit, match="refuse the EICAR"):
+            await cli.check_scanner(
+                settings.model_copy(update={"clamav_host": "127.0.0.1", "clamav_port": port})
+            )
+    finally:
+        server.close()
+        await server.wait_closed()

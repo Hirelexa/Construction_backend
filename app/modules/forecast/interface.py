@@ -2,7 +2,7 @@
 """The forecast module's public interface for other modules."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,47 +60,67 @@ async def forecast_table(
     )
 
 
+def is_rolling(as_of: date, computed_at: datetime, timezone: str) -> bool:
+    """A forecast asked for the day it was worked out follows the calendar: recalculated later, it is
+    for that later day. One asked for any other day (a past cutoff, a planned future one) is pinned:
+    its cutoff is the request, never the day it happens to be recalculated."""
+    from zoneinfo import ZoneInfo
+
+    return as_of == computed_at.astimezone(ZoneInfo(timezone)).date()
+
+
 async def refresh_forecasts(
-    session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    *,
+    today: date | None = None,
 ) -> int:
     """Something a forecast depends on changed: queue a fresh run of the latest forecast of each
-    scenario, for today. A run already waiting with the same inputs is reused, so a burst of
-    changes costs one job. Returns how many jobs were queued."""
+    scenario and each kind. A rolling forecast is worked out again for today; a pinned (historical)
+    one keeps its own as-of date, so the same cutoff, scenario and records give the same figures on any
+    day, and a new snapshot is made beside the old one (which is never changed). A run already waiting
+    with the same inputs is reused, so a burst of changes costs one job. ``today`` is for tests.
+    Returns how many jobs were queued."""
     import hashlib
     import json
 
     from sqlalchemy import func, select, text
-    from sqlalchemy.dialects.postgresql import distinct_on
     from sqlalchemy.exc import IntegrityError
 
     from app.modules.forecast.models import CashflowForecast, ForecastJob
 
-    today = await session.scalar(
-        text(
-            "SELECT (now() AT TIME ZONE timezone)::date FROM projects WHERE id = :p AND organization_id = :o"
-        ),
+    zone = await session.scalar(
+        text("SELECT timezone FROM projects WHERE id = :p AND organization_id = :o"),
         {"p": project_id, "o": organization_id},
     )
-    if today is None:
+    if zone is None:
         return 0
-    latest = await session.scalars(
+    if today is None:
+        today = await session.scalar(text("SELECT (now() AT TIME ZONE :z)::date"), {"z": zone})
+    assert today is not None  # noqa: S101 - the query always answers
+    recent = await session.scalars(
         select(CashflowForecast)
         .where(
             CashflowForecast.organization_id == organization_id,
             CashflowForecast.project_id == project_id,
         )
-        .ext(distinct_on(CashflowForecast.scenario_id))
         .order_by(
-            CashflowForecast.scenario_id,
             CashflowForecast.job_sequence.desc(),
             CashflowForecast.computed_at.desc(),
+            CashflowForecast.id.desc(),
         )
+        .limit(200)
     )
+    latest: dict[tuple[uuid.UUID, str], CashflowForecast] = {}
+    for f in recent:
+        kind = "rolling" if is_rolling(f.as_of, f.computed_at, zone) else f"pinned:{f.as_of}"
+        latest.setdefault((f.scenario_id, kind), f)
     queued = 0
-    for f in latest:
+    for (_scenario, kind), f in list(latest.items())[:20]:
         params = {
             "sales_plan_id": str(f.sales_plan_id),
-            "as_of": today.isoformat(),
+            "as_of": today.isoformat() if kind == "rolling" else f.as_of.isoformat(),
             "date_from": f.date_from.isoformat(),
             "date_to": f.date_to.isoformat(),
             "grain": f.grain,

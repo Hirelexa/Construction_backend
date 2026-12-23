@@ -3,6 +3,7 @@
 Each test runs as the superuser and as a plain role, where row level security really applies.
 """
 
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -55,6 +56,10 @@ async def world(identity: IdentityService) -> None:
 
 
 _TOKENS: dict[tuple[int, str], str] = {}
+_ISSUED: dict[tuple[int, str], float] = {}
+# A signed-in token is reused for a while, then replaced by a new sign-in: a long run (or a laptop that
+# slept) must not fail on a token the server rightly expired. Authentication itself is untouched.
+_TOKEN_REUSE_SECONDS = 420.0
 
 
 @asynccontextmanager
@@ -74,6 +79,7 @@ async def api(
     world: None,
 ) -> AsyncClient:
     _TOKENS.clear()
+    _ISSUED.clear()
     await clear_bindings(session)
     if request.param == "restricted":
         await app_role.on()
@@ -82,11 +88,14 @@ async def api(
 
 async def token_for(api: AsyncClient, email: str) -> str:
     key = (id(api), email)
+    if key in _TOKENS and time.time() - _ISSUED.get(key, 0.0) > _TOKEN_REUSE_SECONDS:
+        del _TOKENS[key]
     if key not in _TOKENS:
         api.cookies.clear()
         response = await api.post(f"{API}/auth/login", json={"email": email, "password": PW})
         assert response.status_code == 200, response.text
         _TOKENS[key] = str(response.json()["access_token"])
+        _ISSUED[key] = time.time()
     return _TOKENS[key]
 
 
