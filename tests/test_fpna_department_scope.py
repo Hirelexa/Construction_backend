@@ -47,9 +47,12 @@ def line(ids: dict[str, Any], dept: str) -> dict[str, Any]:
 async def scope(
     api: AsyncClient, ids: dict[str, Any], who_id: str, dept: str, project: str | None = None
 ) -> Any:
-    body = {"user_id": who_id, "department_id": ids[dept]}
-    if project:
-        body["project_id"] = project
+    # a department on this project (one on every project needs a second person's approval)
+    body = {
+        "user_id": who_id,
+        "department_id": ids[dept],
+        "project_id": project or ids["fin"].project,
+    }
     return await call(
         api, "POST", fp.path(ids["fin"], "/department-scopes"), ADMIN, json=body, headers=key()
     )

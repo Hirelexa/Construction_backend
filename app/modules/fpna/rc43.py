@@ -20,7 +20,7 @@ from app.modules.auth.dependencies import ModuleCaller
 from app.modules.forecast.models import CashflowForecast, ForecastVersion
 from app.modules.fpna import calc
 from app.modules.fpna.contract import Rc4Match, Rc4MatchInput, Rc4MatchPart
-from app.modules.fpna.errors import InvalidTransitionError
+from app.modules.fpna.errors import ApprovalRequiredError, InvalidTransitionError
 from app.modules.fpna.models import (
     FpnaDepartmentScope,
     FpnaForecast,
@@ -31,6 +31,7 @@ from app.modules.fpna.models import (
 )
 from app.modules.fpna.rc42 import TransferMixin
 from app.modules.fpna.scope import scope_of
+from app.modules.planhub.actions import open_action
 from app.modules.planhub.errors import StaleVersionError
 from app.modules.planhub.idempotency import Stored
 from app.modules.planhub.models import PlanningAudit
@@ -275,6 +276,12 @@ class VersionMixin(TransferMixin):
             m.version += 1
             await self.session.flush()
             await self.match_history(caller, m, "assigned", body.reason, body.to_user_id)
+            await open_action(
+                self.session, organization_id=caller.organization_id, project_id=project_id,
+                kind="fpna_match_assigned", source_type="fpna_match", source_id=m.id,
+                message=f"Bank match {m.id} was assigned to you: {body.reason}"[:280],
+                requested_by=caller.context.actor_id, owner_id=body.to_user_id,
+            )  # fmt: skip
             self.audit(
                 caller, project_id, "fpna_match", m.id, m.version, "assigned", body.reason,
                 [("owner_id", str(before) if before else None, str(body.to_user_id))],
@@ -475,6 +482,11 @@ class VersionMixin(TransferMixin):
                 {"p": body.project_id, "o": org},
             ):
                 raise UnprocessableError("That project is not in this organization.")
+            if body.project_id is None:
+                raise ApprovalRequiredError(
+                    "A department on every project needs a second person's approval: "
+                    "send an access request (rc432RequestAccess)."
+                )
             dup = await self.session.scalar(
                 select(FpnaDepartmentScope.id).where(
                     FpnaDepartmentScope.organization_id == org,

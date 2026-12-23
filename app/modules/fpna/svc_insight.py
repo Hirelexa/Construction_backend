@@ -2,7 +2,7 @@
 
 Every number comes from a typed calculation with its period and source; a record's own text never
 reaches an instruction. No model provider is configured here, so the rules run alone and say so
-(``generated_by = rules``). A review or dismissal posts nothing; converting a suggestion goes through
+(``generated_by = rules``; ``insight_provider`` holds the optional, never-configured seam). A review or dismissal posts nothing; converting a suggestion goes through
 the ordinary adjustment preview and approval.
 """
 
@@ -17,6 +17,7 @@ from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import NotFoundError
 from app.modules.auth.dependencies import ModuleCaller
 from app.modules.fpna import calc
+from app.modules.fpna import insight_provider as provider
 from app.modules.fpna.base import Stored, now, source
 from app.modules.fpna.contract import (
     Rc4Analyse,
@@ -381,6 +382,10 @@ class InsightMixin(ForecastMixin):
                 await self.session.flush()
             saved: list[FpnaInsight] = []
             for f in found:
+                wording, version, note = await provider.reword(f["kind"], f["evidence"])
+                if note:
+                    f["limitations"] = [*f["limitations"], note]
+                f["wording"], f["version"] = wording, version
                 key = f"{f['kind']}:{fc.id}:{calc.month_key(month)}:{f['evidence'][0]['source']['entity_id']}"
                 row = await self.session.scalar(
                     select(FpnaInsight).where(
@@ -389,8 +394,9 @@ class InsightMixin(ForecastMixin):
                 )
                 if row is None:
                     row = FpnaInsight(
-                        organization_id=caller.organization_id, project_id=project_id, dedupe_key=key, kind=f["kind"], title=f["title"], rationale=f["rationale"],
-                        evidence=f["evidence"], limitations=f["limitations"], generated_by="rules", model_version=RULES_VERSION,
+                        organization_id=caller.organization_id, project_id=project_id, dedupe_key=key, kind=f["kind"], title=f["title"], rationale=(f["rationale"] + " " + f["wording"]) if f["wording"] else f["rationale"],
+                        evidence=f["evidence"], limitations=f["limitations"],
+                        generated_by="model" if f["wording"] else "rules", model_version=f["version"] or RULES_VERSION,
                         expires_at=now() + timedelta(days=VALID_DAYS), suggested=f["suggested"],
                     )  # fmt: skip
                     self.session.add(row)

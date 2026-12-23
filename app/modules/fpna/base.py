@@ -14,10 +14,12 @@ from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.fpna import calc
+from app.modules.fpna import policy as pol
 from app.modules.fpna.contract import Rc4Decision, Rc4Source
 from app.modules.fpna.errors import (
     InvalidTransitionError,
     LockedPeriodError,
+    PolicyMissingError,
     ScopeDeniedError,
     StalePreviewError,
 )
@@ -34,6 +36,7 @@ from app.modules.planhub.idempotency import Idempotency, Stored
 from app.modules.planhub.models import PlanningApprovalBinding, PlanningAudit
 from app.modules.planhub.support import require_project
 from app.modules.workflows.choices import SubjectType
+from app.modules.workflows.interface import independent_approver_exists
 
 PREVIEW_MINUTES = 15
 M = TypeVar("M")
@@ -334,6 +337,7 @@ class Rc4Base:
         locked_months: Callable[[Any], Awaitable[list[date]]] | None = None,
         submit_keys: tuple[str, ...] = (),
         decide_key: str | None = None,
+        policy: tuple[str, Decimal, uuid.UUID | None] | None = None,
     ) -> None:
         """One transition of a record, through the approval engine. Never matches by text: the
         approval is the one bound to this record's id and version."""
@@ -362,6 +366,19 @@ class Rc4Base:
             row.status, row.submitted_by = "submitted", who
             row.version += 1
             await self.session.flush()
+            if not await independent_approver_exists(
+                self.session, caller.organization_id, project_id, subject, who
+            ):
+                raise PolicyMissingError(
+                    "Nobody other than you could approve this under the project's approval workflow. "
+                    "An administrator must give the approval level another approver before it is sent."
+                )
+            if policy is not None:  # the approval policy that fits, pinned by version, or none
+                await pol.bind_on_submit(
+                    self.session, caller.organization_id, project_id=project_id, source_type=source_type,
+                    source_id=row.id, source_version=row.version, transaction_type=policy[0],
+                    department_id=policy[2], amount=policy[1], submitter=who,
+                )  # fmt: skip
             row.approval_id = await request_approval(
                 self.session, caller.context, caller.client, project_id, subject=subject,
                 source_type=source_type, source_id=row.id, source_version=row.version,
@@ -386,16 +403,36 @@ class Rc4Base:
                 source_type=source_type, source_id=row.id, source_version=row.version,
             )  # fmt: skip
             outcome = {"approve": "approved", "return": "returned", "reject": "rejected"}[action]
-            # The engine checks the assigned level; its hook (the applier below) changes the record.
-            await decide_bound(
-                self.session,
-                caller.context,
-                caller.client,
-                project_id,
-                body.approval_id,
-                outcome,
-                body.reason,
-            )
+            bound = await pol.binding_for(self.session, source_type, row.id, row.version)
+            counted = False
+            if action == "approve" and bound is not None and not pol.satisfied(bound):
+                # The pinned approval policy still needs approvals: count this one, and wait if short.
+                counted = True
+                if not await pol.record_approval(
+                    self.session, caller.organization_id, bound, who, row.submitted_by
+                ):
+                    self.audit(
+                        caller, project_id, source_type, row.id, row.version, "policy_approval", body.reason,
+                        [("approvals", str(len(bound.approvals) - 1), str(len(bound.approvals)))],
+                    )  # fmt: skip
+                    return
+            try:
+                # The engine checks the assigned level; its hook (the applier below) changes the record.
+                async with self.session.begin_nested():
+                    await decide_bound(
+                        self.session, caller.context, caller.client, project_id, body.approval_id,
+                        outcome, body.reason,
+                    )  # fmt: skip
+            except ForbiddenError:
+                if not counted:
+                    raise
+                # The policy is now satisfied by someone who is not the workflow's own approver: their
+                # approval stays recorded and the workflow's approver completes the decision.
+                self.audit(
+                    caller, project_id, source_type, row.id, row.version, "policy_approval", body.reason,
+                    [("approvals", str(len(bound.approvals) - 1), str(len(bound.approvals)))] if bound else None,
+                )  # fmt: skip
+                return
             await self.session.refresh(row)
         elif action == "activate":
             if not needs_activation or status != "approved":

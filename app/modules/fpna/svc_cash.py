@@ -17,6 +17,7 @@ from app.core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.automations.models import CRMDomainEventOutbox
 from app.modules.fpna import calc
+from app.modules.fpna import policy as pol
 from app.modules.fpna.base import Stored, register, source
 from app.modules.fpna.contract import (
     Rc4BankRow,
@@ -51,6 +52,7 @@ from app.modules.fpna.errors import (
 from app.modules.fpna.models import (
     FpnaAdjustment,
     FpnaCash,
+    FpnaCollectionRevision,
     FpnaException,
     FpnaMatch,
     FpnaMatchHistory,
@@ -430,6 +432,7 @@ class CashMixin(DebtMixin):
                         amount=amount,
                         remaining=remaining,
                         due_on=ob.contract_due_on or ob.expected_on,
+                        planned_on=ob.planned_on or ob.contract_due_on or ob.expected_on,
                         cleared_on=ob.actual_on if stage == "cleared" else None,
                         forecast_on=ob.expected_on,
                         dimensions=dims,
@@ -444,6 +447,22 @@ class CashMixin(DebtMixin):
                 )
             ) and row.matched == 0:  # money cleared through a match is not rewritten; a source that
                 # lists an obligation again (an earlier day's view) brings it back
+                if row.planned_on is None:
+                    row.planned_on = ob.planned_on or ob.contract_due_on or ob.expected_on
+                if (
+                    ob.expected_on is not None
+                    and row.forecast_on != ob.expected_on
+                    and row.forecast_on is not None
+                ):
+                    self.session.add(
+                        FpnaCollectionRevision(
+                            organization_id=caller_org,
+                            project_id=project_id,
+                            cash_id=row.id,
+                            expected_on=ob.expected_on,
+                            reason="The expected date moved on a later rebuild",
+                        )  # fmt: skip
+                    )
                 row.source, row.stage, row.amount, row.remaining, row.class_ = (
                     src,
                     stage,
@@ -944,7 +963,13 @@ class CashMixin(DebtMixin):
                 caller, project_id, m, body, source_type=MATCH, subject=SubjectType.FPNA_MATCH, action_kind="fpna_match_review",
                 reference=f"Bank match {m.id}"[:160], needs_activation=False, locked_months=months,
                 submit_keys=("fpna_bank:submit", "fpna_bank:act"), decide_key="fpna_bank:act",
+                policy=await pol.for_match(self.session, m) if body.action == "submit" else None,
             )  # fmt: skip
+            if body.action in ("submit", "cancel"):  # the hand-over is answered
+                await close_action(
+                    self.session, organization_id=caller.organization_id, project_id=project_id,
+                    kind="fpna_match_assigned", source_id=m.id, actor_id=caller.context.actor_id,
+                )  # fmt: skip
             await self.match_history(
                 caller, m,
                 {"submit": "submitted", "cancel": "withdrawn", "approve": "approved", "return": "returned", "reject": "rejected"}[body.action],

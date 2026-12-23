@@ -250,6 +250,7 @@ async def _receivables(
                 amount=money(left),
                 contract_due_on=m.due_date,
                 expected_on=max(when, as_of) if when else None,
+                planned_on=when,
                 booking_id=m.booking_id,
                 tower_id=m.tower_id,
                 explanation="scheduled stage not yet billed",
@@ -373,6 +374,7 @@ async def _plan(
                         source_id=plan_id,
                         amount=amount,
                         expected_on=max(month, as_of),
+                        planned_on=month,
                         explanation=f"planned sales of {month:%b %Y}: {kind} receipts",
                     )
                 )

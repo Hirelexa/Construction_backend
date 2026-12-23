@@ -109,6 +109,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "fpna_report": ("export",),
     # RC4.1: lenders, the sources that map to budget lines and their availability.
     "fpna_setup": ("view", "manage"),
+    # RC4.3.2: approval limits and unused-budget policies as data.
+    "fpna_policy": ("view", "manage"),
     # RC4.2: money moved between two projects of the organization (approved, recorded, reconciled).
     "fpna_fundtransfer": ("view", "create", "act", "record", "reverse"),
     "hrms": (

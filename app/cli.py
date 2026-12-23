@@ -29,6 +29,10 @@
   safe to run twice at once (``SKIP LOCKED``), and it needs a database role that sees every
   organization.
 - ``run-forecasts`` works out the cash flow forecasts that are waiting (run it every minute).
+- ``run-fpna-automation`` runs the financial planning rules (unused budget, overspend, delayed
+  collections, cash shortage, financing due, unreconciled bank rows, escalation) once a month per
+  project. It only creates recommendations and action-centre items and never moves money. Safe to
+  run twice at once.
 - ``run-automations`` runs every active automation once ("when this happens to a lead, do that",
   docs/AUTOMATIONS.md): at most 500 leads per automation per run, each lead once per trigger event
   (a unique run row), so it is safe to run twice at once. Messages and calls it queues go out with
@@ -661,6 +665,21 @@ async def run_forecasts(settings: Settings) -> str:
         await engine.dispose()
 
 
+async def run_fpna_automation(settings: Settings) -> str:
+    from app.modules.fpna.automation import run_scheduled
+
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            counts = await run_scheduled(session)
+        return (
+            f"Financial automation: {counts['rules_run']} rule(s) run for "
+            f"{counts['projects']} project(s), {counts['failed']} failed (tried again next pass)."
+        )
+    finally:
+        await engine.dispose()
+
+
 async def grant_planning_roles(
     settings: Settings,
     organization: str,
@@ -786,6 +805,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     commands.add_parser("run-automations", help="run every active automation once")
     commands.add_parser("run-forecasts", help="work out the cash flow forecasts that are waiting")
+    commands.add_parser(
+        "run-fpna-automation",
+        help="run the financial planning rules once a month per project (no money moves)",
+    )
     commands.add_parser(
         "escalate-actions", help="raise overdue collection actions and escalate late ones"
     )
@@ -922,6 +945,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "run-forecasts":
         sys.stdout.write(asyncio.run(run_forecasts(get_settings())) + "\n")
+        return 0
+    if args.command == "run-fpna-automation":
+        sys.stdout.write(asyncio.run(run_fpna_automation(get_settings())) + "\n")
         return 0
     if args.command == "process-outbox":
         sys.stdout.write(asyncio.run(process_outbox(get_settings())) + "\n")

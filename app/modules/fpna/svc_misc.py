@@ -190,13 +190,12 @@ class MiscMixin(InsightMixin):
         }[kind]
         # A person's name (id and label only, nothing else) is offered to whoever has to choose a
         # person in a planning workflow: to prepare a budget or a transfer, to manage department
-        # access, or to hand a bank match to someone. It is not the employee directory.
+        # access, or to hand a bank match to someone (a read-only holder of the setup view is not one). It is not the employee directory.
         if kind == "user" and not any(
             caller.can(k)
             for k in (
                 "fpna_budget:edit",
                 "fpna_transfer:create",
-                "fpna_setup:view",
                 "fpna_setup:manage",
                 "fpna_bank:assign",
             )
@@ -841,6 +840,9 @@ class MiscMixin(InsightMixin):
                     report=body.report,
                     expires_at=expires,
                     requested_by=caller.context.actor_id,
+                    scope=body.scope,
+                    format=body.format,
+                    view_grant=EXPORT_GRANT[body.report],
                 )
             )
             self.audit(
