@@ -337,3 +337,60 @@ async def test_an_export_is_plain_data_stored_privately_and_scoped(
     ).status_code == 404
     assert (await export_of(api, fin, "sales", plan_id, who=inv.BETA)).status_code == 404
     _ = user_id
+
+
+async def make_tower_plan(
+    api: AsyncClient, fin: fs.Fin, tower: str, name: str, *, default: bool = False
+) -> dict[str, Any]:
+    return dict(
+        await ok(
+            await call(
+                api, "POST", fin.path("/payment-plans"), ADMIN,
+                json={
+                    "name": name, "tower_id": fin.site.towers[tower], "is_default": default,
+                    "milestones": [
+                        {"name": "Booking", "percent": "20", "trigger": "on_booking", "due_in_days": 0},
+                        {"name": "Rest", "percent": "80", "trigger": "on_registration", "due_in_days": 7},
+                    ],
+                },
+            ),
+            201,
+        )
+    )  # fmt: skip
+
+
+async def preview_of(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole, fin: fs.Fin
+) -> Any:
+    doc = await upload_book(api, session, app_role, fin, workbook())
+    body = {"document_id": doc, "kind": "sales", "first_month": "2026-11-01", "columns": COLUMNS}
+    return await ok(
+        await call(
+            api, "POST", fin.path("/planning-imports/preview"), ADMIN, json=body, headers=key()
+        )
+    )
+
+
+async def test_the_importer_gives_each_tower_its_own_payment_plan(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin = await site_with_three_towers(api, session, app_role)
+    own = await make_tower_plan(api, fin, "C", "Tower C plan")
+    preview = await preview_of(api, session, app_role, fin)
+    assert (preview["accepted_rows"], preview["rejected_rows"]) == (18, 0)
+    confirm = {"preview_id": preview["preview_id"], "source_digest": preview["source_digest"]}
+    await ok(
+        await call(
+            api, "POST", fin.path("/planning-imports/confirm"), ADMIN, json=confirm, headers=key()
+        ),
+        201,
+    )
+    plan = (await ok(await call(api, "GET", fin.path("/sales-plans"), ADMIN)))["items"][0]
+    by_tower: dict[str, set[str]] = {}
+    for line in plan["lines"]:
+        by_tower.setdefault(line["tower_id"], set()).add(line["payment_plan_id"])
+    assert by_tower[fin.site.towers["C"]] == {own["id"]}  # tower C follows its own plan
+    default = by_tower[fin.site.towers["A"]]
+    assert len(default) == 1
+    assert default == by_tower[fin.site.towers["B"]]
+    assert own["id"] not in default  # the other towers keep the project's default

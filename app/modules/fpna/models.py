@@ -45,6 +45,16 @@ STATES = (
     "cancelled",
     "closed",
 )
+TRANSFER_STATES = (
+    "draft",
+    "submitted",
+    "returned",
+    "rejected",
+    "cancelled",
+    "approved",
+    "recorded",
+    "reversed",
+)
 MOVE_KINDS = ("carry_next", "spread", "transfer", "reserve", "defer", "lapse", "supplement")
 METHODS = (
     "equal",
@@ -750,3 +760,62 @@ class FpnaPreview(Rc4Row):
     kind: Mapped[str] = mapped_column(String(20))
     actor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class FpnaTransfer(Rc4Row):
+    """Money moved from one project's bank account to another's inside the organization (one legal
+    entity). Approved by someone else, recorded when the bank movement is confirmed, then reconciled
+    leg by leg. The two cash legs are ``fpna_cash`` rows keyed ``transfer:<reference>``."""
+
+    __tablename__ = "fpna_transfers"
+    __table_args__ = (
+        _project("fpna_transfers"),
+        UniqueConstraint("organization_id", "reference", name="uq_fpna_transfers_reference"),
+        CheckConstraint(_in("status", TRANSFER_STATES), name="status"),
+        CheckConstraint("amount > 0", name="amount"),
+        CheckConstraint("project_id <> destination_project_id", name="projects"),
+        CheckConstraint("currency = 'INR'", name="currency"),
+        ForeignKeyConstraint(
+            ["destination_project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            name="fk_fpna_transfers_destination_project_id_projects",
+        ),
+        ForeignKeyConstraint(
+            ["source_account_id", "organization_id"],
+            ["bank_accounts.id", "bank_accounts.organization_id"],
+            name="fk_fpna_transfers_source_account_id_bank_accounts",
+        ),
+        ForeignKeyConstraint(
+            ["destination_account_id", "organization_id"],
+            ["bank_accounts.id", "bank_accounts.organization_id"],
+            name="fk_fpna_transfers_destination_account_id_bank_accounts",
+        ),
+        Index("ix_fpna_transfers_project", "project_id", "status", "created_at", "id"),
+        Index("ix_fpna_transfers_destination", "destination_project_id", "status", "created_at"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    destination_project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    source_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    destination_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(10), server_default="draft", default="draft")
+    amount: Mapped[Decimal] = _money()
+    currency: Mapped[str] = mapped_column(String(3), server_default="INR", default="INR")
+    transfer_date: Mapped[date] = mapped_column(Date)
+    reference: Mapped[str] = mapped_column(String(100))
+    reason: Mapped[str] = mapped_column(String(1000))
+    evidence_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    external_reference: Mapped[str | None] = mapped_column(String(100))
+    executed_on: Mapped[date | None] = mapped_column(Date)
+    created_by: Mapped[uuid.UUID | None] = _user()
+    submitted_by: Mapped[uuid.UUID | None] = _user()
+    approved_by: Mapped[uuid.UUID | None] = _user()
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recorded_by: Mapped[uuid.UUID | None] = _user()
+    recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_by: Mapped[uuid.UUID | None] = _user()
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversal_reason: Mapped[str | None] = mapped_column(String(1000))

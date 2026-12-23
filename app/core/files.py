@@ -204,6 +204,25 @@ class ClamdScanner:
         raise RuntimeError("Unexpected reply from clamd")
 
 
+class LocalSignatureScanner:
+    """Local development and tests, with no ClamAV: really reads every byte and refuses a file that
+    holds the standard EICAR antivirus test string, so an upload goes pending, then clean or
+    infected on its content. It knows no other malware; the CLI refuses it outside local/test."""
+
+    # built from two halves so this source file is not itself flagged by a desktop antivirus
+    SIGNATURES = (b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*",)
+
+    async def is_clean(self, chunks: AsyncIterator[bytes]) -> bool:
+        keep = max(len(s) for s in self.SIGNATURES) - 1
+        tail = b""
+        async for chunk in chunks:
+            window = tail + chunk
+            if any(s in window for s in self.SIGNATURES):
+                return False
+            tail = window[-keep:]
+        return True
+
+
 class TrustAllScanner:
     """Local development only: marks every file clean. The CLI refuses it outside local/test."""
 

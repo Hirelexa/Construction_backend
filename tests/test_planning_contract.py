@@ -92,7 +92,7 @@ UPSTREAM_CHANGED = (
 )
 NEW_SUBJECTS = {
     "sales_plan", "marketing_plan", "billing_batch", "refund_request",
-    "fpna_budget", "fpna_adjustment", "fpna_revenue", "fpna_facility", "fpna_debt_event", "fpna_match", "fpna_closure",
+    "fpna_budget", "fpna_adjustment", "fpna_revenue", "fpna_facility", "fpna_debt_event", "fpna_match", "fpna_closure", "fpna_transfer",
 }  # fmt: skip
 
 

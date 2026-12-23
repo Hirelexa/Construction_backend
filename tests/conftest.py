@@ -3,6 +3,7 @@
 import os
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
+from typing import Any
 
 from dotenv import dotenv_values
 
@@ -223,3 +224,35 @@ def fake_s3(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     s3_module._clients.clear()
     monkeypatch.undo()
     get_settings.cache_clear()
+
+
+# --- a long run that crosses midnight --------------------------------------------------------------
+# Many tests take "today" once, when they are imported. If the run goes past midnight, the server's
+# today and the test's today differ and such a test fails for a reason that is not a regression.
+# Nothing is skipped or weakened: the failure stands, and the report says plainly that it came after the
+# date changed, so it is rerun (a rerun on the new date passes or fails on its own merits).
+_RUN_DATE = __import__("datetime").date.today()
+_AFTER_ROLLOVER: list[str] = []
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Iterator[Any]:
+    outcome: Any = yield
+    report = outcome.get_result()
+    today = __import__("datetime").date.today()
+    if report.failed and today != _RUN_DATE:
+        _AFTER_ROLLOVER.append(item.nodeid)
+        report.sections.append(
+            ("date rollover", f"This failed on {today}; the run started on {_RUN_DATE}. Rerun it.")
+        )
+
+
+def pytest_terminal_summary(terminalreporter: Any) -> None:
+    if _AFTER_ROLLOVER:
+        terminalreporter.section("failures after the date changed")
+        terminalreporter.write_line(
+            f"{len(_AFTER_ROLLOVER)} failure(s) happened after midnight (the run started on {_RUN_DATE})."
+            " Rerun these ids on the new date before treating them as regressions:"
+        )
+        for node in _AFTER_ROLLOVER:
+            terminalreporter.write_line(f"  {node}")

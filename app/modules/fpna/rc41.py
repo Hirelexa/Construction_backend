@@ -145,6 +145,32 @@ class Rc41BasisPage(Rc41):
     items: list[Rc41Basis]
 
 
+class Rc41Person(Rc41):
+    id: uuid.UUID
+    name: str
+
+
+class Rc41PersonPage(Rc41):
+    items: list[Rc41Person]
+
+
+class Rc41RefreshJob(Rc41):
+    id: uuid.UUID
+    state: str
+    attempts: int
+    error: str | None
+
+
+class Rc41Freshness(Rc41):
+    forecast_id: uuid.UUID
+    generated_at: datetime
+    stale: bool
+    stale_projects: list[uuid.UUID]
+    reason: str | None
+    refresh: Rc41RefreshJob | None
+    source_versions: dict[str, Any]
+
+
 class Rc41CashState(Rc41):
     id: uuid.UUID
     version: int
@@ -781,6 +807,77 @@ class SetupMixin(MiscMixin):
                     )
                 )
         return Rc41BasisPage(items=out)
+
+    # --- people -------------------------------------------------------------------------------------
+
+    async def rc41_resolve_people(
+        self, caller: ModuleCaller, project_id: uuid.UUID, ids: list[uuid.UUID]
+    ) -> Rc41PersonPage:
+        """Display names for people a record of this project names (its owner, maker or reviewer, an
+        actor in its audit). Never a directory: an id nothing here refers to is left out, and nothing but
+        the name is returned, so no user administration right is needed or implied."""
+        await self.project(caller, project_id)
+        rows = await self.session.execute(
+            text(
+                "SELECT u.id, u.name FROM users u WHERE u.organization_id = :o AND u.id = ANY(CAST(:ids AS uuid[]))"
+                " AND u.id IN ("
+                " SELECT owner_id FROM fpna_plans WHERE project_id = :p"
+                " UNION SELECT created_by FROM fpna_plans WHERE project_id = :p"
+                " UNION SELECT created_by FROM fpna_adjustments WHERE project_id = :p"
+                " UNION SELECT created_by FROM fpna_revenue_plans WHERE project_id = :p"
+                " UNION SELECT created_by FROM fpna_facilities WHERE project_id = :p"
+                " UNION SELECT created_by FROM fpna_debt_events WHERE project_id = :p"
+                " UNION SELECT created_by FROM fpna_matches WHERE project_id = :p"
+                " UNION SELECT created_by FROM fpna_closures WHERE project_id = :p"
+                " UNION SELECT reviewed_by FROM fpna_insights WHERE project_id = :p"
+                " UNION SELECT owner_id FROM fpna_exceptions WHERE project_id = :p"
+                " UNION SELECT requested_by FROM fpna_jobs WHERE project_id = :p"
+                " UNION SELECT actor_id FROM planning_audit WHERE project_id = :p"
+                ") ORDER BY u.name, u.id LIMIT 100"
+            ),
+            {"o": caller.organization_id, "p": project_id, "ids": list(dict.fromkeys(ids))[:100]},
+        )
+        return Rc41PersonPage(items=[Rc41Person(id=r.id, name=r.name[:160]) for r in rows])
+
+    # --- forecast freshness ---------------------------------------------------------------------------
+
+    async def rc41_get_forecast_freshness(
+        self, caller: ModuleCaller, project_id: uuid.UUID, id: uuid.UUID
+    ) -> Rc41Freshness:
+        """Whether the records a snapshot read have changed since, and the job that refreshes it."""
+        from app.modules.fpna.models import FpnaForecast, FpnaJob
+        from app.modules.fpna.svc_forecast import moved_projects
+
+        await self.project(caller, project_id)
+        f = await self.session.scalar(
+            select(FpnaForecast).where(
+                FpnaForecast.id == id,
+                FpnaForecast.project_id == project_id,
+                FpnaForecast.organization_id == caller.organization_id,
+            )
+        )
+        if f is None:
+            raise NotFoundError("Forecast not found.")
+        moved = await moved_projects(self.session, f)
+        job = None
+        if moved:
+            job = await self.session.scalar(
+                select(FpnaJob)
+                .where(FpnaJob.project_id == project_id, FpnaJob.created_at > f.generated_at)
+                .order_by(FpnaJob.created_at.desc())
+                .limit(1)
+            )
+        return Rc41Freshness(
+            forecast_id=f.id,
+            generated_at=f.generated_at,
+            stale=bool(moved),
+            stale_projects=[uuid.UUID(p) for p in moved],
+            reason="Records it reads have changed since it was worked out." if moved else None,
+            refresh=None
+            if job is None
+            else Rc41RefreshJob(id=job.id, state=job.state, attempts=job.attempts, error=job.error),
+            source_versions=f.source_versions,
+        )
 
     # --- debt evidence and cash state -------------------------------------------------------------
 

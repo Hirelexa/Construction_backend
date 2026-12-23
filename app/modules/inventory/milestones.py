@@ -182,6 +182,8 @@ class ApplyTemplateRequest(Strict):
     tower_id: uuid.UUID
     start_date: date | None = None
     replace_existing: bool = False
+    # Keep every step the tower has and add only the template's steps it lacks (safe to repeat).
+    add_missing: bool = False
 
 
 class ApplyTemplateOut(BaseModel):
@@ -874,17 +876,45 @@ class MilestoneService:
             )
         )
         existing_tower = await self._rows(org, data.tower_id, lock=True)
-        if existing_tower:
-            if not data.replace_existing:
-                raise ConflictError(
-                    "This tower already has milestones. Reapply only if you intend to replace "
-                    "its unapproved tower and unit milestones."
+        existing_units = list(
+            await self.session.scalars(
+                select(UnitMilestone)
+                .where(
+                    UnitMilestone.organization_id == org, UnitMilestone.tower_id == data.tower_id
                 )
+                .order_by(UnitMilestone.unit_id, UnitMilestone.seq)
+                .with_for_update()
+            )
+        )
+        if data.replace_existing and data.add_missing:
+            raise UnprocessableError("Choose add_missing or replace_existing, not both.")
+        has_any = bool(existing_tower or existing_units)
+        if has_any and not (data.replace_existing or data.add_missing):
+            raise ConflictError(
+                "The tower already has milestones. Send add_missing=true to add only the steps it"
+                " lacks, or replace_existing=true to start again."
+            )
+        if has_any and data.replace_existing:
             if any(
                 m.approval_status == "approved" or m.status == "completed" for m in existing_tower
+            ) or any(
+                u.status == "completed" or u.actual_approved_date is not None or u.verified_at
+                for u in existing_units
             ):
                 raise ConflictError(
-                    "Cannot replace tower milestones after steps are completed/approved."
+                    "Cannot replace milestones after steps are completed or approved."
+                )
+            linked = await self.session.scalar(
+                text(
+                    "SELECT 1 FROM payment_milestone_mappings WHERE organization_id = :o"
+                    " AND milestone_id = ANY(CAST(:ids AS uuid[])) LIMIT 1"
+                ),
+                {"o": org, "ids": [m.id for m in existing_tower] + [u.id for u in existing_units]},
+            )
+            if linked is not None:
+                raise ConflictError(
+                    "Some milestones are used by payment rules. Remove those rules first, or send"
+                    " add_missing=true to keep them and add what is missing."
                 )
             await self.session.execute(
                 delete(ConstructionMilestone).where(ConstructionMilestone.tower_id == data.tower_id)
@@ -892,12 +922,21 @@ class MilestoneService:
             await self.session.execute(
                 delete(UnitMilestone).where(UnitMilestone.tower_id == data.tower_id)
             )
+            await self.session.flush()
+            existing_tower, existing_units = [], []
 
         tower_items = [it for it in tpl_items if it.trigger_type != "unit_construction"]
         unit_items = [it for it in tpl_items if it.trigger_type == "unit_construction"]
 
         base_start = data.start_date
-        for seq, it in enumerate(tower_items, start=1):
+        have_codes = {m.code for m in existing_tower}
+        next_seq = max((m.seq for m in existing_tower), default=0)
+        made_tower = 0
+        for it in tower_items:
+            if it.code in have_codes:  # a step the tower already has is kept as it is
+                continue
+            next_seq += 1
+            made_tower += 1
             target_date = (base_start + timedelta(days=it.due_in_days)) if base_start else None
             self.session.add(
                 ConstructionMilestone(
@@ -905,7 +944,7 @@ class MilestoneService:
                     project_id=project_id,
                     tower_id=data.tower_id,
                     template_item_id=it.id,
-                    seq=seq,
+                    seq=next_seq,
                     code=it.code,
                     name=it.name,
                     trigger_type=it.trigger_type,
@@ -925,8 +964,17 @@ class MilestoneService:
                     )
                 )
             )
+            by_unit: dict[uuid.UUID, list[UnitMilestone]] = {}
+            for um in existing_units:
+                by_unit.setdefault(um.unit_id, []).append(um)
             for u in units:
-                for u_seq, it in enumerate(unit_items, start=1):
+                mine = by_unit.get(u.id, [])
+                codes = {m.code for m in mine}
+                u_seq = max((m.seq for m in mine), default=0)
+                for it in unit_items:
+                    if it.code in codes:
+                        continue
+                    u_seq += 1
                     target_date = (
                         (base_start + timedelta(days=it.due_in_days)) if base_start else None
                     )
@@ -955,7 +1003,7 @@ class MilestoneService:
         report = _report(await self._rows(org, data.tower_id))
         return ApplyTemplateOut(
             tower_id=data.tower_id,
-            tower_milestones_created=len(tower_items),
+            tower_milestones_created=made_tower,
             unit_milestones_created=unit_count,
             report=report,
         )
