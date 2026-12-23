@@ -5,10 +5,10 @@ closed-period guard: one trigger function that refuses an insert, change or dele
 dated in a month the planning close has locked (payments, invoices, expenses, investments, marketing
 spend, bank adjustments, reconciliation matches, contractor bills and payments, labour cost). A change to
 a column that does not move money (for example the amount applied to an invoice) is allowed. Rollback:
-``alembic downgrade 0125``.
+``alembic downgrade 0125a``.
 
 Revision ID: 0126
-Revises: 0125
+Revises: 0125a
 Create Date: 2026-12-22 18:27:51.713315
 """
 
@@ -19,7 +19,7 @@ from alembic import op
 
 
 revision: str = '0126'
-down_revision: str | None = '0125'
+down_revision: str | None = '0125a'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

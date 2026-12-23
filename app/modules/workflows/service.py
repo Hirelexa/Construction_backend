@@ -16,7 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
-from app.modules.foundation.interface import team_role_exists, team_role_names, team_role_users
+from app.modules.foundation.interface import (
+    ensure_team_role,
+    team_role_exists,
+    team_role_names,
+    team_role_users,
+)
 from app.modules.hrms.interface import employee_briefs, employee_user_ids
 from app.modules.notifications.interface import notify
 from app.modules.projects.interface import project_exists
@@ -159,7 +164,8 @@ class WorkflowService:
             levels = await self.repo.levels(organization_id, project_id)
             if row is None or not any(lv.workflow_id == row.id for lv in levels):
                 raise UnprocessableError(
-                    "Add at least one approval level before making the workflow active."
+                    "Add at least one approval level before making the workflow active. Save it "
+                    "as a draft, add a level in Approval levels, then set it to Active."
                 )
 
     async def create_workflow(
@@ -189,6 +195,140 @@ class WorkflowService:
             await self.session.refresh(row)
             return (await self._workflow_outs(org, project_id, [row]))[0]
         raise ConflictError("The workflow could not be added. Try again.")
+
+    async def create_defaults(
+        self, auth: AuthContext, client: ClientInfo, project_id: uuid.UUID
+    ) -> s.ReadinessOut:
+        """Give billing batches and refunds an active workflow with one level, decided by the
+        Project Manager, where the project has none. A workflow that exists is left as it is."""
+        org = auth.organization_id
+        await self._check_project(org, project_id)
+        for _ in range(NUMBER_ATTEMPTS):
+            taken = {w.subject_type for w in await self.repo.workflows(org, project_id)}
+            missing = [kind for kind in c.DEFAULT_SUBJECTS if kind.value not in taken]
+            if missing:
+                try:
+                    await self._add_defaults(auth, client, project_id, missing)
+                    await self.session.commit()
+                except IntegrityError:
+                    # Someone added one of them, or the role, at the same moment: look again.
+                    await self.session.rollback()
+                    continue
+            return await self._readiness(org, project_id, created=set(missing))
+        raise ConflictError("The approval workflows could not be added. Try again.")
+
+    async def _add_defaults(
+        self,
+        auth: AuthContext,
+        client: ClientInfo,
+        project_id: uuid.UUID,
+        kinds: Sequence[c.SubjectType],
+    ) -> None:
+        org = auth.organization_id
+        role_id = await ensure_team_role(self.session, auth, client, project_id, c.DEFAULT_APPROVER)
+        for kind in kinds:
+            label = c.SUBJECT_LABELS[kind]
+            data = s.WorkflowIn(
+                name=f"{label} approval",
+                subject_type=kind,
+                source_module="Finance",
+                trigger_event=f"{label} submitted",
+                status=c.WorkflowStatus.ACTIVE,
+            )
+            flow = m.ApprovalWorkflow(
+                organization_id=org,
+                project_id=project_id,
+                number=await self.repo.next_number(m.ApprovalWorkflow, org, project_id),
+                **_plain(data),
+            )
+            await self.repo.add(flow)
+            await self._audit(
+                auth, client, "Added approval workflow", flow.name, "approval_workflow", flow.id
+            )
+            step = s.LevelIn(
+                workflow_id=flow.id,
+                level_order=1,
+                name=c.DEFAULT_APPROVER,
+                approver_role_id=role_id,
+            )
+            level = m.ApprovalLevel(organization_id=org, project_id=project_id, **_plain(step))
+            await self.repo.add(level)
+            await self._audit(
+                auth, client, "Added approval level", level.name, "approval_level", level.id
+            )
+
+    async def readiness(self, organization_id: uuid.UUID, project_id: uuid.UUID) -> s.ReadinessOut:
+        """Whether billing batches and refunds can be sent for approval, and if not, what to do."""
+        await self._check_project(organization_id, project_id)
+        return await self._readiness(organization_id, project_id, created=set())
+
+    async def _readiness(
+        self, organization_id: uuid.UUID, project_id: uuid.UUID, *, created: set[c.SubjectType]
+    ) -> s.ReadinessOut:
+        flows = {w.subject_type: w for w in await self.repo.workflows(organization_id, project_id)}
+        names = await team_role_names(self.session, organization_id, project_id)
+        items: list[s.ReadinessItem] = []
+        for kind, things in c.DEFAULT_SUBJECTS.items():
+            flow = flows.get(kind.value)
+            levels = await self._levels_of(organization_id, project_id, flow.id) if flow else []
+            approvers: list[str] = []
+            count = 0
+            if levels:
+                approvers = await self._approver_names(organization_id, levels[0], names)
+                count = len(await self._level_users(organization_id, project_id, levels[0]))
+            active = flow is not None and flow.status == c.WorkflowStatus.ACTIVE.value
+            items.append(
+                s.ReadinessItem(
+                    subject_type=kind,
+                    workflow_id=flow.id if flow else None,
+                    workflow_status=c.WorkflowStatus(flow.status) if flow else None,
+                    approver_roles=approvers,
+                    approver_count=count,
+                    ready=active and count > 0,
+                    message=self._readiness_message(things, flow, approvers, count),
+                    created=kind in created,
+                )
+            )
+        return s.ReadinessOut(items=items)
+
+    async def _approver_names(
+        self, organization_id: uuid.UUID, level: m.ApprovalLevel, names: dict[uuid.UUID, str]
+    ) -> list[str]:
+        held = [r for r in (level.approver_role_id, level.alternate_role_id) if r is not None]
+        found = [names.get(role_id, "?") for role_id in held]
+        person = level.alternate_employee_id
+        if person is not None:
+            briefs = await employee_briefs(self.session, organization_id, {person})
+            found += [brief.name for brief in briefs.values()]
+        return found
+
+    @staticmethod
+    def _readiness_message(
+        things: str, flow: m.ApprovalWorkflow | None, approvers: Sequence[str], count: int
+    ) -> str | None:
+        if flow is None:
+            return (
+                f"No approval workflow is set up for {things} yet. Add the default one, or make "
+                "your own in Workflow & Approvals."
+            )
+        if not approvers:
+            return (
+                f"{flow.name} has no approval levels. Add a level to it in Workflow & Approvals, "
+                "and make sure it is active."
+            )
+        if flow.status != c.WorkflowStatus.ACTIVE.value:
+            return f"{flow.name} is still a draft. Set it to active in Workflow & Approvals."
+        if count == 0:
+            return (
+                f"Nobody with a login can approve {things} yet. Add someone who has a login as "
+                f"{approvers[0]} in Project Team."
+            )
+        if count == 1:
+            return (
+                f"Only one person can approve {things}, and nobody can approve their own request. "
+                "If they also submit, add a second approver in Project Team."
+            )
+        return None
 
     async def _workflow(
         self, organization_id: uuid.UUID, project_id: uuid.UUID, workflow_id: uuid.UUID
@@ -583,12 +723,21 @@ class WorkflowService:
         data: s.RequestIn,
         *,
         commit: bool = True,
+        by_hand: bool = False,
     ) -> s.RequestOut:
         """``commit=False`` leaves the transaction to the caller, who saves the request together
-        with what it approves (planning records)."""
+        with what it approves (planning records). ``by_hand`` is a request sent from Workflow &
+        Approvals rather than by the module that owns the subject."""
         org = auth.organization_id
         await self._check_project(org, project_id)
         flow = await self._workflow(org, project_id, data.workflow_id)
+        if by_hand and flow.subject_type == c.SubjectType.PROJECT_ACTIVATION.value:
+            # Readiness checks every mandatory gate before it asks; a request sent by hand would
+            # skip that check and let the project be approved before it is ready.
+            raise UnprocessableError(
+                "Request the project's activation from Readiness & Activation. It checks that "
+                "every mandatory gate is clear before it asks for approval."
+            )
         if flow.status != c.WorkflowStatus.ACTIVE.value:
             raise UnprocessableError("This workflow is a draft. Make it active before using it.")
         levels = await self._levels_of(org, project_id, flow.id)

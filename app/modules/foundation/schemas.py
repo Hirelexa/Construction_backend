@@ -254,6 +254,9 @@ class LegalRecordOut(RegisterOut):
     expiry_date: date | None
     confidentiality: c.Confidentiality
     file_reference: str | None
+    document_name: str | None  # the uploaded file, if any
+    document_type: str | None
+    document_size: int | None
     observations: str | None
     approval_history: str | None
 
@@ -352,6 +355,9 @@ class ApprovalOut(RegisterOut):
     expiry_date: date | None
     liaison_officer: str | None
     supporting_documents: str | None
+    document_name: str | None  # the uploaded file, if any
+    document_type: str | None
+    document_size: int | None
     remarks: str | None
 
 
@@ -887,6 +893,9 @@ class TeamMemberOut(RegisterOut):
     reports_to_name: str | None = None
     # The employee's allocation over all the projects they are active on.
     total_allocation_percent: Decimal | None = None
+    # Whether they can act on the approvals of their role: they need a login, and that login
+    # needs access to this project to open it.
+    approval_access: Literal["ready", "no_login", "no_project_access"] | None = None
 
 
 class TeamResponsibilityIn(RegisterIn):

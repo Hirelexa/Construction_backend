@@ -484,6 +484,15 @@ class InventoryRepository:
             )
         )
 
+    async def bays_by_status(self, org: uuid.UUID, area_id: uuid.UUID) -> dict[str, int]:
+        """The bays of an area counted by status."""
+        rows = await self.session.execute(
+            select(ParkingSlot.status, func.count())
+            .where(ParkingSlot.organization_id == org, ParkingSlot.area_id == area_id)
+            .group_by(ParkingSlot.status)
+        )
+        return {status: int(count) for status, count in rows.all()}
+
     async def bays_by_level(self, org: uuid.UUID, area_id: uuid.UUID) -> tuple[dict[str, int], int]:
         """The bays of an area by level, and the highest bay number in use."""
         rows = await self.session.execute(

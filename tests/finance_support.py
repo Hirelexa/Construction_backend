@@ -74,6 +74,7 @@ class Fin:
         self.org = ""
         self.bookings: list[str] = []
         self.n = 0
+        self.receipts_account: str | None = None  # made when a receipt first needs one
 
     def path(self, tail: str) -> str:
         return f"/projects/{self.project}{tail}"
@@ -230,6 +231,11 @@ async def pay(
         "received_on": str(day or TODAY),
         **extra,
     }
+    if mode != "cash" and "bank_account_id" not in body:
+        # Anything but cash names the account it was paid into (the server refuses it otherwise).
+        if fin.receipts_account is None:
+            fin.receipts_account = (await account(api, fin, "Receipts"))["id"]
+        body["bank_account_id"] = fin.receipts_account
     if mode != "cash" and "reference" not in body:
         body["reference"] = reference or uuid.uuid4().hex[:12]
     if reference is not None:

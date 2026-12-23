@@ -17,7 +17,7 @@ Nothing is committed, pushed or deployed. Contract: `Bonsai_RC4_OpenAPI.json`, s
 | Area | Where | State |
 |---|---|---|
 | 61 operations, exact ids, status, permission, screens, typed errors | `app/modules/fpna/router.py` (generated from the contract by `scripts/generate_rc4.py`), `contract.py` (81 models) | all served |
-| Records (24 tables, row level security, immutable snapshots, 7 approval subjects) | migration 0125, `models.py` | up, down, up and the drift check clean |
+| Records (24 tables, row level security, immutable snapshots, 7 approval subjects) | migration 0125a, `models.py` | up, down, up and the drift check clean |
 | Calculators (allocation, schedules, utilization, closing balance) | `calc.py`, `tests/test_fpna_calc.py` | tested without a database |
 | S01-S06 budgets, 12 months, utilization, allocations | `svc_budget.py` | live |
 | S07-S09 carry, spread, transfer, reserve, defer, lapse, supplement; digest; apply once at final approval | `svc_move.py` | live |

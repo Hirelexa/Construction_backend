@@ -141,6 +141,22 @@ async def active_user_ids_for_accounts(
     return list((await session.scalars(statement)).all())
 
 
+async def accounts_of_users(
+    session: AsyncSession, organization_id: uuid.UUID, user_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """The account behind each active user of the organization (user id -> account id)."""
+    if not user_ids:
+        return {}
+    rows = await session.execute(
+        select(User.id, User.account_id).where(
+            User.organization_id == organization_id,
+            User.id.in_(user_ids),
+            User.status == "active",
+        )
+    )
+    return {user_id: account_id for user_id, account_id in rows}
+
+
 async def is_active_user(
     session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID
 ) -> bool:

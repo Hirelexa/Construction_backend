@@ -14,7 +14,7 @@
 ## Migration rename 0122 -> 0122a
 Two heads both called 0122 appeared when the deliverable-documents migration was merged. `rc3_extensions` is now
 `0122a` (file `20261221_1805_0122a_rc3_extensions.py`, down_revision `0122`), and `0123` follows it. The chain is
-linear: 0121, 0122, 0122a, 0123, 0124, 0125, 0126. The revision id is the only change; the body is unchanged.
+linear: 0121, 0122, 0122a, 0123, 0124, 0125, 0125a, 0126 (0125 repairs the old 0122 clash; RC4 is 0125a). The revision id is the only change; the body is unchanged.
 **Risk:** a database that already ran the old `0122` rc3 migration under that id is not recognised; this branch is unmerged,
 so only local databases are affected (stamp them to `0122a`). Upgrade, downgrade and `alembic check` were run on a scratch database.
 

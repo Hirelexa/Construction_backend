@@ -7,8 +7,10 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.auth.dependencies import AuthContext, ClientInfo, record_audit
+from app.modules.foundation.models import TeamRole
 from app.modules.foundation.repository import FoundationRepository
-from app.modules.foundation.schemas import FoundationSummary
+from app.modules.foundation.schemas import FoundationSummary, TeamRoleIn
 from app.modules.foundation.service import FoundationService
 from app.modules.hrms.interface import employee_user_ids
 
@@ -44,6 +46,37 @@ async def team_role_users(
         if employee_id in logins:
             found[role_id].add(logins[employee_id])
     return found
+
+
+async def ensure_team_role(
+    session: AsyncSession,
+    auth: AuthContext,
+    client: ClientInfo,
+    project_id: uuid.UUID,
+    name: str,
+) -> uuid.UUID:
+    """The project's team role with this name (any letter case), added and audited like one from
+    Project Team when there is none. No commit: the caller saves it with what needs the role. The
+    caller has checked the project, and handles the ``IntegrityError`` of two adding it at once."""
+    data = TeamRoleIn(name=name)
+    repo = FoundationRepository(session)
+    roles = await repo.team_roles(auth.organization_id, project_id)
+    same = [r for r in roles if r.name.strip().lower() == data.name.lower()]
+    if same:
+        return min(same, key=lambda r: (r.created_at, r.id)).id
+    row = TeamRole(organization_id=auth.organization_id, project_id=project_id, **data.model_dump())
+    await repo.add(row)
+    await record_audit(
+        session,
+        auth,
+        client,
+        category="Organization",
+        action="Added team role",
+        detail=row.name,
+        target_type="team",
+        target_id=row.id,
+    )
+    return row.id
 
 
 async def foundation_summary(

@@ -421,6 +421,13 @@ class PaymentSubmission(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text("payment_id IS NOT NULL"),
         ),
         Index("ix_payment_submissions_project", "project_id", "created_at", "id"),
+        # One bank line clears one receipt.
+        Index(
+            "uq_payment_submissions_bank_line",
+            "bank_transaction_id",
+            unique=True,
+            postgresql_where=text("bank_transaction_id IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -565,6 +572,13 @@ class RefundRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(f"status IN ({_sql(REFUND_STATES)})", name="status"),
         CheckConstraint("amount > 0 AND version >= 1", name="valid"),
         Index("ix_refund_requests_project", "project_id", "created_at", "id"),
+        # One bank line backs one refund.
+        Index(
+            "uq_refund_requests_bank_line",
+            "bank_transaction_id",
+            unique=True,
+            postgresql_where=text("bank_transaction_id IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = _org()
@@ -578,5 +592,7 @@ class RefundRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(12), server_default="requested", default="requested")
     evidence_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     bank_transaction_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # The day the refund was paid; updated_at moves when it is reconciled, so it cannot say this.
+    settled_on: Mapped[date | None] = mapped_column(Date)
     approval_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     created_by: Mapped[uuid.UUID | None] = _user()
