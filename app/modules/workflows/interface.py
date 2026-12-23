@@ -177,6 +177,7 @@ __all__ = [
     "SubjectType",
     "decide_request",
     "escalate_overdue",
+    "independent_approver_exists",
     "latest_request",
     "request_status",
     "submit_request",
@@ -185,3 +186,54 @@ __all__ = [
     "workflow_id_for",
     "workflow_summary",
 ]
+
+
+async def may_decide(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    request_id: uuid.UUID,
+    actor_id: uuid.UUID,
+) -> bool:
+    """Whether this person could decide the request now, by the same rules ``decide`` applies: it is
+    pending, they did not submit it and they hold the role of its current level. Reads only."""
+    from app.modules.workflows.service import WorkflowService
+
+    service = WorkflowService(session)
+    try:
+        row = await service._request(organization_id, project_id, request_id)
+        if row.status != "pending" or row.current_level is None or row.submitted_by == actor_id:
+            return False
+        flow = await service._workflow(organization_id, project_id, row.workflow_id)
+        levels = await service._levels_of(organization_id, project_id, flow.id)
+        level = next((lv for lv in levels if lv.level_order == row.current_level), None)
+        if level is None:
+            return False
+        return actor_id in await service._level_users(organization_id, project_id, level)
+    except Exception:
+        return False
+
+
+async def independent_approver_exists(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    subject_type: SubjectType,
+    submitter_id: uuid.UUID,
+) -> bool:
+    """Whether every level of the project's workflow for this kind of request has someone other
+    than the submitter who could decide it (a request nobody independent can approve would wait
+    forever). True when the project has no such workflow: that is reported where it is used."""
+    from app.modules.workflows.service import WorkflowService
+
+    flow_id = await workflow_id_for(session, organization_id, project_id, subject_type)
+    if flow_id is None:
+        return True
+    service = WorkflowService(session)
+    levels = await service._levels_of(organization_id, project_id, flow_id)
+    for level in levels:
+        users = set(await service._level_users(organization_id, project_id, level))
+        users.discard(submitter_id)
+        if not users:
+            return False
+    return True

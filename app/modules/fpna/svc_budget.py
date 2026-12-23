@@ -16,6 +16,7 @@ from sqlalchemy import func, select, text
 from app.core.errors import NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.fpna import calc
+from app.modules.fpna import policy as pol
 from app.modules.fpna.base import Rc4Base, Stored, register, source
 from app.modules.fpna.contract import (
     Rc4Bucket,
@@ -51,15 +52,30 @@ LIVE = ("draft", "submitted", "returned", "approved", "active")
 SOURCE = "fpna_plan"
 
 
-def allowed_actions(status: str, can_act: bool) -> list[str]:
-    if not can_act:
-        return []
-    return {
-        "draft": ["submit", "cancel"],
-        "returned": ["submit", "cancel"],
-        "submitted": ["approve", "return", "reject", "cancel"],
-        "approved": ["activate"],
-    }.get(status, [])
+def allowed_actions(
+    status: str,
+    can_act: bool,
+    *,
+    can_submit: bool = False,
+    submitted_by: uuid.UUID | None = None,
+    actor: uuid.UUID | None = None,
+) -> list[str]:
+    """What this person may do to the record now, the same rules the action route enforces: preparing
+    is not sending (``can_submit`` or ``can_act``), deciding needs ``can_act`` and never the person who
+    sent it, and a sent record is withdrawn by whoever sent it or by a decider."""
+    maker = can_act or can_submit
+    own = submitted_by is not None and submitted_by == actor
+    out: list[str] = []
+    if status in ("draft", "returned"):
+        out = ["submit", "cancel"] if maker else []
+    elif status == "submitted":
+        if can_act and not own:
+            out += ["approve", "return", "reject"]
+        if (maker and own) or can_act:
+            out.append("cancel")
+    elif status == "approved" and can_act:
+        out = ["activate"]
+    return out
 
 
 async def fiscal_start_month(
@@ -95,6 +111,13 @@ class BudgetMixin(Rc4Base):
         row = await self.session.scalar(stmt.with_for_update() if lock else stmt)
         if row is None:
             raise NotFoundError("Budget not found.")
+        allowed = await self.dept_scope(caller, project_id)
+        if allowed is not None and await self.session.scalar(
+            select(func.count())
+            .select_from(FpnaPlanLine)
+            .where(FpnaPlanLine.plan_id == row.id, FpnaPlanLine.department_id.notin_(allowed))
+        ):
+            raise NotFoundError("Budget not found.")  # a budget with another department's lines
         return row
 
     async def plan_lines(
@@ -158,7 +181,13 @@ class BudgetMixin(Rc4Base):
             total=calc.text(row.total),
             previous_id=row.previous_id,
             revision_reason=row.revision_reason,
-            actions=allowed_actions(row.status, caller.can("fpna_budget:act")),
+            actions=allowed_actions(
+                row.status,
+                caller.can("fpna_budget:act"),
+                can_submit=caller.can("fpna_budget:submit"),
+                submitted_by=row.submitted_by,
+                actor=caller.context.actor_id,
+            ),
         )
 
     # --- validation -------------------------------------------------------------------------------
@@ -327,6 +356,9 @@ class BudgetMixin(Rc4Base):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc4Preview]:
+            await self.guard_departments(
+                caller, project_id, [ln.dimensions.department_id for ln in body.lines]
+            )
             normalized, warnings, _ = await self.normalize(caller, project_id, body)
             total = sum((calc.dec(x.annual) for x in normalized.lines), Decimal(0))
             payload = normalized.model_dump(mode="json")
@@ -381,6 +413,9 @@ class BudgetMixin(Rc4Base):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc4Plan]:
+            await self.guard_departments(
+                caller, project_id, [ln.dimensions.department_id for ln in body.data.lines]
+            )
             normalized, _, slots_all = await self.normalize(caller, project_id, body.data)
             # The digest binds this exact normalized input, so a changed body is refused, not saved.
             await self.use_preview(
@@ -448,6 +483,16 @@ class BudgetMixin(Rc4Base):
         )
         if status:
             stmt = stmt.where(FpnaPlan.status == status)
+        allowed = await self.dept_scope(caller, project_id)
+        if allowed is not None:
+            stmt = stmt.where(
+                ~select(FpnaPlanLine.id)
+                .where(
+                    FpnaPlanLine.plan_id == FpnaPlan.id,
+                    FpnaPlanLine.department_id.notin_(allowed),
+                )
+                .exists()
+            )
         rows = list(
             await self.session.scalars(
                 self.keyset(stmt, FpnaPlan.created_at, FpnaPlan.id, cursor, limit)
@@ -506,6 +551,9 @@ class BudgetMixin(Rc4Base):
                 )
             if body.data.fiscal_start != prior.fiscal_start:
                 raise UnprocessableError("A revision stays in the same fiscal year.")
+            await self.guard_departments(
+                caller, project_id, [ln.dimensions.department_id for ln in body.data.lines]
+            )
             normalized, _, slots_all = await self.normalize(
                 caller, project_id, body.data, own_plan=prior.id
             )
@@ -571,6 +619,7 @@ class BudgetMixin(Rc4Base):
                 action_kind="fpna_budget_review", reference=f"Budget {row.name} {row.fiscal_start:%Y}"[:160],
                 needs_activation=True, locked_months=self._plan_months,
                 submit_keys=("fpna_budget:submit", "fpna_budget:act"), decide_key="fpna_budget:act",
+                policy=await pol.for_plan(self.session, row) if body.action == "submit" else None,
             )  # fmt: skip
             return 200, await self.plan_dto(caller, row)
 
@@ -812,6 +861,21 @@ class BudgetMixin(Rc4Base):
             for p in await self.session.scalars(stmt.order_by(FpnaPlan.fiscal_start, FpnaPlan.id))
             if calc.add_months(p.fiscal_start, 12) > start and p.fiscal_start <= end
         ]
+        allowed = await self.dept_scope(caller, project_ids[0])
+        if allowed is not None and rows:
+            # The same rule as the budget register: a budget with another department's lines is not
+            # theirs, so the dashboard and the use of budget never count it either.
+            foreign = set(
+                await self.session.scalars(
+                    select(FpnaPlanLine.plan_id)
+                    .where(
+                        FpnaPlanLine.plan_id.in_([p.id for p in rows]),
+                        FpnaPlanLine.department_id.notin_(allowed),
+                    )
+                    .distinct()
+                )
+            )
+            rows = [p for p in rows if p.id not in foreign]
         if plan_id is not None and not rows:
             raise NotFoundError("Budget not found.")
         return rows
@@ -840,9 +904,11 @@ class BudgetMixin(Rc4Base):
                 months,
                 min(as_of, date.today()) if end > date.today() else end,
             )
+        limit_to = await self.dept_scope(caller, project_id)
         keep = [
             r for r in rows
-            if (department_id is None or r[1].department_id == department_id)
+            if (limit_to is None or r[1].department_id in limit_to)
+            and (department_id is None or r[1].department_id == department_id)
             and (cost_center_id is None or r[1].cost_center_id == cost_center_id)
             and (category_id is None or r[1].category_id == category_id)
             and (campaign_id is None or r[1].campaign_id == campaign_id)

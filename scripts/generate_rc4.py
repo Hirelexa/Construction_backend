@@ -29,6 +29,7 @@ PREFIX = "/api/v1/projects/{project_id}/fpna"
 ANY_OF = {
     "rc4ActBudget": ("fpna_budget:submit", "fpna_budget:act"),
     "rc4ActAdjustment": ("fpna_transfer:submit", "fpna_transfer:act"),
+    "rc4ActMatch": ("fpna_bank:submit", "fpna_bank:act"),
 }
 KEYWORDS = {"class", "from", "import", "global", "in", "is", "not", "or", "and", "lambda"}
 
@@ -166,6 +167,7 @@ for path, item in doc["paths"].items():
         ops.append((path, method, op["operationId"], op))
 models: set[str] = {"Rc4Error"}
 perms: set[str] = set()
+gates: dict[str, tuple[str, ...]] = {}
 body: list[str] = []
 
 
@@ -249,8 +251,9 @@ for path, method, op_id, op in sorted(ops, key=lambda x: (x[0], x[1])):
         sig.append(
             'idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)]'
         )
-    gate = f"GATES_ANY[{op_id!r}]" if op_id in ANY_OF else f"GATES[{perm!r}]"
+    gate = f"GATE[{op_id!r}]"
     sig.append(f"caller: Annotated[ModuleCaller, {gate}]")
+    gates[op_id] = ANY_OF.get(op_id) or (perm,)
     sig.append("service: Service")
     sig = [s for s in sig if "= " not in s] + [s for s in sig if "= " in s]
     errors = {int(c): d["description"] for c, d in op["responses"].items() if not c.startswith("2")}
@@ -291,19 +294,17 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse
 
 from app.api.deps import SessionDep
-from app.modules.auth.dependencies import ModuleCaller, require_module_caller
+from app.modules.auth.dependencies import ModuleCaller
 from app.modules.fpna.contract import (
     {("," + chr(10) + "    ").join(sorted(models))},
 )
+from app.modules.fpna.scope import scoped_gate
 from app.modules.fpna.service import Rc4Service
 from app.modules.planhub.interface import respond
 
 router = APIRouter(prefix="/projects/{{project_id}}/fpna")
-GATES = {{
-    {("," + chr(10) + "    ").join(f"{p!r}: require_module_caller('crm', {p!r})" for p in sorted(perms))},
-}}
-GATES_ANY = {{
-    {("," + chr(10) + "    ").join(f"{k!r}: require_module_caller('crm', {', '.join(repr(x) for x in v)}, any_of=True)" for k, v in sorted(ANY_OF.items()))}
+GATE = {{
+    {("," + chr(10) + "    ").join(f"{k!r}: scoped_gate({k!r}, {', '.join(repr(x) for x in v)}{', any_of=True' if len(v) > 1 else ''})" for k, v in sorted(gates.items()))}
 }}
 DESCRIPTIONS = {{
     400: "Malformed",

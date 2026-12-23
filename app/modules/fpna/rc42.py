@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select, text
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.fpna import calc
+from app.modules.fpna import policy as pol
 from app.modules.fpna.base import register
 from app.modules.fpna.contract import Rc4Decision, Rc4MatchInput, Rc4MatchPart
 from app.modules.fpna.errors import InvalidTransitionError
@@ -595,6 +596,7 @@ class TransferMixin(SetupMixin):
                 caller, project_id, row, body, source_type=SOURCE, subject=SubjectType.FPNA_TRANSFER,
                 action_kind="fpna_transfer_review", reference=f"Transfer {row.reference}"[:160],
                 needs_activation=False, locked_months=months,
+                policy=pol.for_transfer(row) if body.action == "submit" else None,
             )  # fmt: skip
             return 200, await self.transfer_dto(row)
 

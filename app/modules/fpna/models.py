@@ -463,6 +463,9 @@ class FpnaCash(Rc4Row):
     due_on: Mapped[date | None] = mapped_column(Date)
     cleared_on: Mapped[date | None] = mapped_column(Date)
     forecast_on: Mapped[date | None] = mapped_column(Date)
+    planned_on: Mapped[date | None] = mapped_column(
+        Date
+    )  # the original planned date, never rewritten
     dimensions: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     bank_ref: Mapped[str | None] = mapped_column(String(100))
     digest: Mapped[str] = mapped_column(String(64))
@@ -497,6 +500,9 @@ class FpnaMatch(Rc4Row):
     reason: Mapped[str] = mapped_column(String(1000))
     reversal_of: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    owner_id: Mapped[uuid.UUID | None] = (
+        _user()
+    )  # who may correct it (set at creation, moved by a supervisor)
     created_by: Mapped[uuid.UUID | None] = _user()
     submitted_by: Mapped[uuid.UUID | None] = _user()
 
@@ -565,6 +571,8 @@ class FpnaJob(Rc4Row):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     requested_by: Mapped[uuid.UUID | None] = _user()
+    trigger: Mapped[str] = mapped_column(String(14), server_default="manual", default="manual")
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class FpnaForecast(Rc4Row):
@@ -743,6 +751,9 @@ class FpnaExportFile(Rc4Row):
     report: Mapped[str] = mapped_column(String(20))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     requested_by: Mapped[uuid.UUID | None] = _user()
+    scope: Mapped[str | None] = mapped_column(String(12))
+    format: Mapped[str | None] = mapped_column(String(4))
+    view_grant: Mapped[str | None] = mapped_column(String(60))  # the grant the report itself needs
 
 
 class FpnaPreview(Rc4Row):
@@ -819,3 +830,279 @@ class FpnaTransfer(Rc4Row):
     reversed_by: Mapped[uuid.UUID | None] = _user()
     reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reversal_reason: Mapped[str | None] = mapped_column(String(1000))
+
+
+class FpnaDepartmentScope(Rc4Row):
+    """A person limited to some departments of the budget (optionally on one project only). A person with
+    no row here is not limited; a person with the ``fpna_access:all_departments`` grant is never limited.
+    The department and the person must belong to the organization; the project, when given, too."""
+
+    __tablename__ = "fpna_department_scopes"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "department_id",
+            "project_id",
+            name="uq_fpna_department_scopes_grant",
+            postgresql_nulls_not_distinct=True,
+        ),
+        ForeignKeyConstraint(
+            ["department_id", "organization_id"],
+            ["departments.id", "departments.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_department_scopes_department_id_departments",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "organization_id"],
+            ["projects.id", "projects.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_department_scopes_project_id_projects",
+        ),
+        Index("ix_fpna_department_scopes_user", "organization_id", "user_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    department_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaMatchHistory(Rc4Row):
+    """The history of a bank match, append-only: who prepared, corrected, handed over, sent and decided
+    it, and why. A row is never changed or removed (a trigger refuses it). It is also what keeps a person
+    who touched a match from deciding it."""
+
+    __tablename__ = "fpna_match_history"
+    __table_args__ = (
+        _project("fpna_match_history"),
+        CheckConstraint(
+            "action IN ('created', 'corrected', 'assigned', 'submitted', 'withdrawn', 'approved',"
+            " 'returned', 'rejected')",
+            name="action",
+        ),
+        Index("ix_fpna_match_history_match", "match_id", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    match_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    match_version: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(12))
+    actor_id: Mapped[uuid.UUID | None] = _user()
+    to_owner_id: Mapped[uuid.UUID | None] = _user()
+    reason: Mapped[str | None] = mapped_column(String(1000))
+
+
+POLICY_TYPES = (
+    "budget_create", "budget_revise", "budget_movement", "carry_forward", "redistribution",
+    "interdepartmental_transfer", "inter_project_transfer", "bank_reconciliation_exception",
+    "loan_facility", "loan_drawdown", "prepayment", "financing_adjustment",
+)  # fmt: skip
+
+
+class FpnaGrantProvenance(Rc4Row):
+    """Which role grants a migration wrote, so a rollback removes only those and never a grant that was
+    given independently."""
+
+    __tablename__ = "fpna_access_grant_provenance"
+    __table_args__ = (
+        UniqueConstraint("role_id", "permission", "origin", name="uq_fpna_grant_prov"),
+    )
+
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("module_roles.id", ondelete="CASCADE")
+    )
+    permission: Mapped[str] = mapped_column(String(80))
+    origin: Mapped[str] = mapped_column(String(40))
+
+
+class FpnaCollectionRevision(Rc4Row):
+    """Every time the expected date of an outstanding collection moved, and why; the original date stays
+    in ``fpna_cash.planned_on``."""
+
+    __tablename__ = "fpna_collection_revisions"
+    __table_args__ = (Index("ix_fpna_collection_revisions_cash", "cash_id", "created_at", "id"),)
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    cash_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("fpna_cash.id", ondelete="CASCADE"))
+    expected_on: Mapped[date] = mapped_column(Date)
+    reason: Mapped[str] = mapped_column(String(300))
+
+
+class FpnaApprovalPolicy(Rc4Row):
+    """An approval limit as data: which transaction, how much, who approves, in what order. A change is a
+    new version; an active version is never edited, and a request keeps the version it was sent under."""
+
+    __tablename__ = "fpna_approval_policies"
+    __table_args__ = (
+        CheckConstraint(_in("status", ("draft", "active", "retired", "superseded")), name="status"),
+        CheckConstraint(_in("transaction_type", POLICY_TYPES), name="transaction_type"),
+        CheckConstraint("mode IN ('sequential', 'parallel')", name="mode"),
+        CheckConstraint(
+            "min_amount >= 0 AND (max_amount IS NULL OR max_amount > min_amount)", name="band"
+        ),
+        CheckConstraint("required_count >= 1", name="required_count"),
+        UniqueConstraint("policy_key", "version", name="uq_fpna_approval_policies_version"),
+        Index("ix_fpna_approval_policies_lookup", "organization_id", "transaction_type", "status"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    policy_key: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(12), default="draft")
+    name: Mapped[str] = mapped_column(String(120))
+    transaction_type: Mapped[str] = mapped_column(String(40))
+    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    department_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    currency: Mapped[str] = mapped_column(String(3), default="INR")
+    min_amount: Mapped[Decimal] = _money()
+    max_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    mode: Mapped[str] = mapped_column(String(12), default="sequential")
+    required_count: Mapped[int] = mapped_column(Integer, default=1)
+    levels: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    escalation: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    delegation_allowed: Mapped[bool] = mapped_column(Boolean, default=False)
+    effective_from: Mapped[date] = mapped_column(Date)
+    expires_on: Mapped[date | None] = mapped_column(Date)
+    reason: Mapped[str] = mapped_column(String(1000))
+    created_by: Mapped[uuid.UUID | None] = _user()
+    edited_by: Mapped[uuid.UUID | None] = _user()
+    activated_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaPolicyBinding(Rc4Row):
+    """The policy version a request was sent under, and the approvals it has collected so far."""
+
+    __tablename__ = "fpna_policy_bindings"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_type", "source_id", "source_version", name="uq_fpna_policy_bindings_source"
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    source_type: Mapped[str] = mapped_column(String(30))
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    source_version: Mapped[int] = mapped_column(Integer)
+    policy_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("fpna_approval_policies.id", ondelete="RESTRICT")
+    )
+    policy_version: Mapped[int] = mapped_column(Integer)
+    amount: Mapped[Decimal] = _money()
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    approvals: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FpnaAccessRequest(Rc4Row):
+    """A request to give a person a department on every project; decided by someone else."""
+
+    __tablename__ = "fpna_access_requests"
+    __table_args__ = (
+        CheckConstraint(
+            _in("status", ("pending", "approved", "rejected", "cancelled")), name="status"
+        ),
+        Index("ix_fpna_access_requests_org", "organization_id", "status", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
+    department_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    status: Mapped[str] = mapped_column(String(10), default="pending")
+    reason: Mapped[str] = mapped_column(String(1000))
+    requested_by: Mapped[uuid.UUID | None] = _user()
+    decided_by: Mapped[uuid.UUID | None] = _user()
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_reason: Mapped[str | None] = mapped_column(String(1000))
+
+
+class FpnaBudgetPolicy(Rc4Row):
+    """What may be done with unused budget: which actions, caps, expiry, categories and periods."""
+
+    __tablename__ = "fpna_budget_policies"
+    __table_args__ = (
+        CheckConstraint(_in("status", ("draft", "active", "retired")), name="status"),
+        Index("ix_fpna_budget_policies_org", "organization_id", "status"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(10), default="draft")
+    name: Mapped[str] = mapped_column(String(120))
+    project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    department_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    eligible_category_ids: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    actions_allowed: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    carry_cap_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    carry_cap_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    expiry_months: Mapped[int | None] = mapped_column(Integer)
+    same_year_only: Mapped[bool] = mapped_column(Boolean, default=True)
+    max_months_ahead: Mapped[int | None] = mapped_column(Integer)
+    effective_from: Mapped[date] = mapped_column(Date)
+    expires_on: Mapped[date | None] = mapped_column(Date)
+    reason: Mapped[str] = mapped_column(String(1000))
+    created_by: Mapped[uuid.UUID | None] = _user()
+    edited_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaBudgetRecommendation(Rc4Row):
+    """Something worth a person's attention about a budget, with the figures behind it. It never moves
+    money; converting it makes a draft request."""
+
+    __tablename__ = "fpna_budget_recommendations"
+    __table_args__ = (
+        _project("fpna_budget_recommendations"),
+        CheckConstraint(
+            _in("status", ("open", "converted", "dismissed", "expired")), name="status"
+        ),
+        UniqueConstraint("dedupe_key", name="uq_fpna_budget_recommendations_dedupe"),
+        Index("ix_fpna_budget_recommendations_project", "project_id", "status", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    kind: Mapped[str] = mapped_column(String(20))
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    department_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    month: Mapped[date] = mapped_column(Date)
+    amount: Mapped[Decimal] = _money()
+    suggested_action: Mapped[str] = mapped_column(String(20))
+    explanation: Mapped[str] = mapped_column(String(1000))
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    assigned_role: Mapped[str] = mapped_column(String(60))
+    status: Mapped[str] = mapped_column(String(10), default="open")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    linked_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    dedupe_key: Mapped[str] = mapped_column(String(160))
+
+
+class FpnaAutomationRun(Rc4Row):
+    """One run of one automation rule for one period: what it created and what it skipped as a duplicate."""
+
+    __tablename__ = "fpna_automation_runs"
+    __table_args__ = (
+        CheckConstraint(_in("status", ("succeeded", "failed", "skipped")), name="status"),
+        UniqueConstraint(
+            "organization_id", "project_id", "rule", "period", name="uq_fpna_automation_period"
+        ),
+        Index("ix_fpna_automation_runs_org", "organization_id", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    rule: Mapped[str] = mapped_column(String(30))
+    period: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(10), default="succeeded")
+    created_count: Mapped[int] = mapped_column(Integer, default=0)
+    duplicates_skipped: Mapped[int] = mapped_column(Integer, default=0)
+    attempts: Mapped[int] = mapped_column(Integer, default=1)
+    error: Mapped[str | None] = mapped_column(String(500))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

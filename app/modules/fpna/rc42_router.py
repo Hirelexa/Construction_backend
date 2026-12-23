@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse
 
 from app.api.deps import SessionDep
-from app.modules.auth.dependencies import ModuleCaller, require_module_caller
+from app.modules.auth.dependencies import ModuleCaller
 from app.modules.fpna.contract import Rc4Decision, Rc4Error
 from app.modules.fpna.rc42 import (
     Rc42Comparison,
@@ -23,12 +23,13 @@ from app.modules.fpna.rc42 import (
     Rc42TransferInput,
     Rc42TransferPage,
 )
+from app.modules.fpna.scope import scoped_gate
 from app.modules.fpna.service import Rc4Service
 from app.modules.planhub.interface import respond
 
 router = APIRouter(prefix="/projects/{project_id}/fpna", tags=["rc4_2"])
 GATES = {
-    p: require_module_caller("crm", p)
+    p: scoped_gate("closed", p)
     for p in (
         "fpna_fundtransfer:view",
         "fpna_fundtransfer:create",

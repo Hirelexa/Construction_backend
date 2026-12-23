@@ -12,7 +12,7 @@ import uuid
 import zipfile
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -180,6 +180,24 @@ class PlanningFiles:
             raise NotFoundError("File not found.")
         return row
 
+    @staticmethod
+    def _check_export_access(
+        caller: ModuleCaller, export: Any, uploaded_by: uuid.UUID | None
+    ) -> None:
+        """The creator's own export is read while their access still covers it: the export grant,
+        the grant of the report itself and, for a person limited to departments, only the reports
+        and the project scope a limited person may prepare. Anyone else also needs the download
+        grant."""
+        mine = caller.context.actor_id in (export.requested_by, uploaded_by)
+        if not mine and not caller.can("planning:download"):
+            raise ForbiddenError
+        if export.view_grant and not caller.can(export.view_grant):
+            raise ForbiddenError("You no longer hold the grant this report needs.")
+        if not caller.can("fpna_access:all_departments") and (
+            export.scope not in (None, "project") or export.report not in ("budget", "cash")
+        ):
+            raise ForbiddenError("That file covers more than your departments.")
+
     async def download(
         self, caller: ModuleCaller, project_id: uuid.UUID, document_id: uuid.UUID
     ) -> tuple[PlanningFile, AsyncIterator[bytes]]:
@@ -189,12 +207,14 @@ class PlanningFiles:
         row = await self._row(org, project_id, document_id)
         needed = READ_PERMISSION[row.purpose]
         if row.purpose == "export":
-            # A financial planning export is read with its own grant and only until it expires.
+            # A financial planning export is read with its own grant, only until it expires, and
+            # its creator may read it while still authorized. Everyone else needs the download
+            # grant too.
             limit = (
                 await self.session.execute(
                     text(
-                        "SELECT expires_at FROM fpna_export_files"
-                        " WHERE document_id = :d AND organization_id = :o"
+                        "SELECT expires_at, requested_by, report, scope, view_grant"
+                        " FROM fpna_export_files WHERE document_id = :d AND organization_id = :o"
                     ),
                     {"d": row.id, "o": org},
                 )
@@ -203,6 +223,9 @@ class PlanningFiles:
                 needed = "fpna_report:export"
                 if limit.expires_at < datetime.now(UTC):
                     raise NotFoundError("The file is no longer available.")
+                self._check_export_access(caller, limit, row.uploaded_by)
+        elif not caller.can("planning:download"):
+            raise ForbiddenError  # only an export has a download of its own
         if not caller.can(needed):
             raise ForbiddenError
         if row.scan_status != "clean":

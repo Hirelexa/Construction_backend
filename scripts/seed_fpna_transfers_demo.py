@@ -32,8 +32,6 @@ GRANTS = {
     "Project manager": ("view", "create", "act", "record", "reverse"),
     "Finance": ("view", "act", "record", "reverse"),
     "Accounts": ("view", "create", "record"),
-    "Marketing": ("view",),
-    "Viewer": ("view",),
 }
 
 

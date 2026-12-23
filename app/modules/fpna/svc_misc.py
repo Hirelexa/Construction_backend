@@ -71,6 +71,7 @@ FPNA_SOURCES = (
     "fpna_facility",
     "fpna_debt_event",
     "fpna_match",
+    "fpna_transfer",
     CLOSURE,
     REOPEN,
 )
@@ -187,12 +188,25 @@ class MiscMixin(InsightMixin):
             "user": "SELECT id, name AS label, NULL::uuid AS pid, true AS active FROM users WHERE organization_id = :o",
             "project": "SELECT id, name AS label, id AS pid, true AS active FROM projects WHERE organization_id = :o",
         }[kind]
-        if (
-            kind == "user"
-            and not caller.can("fpna_budget:edit")
-            and not caller.can("fpna_transfer:create")
+        # A person's name (id and label only, nothing else) is offered to whoever has to choose a
+        # person in a planning workflow: to prepare a budget or a transfer, to manage department
+        # access, or to hand a bank match to someone (a read-only holder of the setup view is not one). It is not the employee directory.
+        if kind == "user" and not any(
+            caller.can(k)
+            for k in (
+                "fpna_budget:edit",
+                "fpna_transfer:create",
+                "fpna_setup:manage",
+                "fpna_bank:assign",
+            )
         ):
             raise ForbiddenError
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None:
+            if kind in ("bank_account", "lender", "opening_source"):
+                raise ForbiddenError("Treasury lists are for people who see every department.")
+            if kind == "department":
+                sql = f"SELECT * FROM ({sql}) d WHERE id = ANY(CAST(:allowed AS uuid[]))"
         after = decode_cursor(cursor, 1)
         params: dict[str, Any] = {
             "o": org,
@@ -200,6 +214,7 @@ class MiscMixin(InsightMixin):
             "n": limit + 1,
             "q": f"%{search}%" if search else None,
             "a": uuid.UUID(after[0]) if after else None,
+            "allowed": [str(d) for d in limit_to] if limit_to is not None else [],
         }
         rows = (
             await self.session.execute(
@@ -235,6 +250,9 @@ class MiscMixin(InsightMixin):
         campaign_id: uuid.UUID | None = None,
     ) -> Rc4Overview:
         projects = await self.scope_projects(caller, project_id, scope)
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None and scope != "project":
+            raise ForbiddenError("The organization view covers every department.")
         approved = consumed = committed = Decimal(0)
         any_plan = False
         months = {
@@ -249,7 +267,8 @@ class MiscMixin(InsightMixin):
                 pid, caller.organization_id, plans, months, min(as_of, date.today())
             ):
                 if (
-                    (department_id and ln.department_id != department_id)
+                    (limit_to is not None and ln.department_id not in limit_to)
+                    or (department_id and ln.department_id != department_id)
                     or (cost_center_id and ln.cost_center_id != cost_center_id)
                     or (category_id and ln.category_id != category_id)
                     or (campaign_id and ln.campaign_id != campaign_id)
@@ -270,11 +289,12 @@ class MiscMixin(InsightMixin):
             ),
             {"p": projects, "a": start, "z": end},
         )
+        internal = list(await self.internal_transfer_legs(projects))
         actual_out = await self.session.scalar(
             text(
-                "SELECT coalesce(sum(amount), 0) FROM fpna_cash WHERE project_id = ANY(:p) AND direction = 'out' AND stage = 'cleared' AND cleared_on BETWEEN :a AND :z"
+                "SELECT coalesce(sum(amount), 0) FROM fpna_cash WHERE project_id = ANY(:p) AND direction = 'out' AND stage = 'cleared' AND cleared_on BETWEEN :a AND :z AND NOT (id = ANY(:x))"
             ),
-            {"p": projects, "a": start, "z": end},
+            {"p": projects, "a": start, "z": end, "x": internal},
         )
         latest = await self.session.scalar(
             select(FpnaForecast.id)
@@ -282,11 +302,15 @@ class MiscMixin(InsightMixin):
             .order_by(FpnaForecast.created_at.desc())
             .limit(1)
         )
+        if limit_to is not None:  # money that is not one department's is not theirs to see
+            collected = financing = actual_out = None
+            latest = None
         return Rc4Overview(
             as_of=as_of, scope=scope, currency="INR",
             approved=calc.text(approved) if any_plan else None, consumed=calc.text(consumed) if any_plan else None, committed=calc.text(committed) if any_plan else None,
-            collected=calc.text(Decimal(collected or 0)), recognized_revenue=None, financing_received=calc.text(Decimal(financing or 0)),
-            actual_out=calc.text(Decimal(actual_out or 0)), cleared_balance=None, forecast_id=latest, coverage=await self.feeds(project_id, caller.organization_id),
+            collected=None if collected is None else calc.text(Decimal(collected or 0)), recognized_revenue=None,
+            financing_received=None if financing is None else calc.text(Decimal(financing or 0)),
+            actual_out=None if actual_out is None else calc.text(Decimal(actual_out or 0)), cleared_balance=None, forecast_id=latest, coverage=await self.feeds(project_id, caller.organization_id),
         )  # fmt: skip
 
     # --- close ------------------------------------------------------------------------------------
@@ -609,6 +633,23 @@ class MiscMixin(InsightMixin):
                 },
             )
         ).all()
+        limit_to = await self.dept_scope(caller, project_id)
+        if (
+            limit_to is not None
+        ):  # a limited person sees the decisions about their own departments only
+            kept = []
+            for r in rows:
+                try:
+                    if r.source_type == "fpna_plan":
+                        await self._plan(caller, project_id, r.source_id)
+                    elif r.source_type == "fpna_adjustment":
+                        await self._adj(caller, project_id, r.source_id)
+                    else:
+                        continue
+                except NotFoundError:
+                    continue
+                kept.append(r)
+            rows = kept
         page = rows[:limit]
         need = {
             "fpna_plan": "fpna_budget:act",
@@ -617,9 +658,23 @@ class MiscMixin(InsightMixin):
             "fpna_facility": "fpna_debt:act",
             "fpna_debt_event": "fpna_debt:act",
             "fpna_match": "fpna_bank:act",
+            "fpna_transfer": "fpna_fundtransfer:act",
             CLOSURE: "fpna_close:act",
             REOPEN: "fpna_close:act",
         }
+        from app.modules.workflows.interface import may_decide
+
+        # Offer a decision only to someone the engine would accept: the grant, not their own request
+        # and the role of the level the request is at.
+        deciders = {
+            r.approval_request_id
+            for r in page
+            if r.status == "pending"
+            and await may_decide(
+                self.session, caller.organization_id, project_id, r.approval_request_id,
+                caller.context.actor_id,
+            )
+        }  # fmt: skip
         items = [
             Rc4Approval(
                 id=r.approval_request_id,
@@ -639,6 +694,7 @@ class MiscMixin(InsightMixin):
                 if r.status == "pending"
                 and r.submitted_by != caller.context.actor_id
                 and caller.can(need[r.source_type])
+                and r.approval_request_id in deciders
                 else [],
                 due_at=r.due_at,
             )  # fmt: skip
@@ -732,6 +788,11 @@ class MiscMixin(InsightMixin):
         projects = await self.scope_projects(caller, project_id, body.scope)
         if not caller.can(EXPORT_GRANT[body.report]):
             raise ScopeDeniedError("That report needs its own view grant.")
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None and (
+            body.scope != "project" or body.report not in ("budget", "cash")
+        ):
+            raise ForbiddenError("That report covers more than your departments.")
 
         async def work() -> tuple[int, Rc4File]:
             rows = await self._export_rows(caller, projects, body)
@@ -779,6 +840,9 @@ class MiscMixin(InsightMixin):
                     report=body.report,
                     expires_at=expires,
                     requested_by=caller.context.actor_id,
+                    scope=body.scope,
+                    format=body.format,
+                    view_grant=EXPORT_GRANT[body.report],
                 )
             )
             self.audit(
@@ -803,6 +867,7 @@ class MiscMixin(InsightMixin):
     ) -> list[list[Any]]:
         head: list[Any]
         out: list[list[Any]]
+        limit_to = await self.dept_scope(caller, projects[0] if len(projects) == 1 else None)
         if body.report == "budget":
             head, out = (
                 [
@@ -825,6 +890,8 @@ class MiscMixin(InsightMixin):
                     None,
                     min(body.end, date.today()),
                 ):
+                    if limit_to is not None and ln.department_id not in limit_to:
+                        continue
                     if body.start <= m <= body.end:
                         out.append(
                             [
@@ -865,7 +932,17 @@ class MiscMixin(InsightMixin):
                         select(FpnaCash).where(
                             FpnaCash.project_id.in_(projects),
                             FpnaCash.stage != "reversed",
+                            FpnaCash.id.not_in(await self.internal_transfer_legs(projects)),
                             FpnaCash.source["module"].astext != "payroll",
+                            *(
+                                []
+                                if limit_to is None
+                                else [
+                                    FpnaCash.dimensions["department_id"].astext.in_(
+                                        [str(d) for d in limit_to]
+                                    )
+                                ]
+                            ),
                         )
                     )
                 )  # payroll is aggregate-only

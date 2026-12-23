@@ -7,7 +7,7 @@ site configuration (``module.action`` there, ``module:action`` here). The partne
 are the administration permissions, held only by Administrator unless an admin grants them.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # module -> actions. Keep in step with the frontend's MODULES in src/modules/admin/config.ts.
 _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
@@ -92,14 +92,14 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     ),
     # Financial planning, budgets, treasury and forecasting (RC4). Preparing and deciding
     # are separate grants; the workflow still checks the assigned level and refuses self-approval.
-    "fpna_access": ("view", "organization"),
+    "fpna_access": ("view", "organization", "all_departments"),
     "fpna_dashboard": ("view",),
     "fpna_budget": ("view", "edit", "submit", "act"),
     "fpna_transfer": ("view", "create", "submit", "act"),
     "fpna_revenue": ("view", "edit", "act"),
     "fpna_cash": ("view",),
     "fpna_debt": ("view", "create", "record", "act"),
-    "fpna_bank": ("view", "match", "act"),
+    "fpna_bank": ("view", "match", "submit", "assign", "act"),
     "fpna_reconcile": ("view", "resolve"),
     "fpna_forecast": ("view", "create", "run"),
     "fpna_insight": ("view", "run", "review"),
@@ -109,6 +109,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "fpna_report": ("export",),
     # RC4.1: lenders, the sources that map to budget lines and their availability.
     "fpna_setup": ("view", "manage"),
+    # RC4.3.2: approval limits and unused-budget policies as data.
+    "fpna_policy": ("view", "manage"),
     # RC4.2: money moved between two projects of the organization (approved, recorded, reconciled).
     "fpna_fundtransfer": ("view", "create", "act", "record", "reverse"),
     "hrms": (
@@ -223,6 +225,7 @@ _ACCOUNTS_FPNA = frozenset(
         "fpna_debt:record",
         "fpna_bank:view",
         "fpna_bank:match",
+        "fpna_bank:submit",
         "fpna_reconcile:view",
         "fpna_forecast:view",
         "fpna_forecast:create",
@@ -264,7 +267,7 @@ class DefaultRole:
     is_system: bool = False
 
 
-DEFAULT_ROLES: tuple[DefaultRole, ...] = (
+_ROLES: tuple[DefaultRole, ...] = (
     DefaultRole(
         name=ADMINISTRATOR,
         description="Full access. Manages roles and site configuration.",
@@ -440,3 +443,30 @@ DEFAULT_ROLES: tuple[DefaultRole, ...] = (
         permissions=frozenset({"partners:portal"}),
     ),
 )
+
+
+# Money that is not one department's: whoever holds any of these works across departments, so a role
+# with one is given the explicit all-departments grant. A role that holds only budget, movement,
+# dashboard, cash-line, insight, approval or audit keys gets none: its people see a department only
+# when an administrator assigns it (no assignment means no departmental access, never everything).
+CROSS_DEPARTMENT_MODULES = frozenset(
+    {
+        "fpna_forecast", "fpna_bank", "fpna_debt", "fpna_revenue", "fpna_close",
+        "fpna_fundtransfer", "fpna_report", "fpna_reconcile", "fpna_setup",
+    }
+)  # fmt: skip
+
+
+def has_cross_department_powers(permissions: frozenset[str]) -> bool:
+    return "fpna_access:organization" in permissions or any(
+        p.split(":")[0] in CROSS_DEPARTMENT_MODULES for p in permissions
+    )
+
+
+def _with_department_access(role: DefaultRole) -> DefaultRole:
+    if role.permissions and has_cross_department_powers(role.permissions):
+        return replace(role, permissions=role.permissions | {"fpna_access:all_departments"})
+    return role
+
+
+DEFAULT_ROLES: tuple[DefaultRole, ...] = tuple(_with_department_access(r) for r in _ROLES)

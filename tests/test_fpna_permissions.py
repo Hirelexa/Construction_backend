@@ -23,9 +23,10 @@ def test_every_route_permission_is_registered() -> None:
     assert keys <= set(MODULE_PERMISSIONS)
 
 
-def test_fifteen_planning_groups_plus_setup_and_fund_transfers() -> None:
+def test_fifteen_planning_groups_plus_setup_fund_transfers_and_policies() -> None:
     groups = {k.split(":")[0] for k in MODULE_PERMISSIONS if k.startswith("fpna_")}
-    assert len(groups) == 17
+    assert len(groups) == 18  # the 17 of RC4.2 and fpna_policy (RC4.3.2)
+    assert "fpna_policy" in groups
     assert "fpna_fundtransfer" in groups
     assert "fpna_setup" in groups
 

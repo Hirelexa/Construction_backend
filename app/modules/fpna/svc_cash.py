@@ -13,10 +13,11 @@ from typing import Any
 from sqlalchemy import func, select, text
 
 from app.core.cursor import decode_cursor, encode_cursor
-from app.core.errors import NotFoundError, UnprocessableError
+from app.core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
 from app.modules.automations.models import CRMDomainEventOutbox
 from app.modules.fpna import calc
+from app.modules.fpna import policy as pol
 from app.modules.fpna.base import Stored, register, source
 from app.modules.fpna.contract import (
     Rc4BankRow,
@@ -51,8 +52,10 @@ from app.modules.fpna.errors import (
 from app.modules.fpna.models import (
     FpnaAdjustment,
     FpnaCash,
+    FpnaCollectionRevision,
     FpnaException,
     FpnaMatch,
+    FpnaMatchHistory,
     FpnaMatchPart,
     FpnaRevenuePlan,
 )
@@ -86,7 +89,7 @@ class CashMixin(DebtMixin):
                 name=p.name, fiscal_start=p.fiscal_start, months=[Rc4Bucket(**m) for m in p.months], reason=p.reason,
                 source=Rc4Source.model_validate(p.source),
             ),
-            actions=[a for a in allowed_actions(p.status, caller.can("fpna_revenue:act")) if a != "activate"],
+            actions=[a for a in allowed_actions(p.status, caller.can("fpna_revenue:act"), submitted_by=p.submitted_by, actor=caller.context.actor_id) if a != "activate"],
         )  # fmt: skip
 
     async def _revenue_plan(
@@ -429,6 +432,7 @@ class CashMixin(DebtMixin):
                         amount=amount,
                         remaining=remaining,
                         due_on=ob.contract_due_on or ob.expected_on,
+                        planned_on=ob.planned_on or ob.contract_due_on or ob.expected_on,
                         cleared_on=ob.actual_on if stage == "cleared" else None,
                         forecast_on=ob.expected_on,
                         dimensions=dims,
@@ -436,8 +440,29 @@ class CashMixin(DebtMixin):
                     )  # fmt: skip
                 )
             elif (
-                row.digest != digest and row.matched == 0
-            ):  # money cleared through a match is not rewritten
+                row.digest != digest
+                or (
+                    row.stage == "reversed"
+                    and not key.startswith(("debt:", "transfer:", "assumption:"))
+                )
+            ) and row.matched == 0:  # money cleared through a match is not rewritten; a source that
+                # lists an obligation again (an earlier day's view) brings it back
+                if row.planned_on is None:
+                    row.planned_on = ob.planned_on or ob.contract_due_on or ob.expected_on
+                if (
+                    ob.expected_on is not None
+                    and row.forecast_on != ob.expected_on
+                    and row.forecast_on is not None
+                ):
+                    self.session.add(
+                        FpnaCollectionRevision(
+                            organization_id=caller_org,
+                            project_id=project_id,
+                            cash_id=row.id,
+                            expected_on=ob.expected_on,
+                            reason="The expected date moved on a later rebuild",
+                        )  # fmt: skip
+                    )
                 row.source, row.stage, row.amount, row.remaining, row.class_ = (
                     src,
                     stage,
@@ -482,6 +507,9 @@ class CashMixin(DebtMixin):
         campaign_id: uuid.UUID | None = None, cursor: str | None = None, limit: int = 50,
     ) -> Rc4CashPage:  # fmt: skip
         projects = await self.scope_projects(caller, project_id, scope)
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None and scope != "project":
+            raise ForbiddenError("The organization view covers every department.")
         for pid in projects:
             await self.rebuild_cash(caller.organization_id, pid, date.today())
         await self.session.commit()
@@ -493,6 +521,16 @@ class CashMixin(DebtMixin):
             when >= start,
             when <= end,
         )
+        if limit_to is not None:  # only lines coded to one of their departments
+            stmt = stmt.where(
+                FpnaCash.dimensions["department_id"].astext.in_([str(d) for d in limit_to])
+            )
+        if source_module != "fpna":
+            # A consolidated view lists external cash: both legs of a transfer between two projects of
+            # the view are left out. ``source_module=fpna`` is the explicit audit listing of them.
+            internal = await self.internal_transfer_legs(projects)
+            if internal:
+                stmt = stmt.where(FpnaCash.id.not_in(internal))
         if source_module:
             stmt = stmt.where(FpnaCash.source["module"].astext == source_module)
         if stage:
@@ -527,6 +565,11 @@ class CashMixin(DebtMixin):
             )
         )
         if row is None:
+            raise NotFoundError("Cash entry not found.")
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None and str((row.dimensions or {}).get("department_id")) not in {
+            str(d) for d in limit_to
+        }:
             raise NotFoundError("Cash entry not found.")
         return self.cash_dto(row)
 
@@ -668,7 +711,12 @@ class CashMixin(DebtMixin):
                 bank_row_id=m.bank_row_id, bank_version=m.bank_version, reason=m.reason, reversal_of=m.reversal_of,
                 allocations=[Rc4MatchPart(cash_id=p.cash_id, version=p.cash_version, amount=calc.text(p.amount)) for p in parts],
             ),
-            actions=[a for a in allowed_actions(m.status, caller.can("fpna_bank:act")) if a != "activate"],
+            actions=[
+                a
+                for a in allowed_actions(m.status, caller.can("fpna_bank:act"), can_submit=caller.can("fpna_bank:submit"), submitted_by=m.submitted_by, actor=caller.context.actor_id)
+                if a != "activate"
+                and (a not in ("submit", "cancel") or holds_match(m, caller))
+            ],
         )  # fmt: skip
 
     async def _check_match(
@@ -741,6 +789,45 @@ class CashMixin(DebtMixin):
                 raise UnprocessableError("A reversal undoes exactly the original allocations.")
         return line, list(cash.values())
 
+    async def match_history(
+        self,
+        caller: ModuleCaller,
+        m: FpnaMatch,
+        action: str,
+        reason: str | None,
+        to_owner: uuid.UUID | None = None,
+    ) -> None:
+        """One append-only line of the match's history (a trigger refuses any change of it)."""
+        self.session.add(
+            FpnaMatchHistory(
+                organization_id=caller.organization_id,
+                project_id=m.project_id,
+                match_id=m.id,
+                match_version=m.version,
+                action=action,
+                actor_id=caller.context.actor_id,
+                to_owner_id=to_owner,
+                reason=reason,
+            )  # fmt: skip
+        )
+        await self.session.flush()
+
+    async def _match_contributors(self, m: FpnaMatch) -> set[uuid.UUID]:
+        """Everyone who prepared, corrected, was handed, handed over or sent this match."""
+        rows = await self.session.execute(
+            select(
+                FpnaMatchHistory.actor_id, FpnaMatchHistory.to_owner_id, FpnaMatchHistory.action
+            ).where(
+                FpnaMatchHistory.match_id == m.id,
+                FpnaMatchHistory.action.in_(("created", "corrected", "assigned", "submitted")),
+            )
+        )
+        who = {m.created_by, m.owner_id, m.submitted_by}
+        for actor, to_owner, _a in rows:
+            who.update((actor, to_owner))
+        who.discard(None)
+        return {w for w in who if w is not None}
+
     async def propose_match_row(
         self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc4MatchInput
     ) -> FpnaMatch:
@@ -754,9 +841,11 @@ class CashMixin(DebtMixin):
             reason=body.reason,
             reversal_of=body.reversal_of,
             created_by=caller.context.actor_id,
+            owner_id=caller.context.actor_id,
         )
         self.session.add(m)
         await self.session.flush()
+        await self.match_history(caller, m, "created", body.reason)
         for p in body.allocations:
             self.session.add(
                 FpnaMatchPart(
@@ -852,6 +941,19 @@ class CashMixin(DebtMixin):
 
         async def work() -> tuple[int, Rc4Match]:
             m = await self._match_row(caller, project_id, id, lock=True)
+            who = caller.context.actor_id
+            if body.action in (
+                "return",
+                "reject",
+                "approve",
+            ) and who in await self._match_contributors(m):
+                raise ForbiddenError(
+                    "You prepared, corrected, held or sent this match, so you cannot decide it."
+                )
+            if body.action in ("submit", "cancel") and not holds_match(m, caller):
+                raise ForbiddenError(
+                    "Only the person who holds this match can send or withdraw it."
+                )
 
             async def months(r: FpnaMatch) -> list[date]:
                 line = await self._bank_line(caller.organization_id, project_id, r.bank_row_id)
@@ -860,6 +962,18 @@ class CashMixin(DebtMixin):
             await self.act(
                 caller, project_id, m, body, source_type=MATCH, subject=SubjectType.FPNA_MATCH, action_kind="fpna_match_review",
                 reference=f"Bank match {m.id}"[:160], needs_activation=False, locked_months=months,
+                submit_keys=("fpna_bank:submit", "fpna_bank:act"), decide_key="fpna_bank:act",
+                policy=await pol.for_match(self.session, m) if body.action == "submit" else None,
+            )  # fmt: skip
+            if body.action in ("submit", "cancel"):  # the hand-over is answered
+                await close_action(
+                    self.session, organization_id=caller.organization_id, project_id=project_id,
+                    kind="fpna_match_assigned", source_id=m.id, actor_id=caller.context.actor_id,
+                )  # fmt: skip
+            await self.match_history(
+                caller, m,
+                {"submit": "submitted", "cancel": "withdrawn", "approve": "approved", "return": "returned", "reject": "rejected"}[body.action],
+                body.reason,
             )  # fmt: skip
             return 200, await self.match_dto(caller, m)
 
@@ -1401,3 +1515,8 @@ async def _apply_match(
 
 register(REVENUE, _apply_revenue)
 register(MATCH, _apply_match)
+
+
+def holds_match(m: FpnaMatch, caller: ModuleCaller) -> bool:
+    """Whether the caller may send or withdraw the match: its owner, or a supervisor."""
+    return m.owner_id in (None, caller.context.actor_id) or caller.can("fpna_bank:assign")
