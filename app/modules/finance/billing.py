@@ -18,6 +18,8 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from sqlalchemy import select
+
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.core.files import FileStorage
 from app.core.mailer import Email, EmailSender
@@ -50,6 +52,7 @@ from app.modules.finance.models import (
     PaymentPlan,
     PaymentPlanMilestone,
 )
+from app.modules.finance.rcv_position import close_paid_followups
 from app.modules.finance.receipt import Paid, Receipt, receipt_pdf
 from app.modules.finance.repository import InvoiceFilters, PaymentFilters
 from app.modules.finance.schemas import (
@@ -689,6 +692,7 @@ class BillingService(FinanceBase):
         applied = await self._apply_advances(invoice, by=auth.user.id)
         if applied <= 0:
             raise ConflictError("There is no advance to apply to this invoice.")
+        await close_paid_followups(self.session, auth, client, project_id, [invoice.id])
         await self.audit(
             auth,
             client,
@@ -1141,6 +1145,7 @@ class BillingService(FinanceBase):
                 await self._allocate(
                     org, payment, data.allocations, auto=data.auto_allocate, by=auth.user.id
                 )
+                await self._close_followups(auth, client, project_id, payment)
             await self.audit(
                 auth,
                 client,
@@ -1168,6 +1173,17 @@ class BillingService(FinanceBase):
         if commit:
             await self.commit()
         return await self._payment_row(auth, project_id, payment.id), created
+
+    async def _close_followups(
+        self, auth: AuthContext, client: ClientInfo, project_id: uuid.UUID, payment: Payment
+    ) -> None:
+        """Nobody is chased for an invoice this payment has just paid in full."""
+        paid = await self.session.scalars(
+            select(PaymentAllocation.invoice_id).where(
+                PaymentAllocation.payment_id == payment.id, PaymentAllocation.voided_at.is_(None)
+            )
+        )
+        await close_paid_followups(self.session, auth, client, project_id, list(paid))
 
     async def _allocate(
         self,
@@ -1301,6 +1317,7 @@ class BillingService(FinanceBase):
             amount = await self._allocate(
                 org, payment, data.allocations, auto=data.auto_allocate, by=auth.user.id
             )
+            await self._close_followups(auth, client, project_id, payment)
             await self.audit(
                 auth, client, "Allocated payment", f"{payment.receipt_number}: {amount}",
                 target_type="payment", target_id=payment.id,
