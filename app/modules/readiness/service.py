@@ -29,6 +29,7 @@ from app.modules.workflows.interface import (
     RequestFacts,
     latest_request,
     submit_request,
+    usable_workflow_id_for,
     workflow_id_for,
 )
 
@@ -111,8 +112,12 @@ class ReadinessService:
             self.session, organization_id, project_id, gate.subject
         )
         if latest is None:
-            if await workflow_id_for(self.session, organization_id, project_id, gate.subject):
+            here = (self.session, organization_id, project_id, gate.subject)
+            if await usable_workflow_id_for(*here):
                 return False, "Send it for approval in Workflow & Approvals.", None, False
+            if await workflow_id_for(*here):
+                draft = f"Make the {label} workflow active, with at least one approval level."
+                return False, draft, None, False
             return False, f"Set up the {label} workflow first.", None, False
         words = {
             "approved": f"Approved ({latest.code}).",
@@ -188,7 +193,9 @@ class ReadinessService:
         cleared = [g for g in mandatory if g.cleared]
         ready = len(cleared) == len(mandatory)
         latest = await latest_request(self.session, organization_id, project_id, ACTIVATION)
-        workflow = await workflow_id_for(self.session, organization_id, project_id, ACTIVATION)
+        workflow = await usable_workflow_id_for(
+            self.session, organization_id, project_id, ACTIVATION
+        )
         planning = status == "planning"
 
         blocked: str | None = None
@@ -520,7 +527,7 @@ class ReadinessService:
             raise UnprocessableError(
                 now.activation.blocked_by or "The activation cannot be requested right now."
             )
-        workflow = await workflow_id_for(self.session, org, project_id, ACTIVATION)
+        workflow = await usable_workflow_id_for(self.session, org, project_id, ACTIVATION)
         if workflow is None:
             raise UnprocessableError("The activation workflow is not set up.")
         name, _ = await self._status(org, project_id)

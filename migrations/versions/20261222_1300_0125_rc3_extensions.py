@@ -1,8 +1,8 @@
-"""RC3 sales-plan extensions and recovery of the original 0122 migration collision.
+"""recovery of the original 0122 migration collision
 
-The original RC3 migration shared revision 0122 with the deliverable-document migration. This
-revision applies after 0124 and safely repairs databases that may have applied either version of
-0122 before the collision was fixed.
+The RC3 migration (now 0122a) shared revision 0122 with the deliverable-document migration, so a
+database at 0122 to 0124 may have run only one of them. This adds whatever is missing, and changes
+nothing on a database that ran both.
 """
 
 from collections.abc import Sequence
@@ -227,13 +227,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DELETE FROM planning_files WHERE purpose = 'dispute_evidence'")
-    _set_planning_file_purpose_constraint(
-        "purpose IN ('import_xlsx', 'payment_proof', 'settlement_evidence', 'export')"
-    )
-
-    inspector = sa.inspect(op.get_bind())
-    if inspector.has_table("sales_plan_exclusions"):
-        op.drop_table("sales_plan_exclusions")
-    if inspector.has_table("sales_plan_allocations"):
-        op.drop_table("sales_plan_allocations")
+    """Nothing to undo: these objects belong to 0122 and 0122a, whose downgrades remove them."""

@@ -887,6 +887,9 @@ class TeamMemberOut(RegisterOut):
     reports_to_name: str | None = None
     # The employee's allocation over all the projects they are active on.
     total_allocation_percent: Decimal | None = None
+    # Whether they can act on the approvals of their role: they need a login, and that login
+    # needs access to this project to open it.
+    approval_access: Literal["ready", "no_login", "no_project_access"] | None = None
 
 
 class TeamResponsibilityIn(RegisterIn):

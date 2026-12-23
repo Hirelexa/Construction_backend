@@ -159,7 +159,8 @@ class WorkflowService:
             levels = await self.repo.levels(organization_id, project_id)
             if row is None or not any(lv.workflow_id == row.id for lv in levels):
                 raise UnprocessableError(
-                    "Add at least one approval level before making the workflow active."
+                    "Add at least one approval level before making the workflow active. Save it "
+                    "as a draft, add a level in Approval levels, then set it to Active."
                 )
 
     async def create_workflow(
@@ -583,12 +584,21 @@ class WorkflowService:
         data: s.RequestIn,
         *,
         commit: bool = True,
+        by_hand: bool = False,
     ) -> s.RequestOut:
         """``commit=False`` leaves the transaction to the caller, who saves the request together
-        with what it approves (planning records)."""
+        with what it approves (planning records). ``by_hand`` is a request sent from Workflow &
+        Approvals rather than by the module that owns the subject."""
         org = auth.organization_id
         await self._check_project(org, project_id)
         flow = await self._workflow(org, project_id, data.workflow_id)
+        if by_hand and flow.subject_type == c.SubjectType.PROJECT_ACTIVATION.value:
+            # Readiness checks every mandatory gate before it asks; a request sent by hand would
+            # skip that check and let the project be approved before it is ready.
+            raise UnprocessableError(
+                "Request the project's activation from Readiness & Activation. It checks that "
+                "every mandatory gate is clear before it asks for approval."
+            )
         if flow.status != c.WorkflowStatus.ACTIVE.value:
             raise UnprocessableError("This workflow is a draft. Make it active before using it.")
         levels = await self._levels_of(org, project_id, flow.id)

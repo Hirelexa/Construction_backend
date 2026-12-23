@@ -11,7 +11,7 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.auth.dependencies import AuthContext, ClientInfo
-from app.modules.workflows.choices import SUBJECT_LABELS, SubjectType
+from app.modules.workflows.choices import SUBJECT_LABELS, SubjectType, WorkflowStatus
 from app.modules.workflows.repository import WorkflowRepository
 from app.modules.workflows.schemas import RequestIn, WorkflowSummary
 from app.modules.workflows.service import WorkflowService, escalate_overdue
@@ -62,6 +62,24 @@ async def workflow_id_for(
         organization_id, project_id, subject_type.value, except_id=None
     )
     return row.id if row else None
+
+
+async def usable_workflow_id_for(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    subject_type: SubjectType,
+) -> uuid.UUID | None:
+    """The project's workflow for this kind of request when it can take one now: active, with
+    at least one approval level. None when there is none, or it is a draft or has no levels."""
+    repo = WorkflowRepository(session)
+    row = await repo.workflow_of_subject(
+        organization_id, project_id, subject_type.value, except_id=None
+    )
+    if row is None or row.status != WorkflowStatus.ACTIVE.value:
+        return None
+    levels = await repo.levels(organization_id, project_id)
+    return row.id if any(lv.workflow_id == row.id for lv in levels) else None
 
 
 async def submit_request(
@@ -163,6 +181,7 @@ __all__ = [
     "request_status",
     "submit_request",
     "submit_request_uncommitted",
+    "usable_workflow_id_for",
     "workflow_id_for",
     "workflow_summary",
 ]
