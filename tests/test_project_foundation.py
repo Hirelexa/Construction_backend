@@ -2162,3 +2162,101 @@ async def test_a_person_holds_one_active_role_on_a_project(api: AsyncClient) -> 
     )
     await ok(ended)
     await ok(await add(api, pid, "team-members", member(0, 1)), 201)
+
+
+async def test_the_roster_says_who_can_act_on_approvals(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    role = await ok(await add(api, pid, "team-roles", {"name": "Director", "required": True}), 201)
+    other = await ok(await add(api, pid, "team-roles", {"name": "Engineer"}), 201)
+    me = await ok(await call(api, "GET", "/auth/me", ADMIN))
+    people = (
+        ({"full_name": "Asha Rao", "user_id": me["id"]}, role),
+        ({"full_name": "Ravi Iyer"}, other),
+    )
+    for employee, held in people:
+        made = await ok(
+            await call(
+                api, "POST", "/hrms/employees", ADMIN, json={"joined_on": "2025-01-01", **employee}
+            ),
+            201,
+        )
+        body = {"employee_id": made["id"], "role_id": held["id"]}
+        await ok(await add(api, pid, "team-members", body), 201)
+    rows = (await ok(await call(api, "GET", f"/projects/{pid}/team-members", ADMIN)))["items"]
+    access = {r["employee_name"]: r["approval_access"] for r in rows}
+    # A login with access to the project can approve; someone with no login cannot.
+    assert access == {"Asha Rao": "ready", "Ravi Iyer": "no_login"}
+
+
+async def test_the_activation_is_asked_for_from_readiness_only(api: AsyncClient) -> None:
+    pid = await new_project(api)
+    role = await ok(await add(api, pid, "team-roles", {"name": "Director", "required": True}), 201)
+    flows = f"/projects/{pid}/approval-workflows"
+
+    def flow(subject: str, status: str) -> dict[str, Any]:
+        return {"name": f"{subject} flow", "subject_type": subject, "status": status}
+
+    activation = await ok(
+        await call(api, "POST", flows, ADMIN, json=flow("project_activation", "draft")), 201
+    )
+    level = {"level_order": 1, "name": "Director", "approver_role_id": role["id"]}
+    await ok(
+        await call(
+            api,
+            "POST",
+            f"/projects/{pid}/approval-levels",
+            ADMIN,
+            json={**level, "workflow_id": activation["id"]},
+        ),
+        201,
+    )
+    await ok(
+        await call(
+            api,
+            "PUT",
+            f"{flows}/{activation['id']}",
+            ADMIN,
+            json=flow("project_activation", "active"),
+        )
+    )
+    # Sent by hand, the request would skip the readiness gates: it is refused.
+    by_hand = await call(
+        api,
+        "POST",
+        f"/projects/{pid}/approval-requests",
+        ADMIN,
+        json={"workflow_id": activation["id"], "reference": "Go live"},
+    )
+    assert by_hand.status_code == 422
+    assert "Readiness & Activation" in by_hand.json()["error"]["message"]
+
+    def legal_gate(readiness: dict[str, Any]) -> str:
+        return str(next(g for g in readiness["gates"] if g["key"] == "legal")["detail"])
+
+    readiness = f"/projects/{pid}/readiness"
+    assert "Set up the Legal clearance" in legal_gate(await ok(await call(api, "GET", readiness)))
+    # A draft workflow, or one without levels, cannot take a request yet, and the gate says so.
+    legal = await ok(
+        await call(api, "POST", flows, ADMIN, json=flow("legal_clearance", "draft")), 201
+    )
+    assert "Make the Legal clearance workflow active" in legal_gate(
+        await ok(await call(api, "GET", readiness))
+    )
+    await ok(
+        await call(
+            api,
+            "POST",
+            f"/projects/{pid}/approval-levels",
+            ADMIN,
+            json={**level, "workflow_id": legal["id"]},
+        ),
+        201,
+    )
+    await ok(
+        await call(
+            api, "PUT", f"{flows}/{legal['id']}", ADMIN, json=flow("legal_clearance", "active")
+        )
+    )
+    assert legal_gate(await ok(await call(api, "GET", readiness))).startswith(
+        "Send it for approval"
+    )

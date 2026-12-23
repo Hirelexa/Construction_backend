@@ -246,7 +246,7 @@ async def submit_request(
     auth: CurrentAuth,
     client: ClientDep,
 ) -> s.RequestOut:
-    return await _service(session).submit(auth, client, project_id, data)
+    return await _service(session).submit(auth, client, project_id, data, by_hand=True)
 
 
 def _decision(kind: c.ActionKind, path: str) -> None:

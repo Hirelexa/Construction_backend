@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.projects.models import Project, ProjectStatus
+from app.modules.projects.models import Project, ProjectMembership, ProjectStatus
 from app.modules.projects.repository import ProjectRepository
 from app.modules.projects.schemas import GENERAL_REQUIRED
 from app.modules.projects.service import missing_general
@@ -107,9 +107,30 @@ async def activate_project(
     return True
 
 
+async def accounts_with_access(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    project_id: uuid.UUID,
+    account_ids: set[uuid.UUID],
+) -> set[uuid.UUID]:
+    """Those of these accounts that can open the project: they hold an active membership."""
+    if not account_ids:
+        return set()
+    rows = await session.scalars(
+        select(ProjectMembership.account_id).where(
+            ProjectMembership.organization_id == organization_id,
+            ProjectMembership.project_id == project_id,
+            ProjectMembership.account_id.in_(account_ids),
+            ProjectMembership.status == "active",
+        )
+    )
+    return set(rows)
+
+
 __all__ = [
     "BookingTermsSettings",
     "ProjectCallContext",
+    "accounts_with_access",
     "activate_project",
     "booking_terms_settings",
     "general_missing",
