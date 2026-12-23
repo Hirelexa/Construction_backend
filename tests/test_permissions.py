@@ -211,6 +211,30 @@ SP_CF_KEYS = {
     for action in actions
 }
 
+# Financial planning, budgets, treasury and forecasting (RC4).
+FPNA_KEYS = {
+    f"{module}:{action}"
+    for module, actions in {
+        "fpna_access": ("view", "organization"),
+        "fpna_dashboard": ("view",),
+        "fpna_budget": ("view", "edit", "act"),
+        "fpna_transfer": ("view", "create", "act"),
+        "fpna_revenue": ("view", "edit", "act"),
+        "fpna_cash": ("view",),
+        "fpna_debt": ("view", "create", "record", "act"),
+        "fpna_bank": ("view", "match", "act"),
+        "fpna_reconcile": ("view", "resolve"),
+        "fpna_forecast": ("view", "create", "run"),
+        "fpna_insight": ("view", "run", "review"),
+        "fpna_close": ("view", "prepare", "act", "reopen"),
+        "fpna_approval": ("view",),
+        "fpna_audit": ("view",),
+        "fpna_report": ("export",),
+        "fpna_setup": ("view", "manage"),
+    }.items()
+    for action in actions
+}
+
 
 def role(name: str) -> frozenset[str]:
     return next(r.permissions for r in DEFAULT_ROLES if r.name == name)
@@ -225,15 +249,22 @@ def test_module_permissions_match_the_frontend_catalogue() -> None:
         | CRM_RBAC_KEYS
         | HRMS_EXTRA_KEYS
         | SP_CF_KEYS
+        | FPNA_KEYS
     )
-    assert len(MODULE_PERMISSIONS) == 119 + len(SP_CF_KEYS)
+    assert len(MODULE_PERMISSIONS) == 119 + len(SP_CF_KEYS) + len(FPNA_KEYS)
 
 
 def test_checkers_are_not_the_accounts_makers() -> None:
     accounts = role("Accounts")
     assert {"billing:submit", "billing:issue", "payment_evidence:verify"} <= accounts
     assert not accounts & {"billing:approve", "refunds:approve", "sales_planning:approve"}
-    assert role("Project manager") >= SP_CF_KEYS
+    assert role("Project manager") >= SP_CF_KEYS | FPNA_KEYS
+    assert not accounts & {
+        "fpna_budget:act",
+        "fpna_transfer:act",
+        "fpna_close:act",
+        "fpna_close:reopen",
+    }
     assert not role("Sales executive") & SP_CF_KEYS
 
 

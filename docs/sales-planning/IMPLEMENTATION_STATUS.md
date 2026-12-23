@@ -88,7 +88,7 @@ Forecast outflows now come from the ERP's own records (`outflow-integration.md`,
 | Jobs: scheduling, retry, concurrency, duplicates, recovery | retry with back-off, lost-worker recovery, coalesced duplicates (existing tests) plus three workers sweeping one change: one refresh, one run, then nothing |
 | Settings | `forecast-settings` (contractor payment days, restricted cash share); previously unsettable |
 
-## Gap resolution (RC3, migration 0122)
+## Gap resolution (RC3, migration 0122a)
 Everything below is implemented and has an automated test. RC2 is untouched (68/68 operations, sha256 in
 `manifest.json`); RC3 is `openapi_rc3.json` (20 operations that are not in RC2). See `rc2-to-rc3-changelog.md`.
 

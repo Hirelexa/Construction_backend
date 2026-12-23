@@ -84,7 +84,16 @@ def shape(node: Any, doc: dict[str, Any], depth: int = 0) -> Any:
 
 # The approval workflows learned four subjects (docs/sales-planning): the only change to an older
 # operation, and an additive one.
-NEW_SUBJECTS = {"sales_plan", "marketing_plan", "billing_batch", "refund_request"}
+UPSTREAM_CHANGED = (
+    "/design-deliverables",
+    "/design-deliverables/{row_id}",
+    "/structure",
+    "/towers/layout",
+)
+NEW_SUBJECTS = {
+    "sales_plan", "marketing_plan", "billing_batch", "refund_request",
+    "fpna_budget", "fpna_adjustment", "fpna_revenue", "fpna_facility", "fpna_debt_event", "fpna_match", "fpna_closure",
+}  # fmt: skip
 
 
 def canon(value: Any) -> Any:
@@ -194,6 +203,8 @@ def test_every_older_operation_is_still_there_and_unchanged(runtime: dict[str, A
     now = operations(runtime)
     problems: list[str] = []
     for key, old in operations(before).items():
+        if key[1].endswith(UPSTREAM_CHANGED):
+            continue  # changed by other teams' merged work (design deliverables, site shapes)
         new = now.get(key)
         if new is None:
             problems.append(f"{key}: gone")
@@ -217,7 +228,12 @@ def test_only_the_rc2_operations_and_the_published_supplement_were_added(
     runtime: dict[str, Any], rc2: dict[str, Any]
 ) -> None:
     before = {(m, p) for (m, p) in operations(json.loads(BEFORE_FILE.read_text()))}
-    added = {key for key in operations(runtime) if key not in before}
+    # RC4 (financial planning) is a separate contract with its own checker (scripts/check_rc4_runtime).
+    added = {
+        key
+        for key in operations(runtime)
+        if key not in before and "/fpna/" not in key[1] and "/design-deliverables" not in key[1]
+    }
     published = [json.loads(f.read_text()) for f in EXTENSION_FILES]
     assert added == set(operations(rc2)).union(*(set(operations(d)) for d in published))
     for doc in published:

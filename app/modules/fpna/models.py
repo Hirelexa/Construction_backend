@@ -1,0 +1,752 @@
+"""Financial planning records (RC4): budget plans and their months, adjustments, revenue plans, company
+facilities and their events, bank-match allocations, cash projections, forecasts, insights, closures
+and period locks.
+
+Existing records stay the source of truth for money that moved (receipts, expenses, contractor bills,
+pay runs, bank rows): these tables hold only what planning adds. Every table carries ``organization_id``
+and a composite project foreign key; row level security is in the migration.
+"""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+STATES = (
+    "draft",
+    "submitted",
+    "returned",
+    "approved",
+    "active",
+    "rejected",
+    "superseded",
+    "cancelled",
+    "closed",
+)
+MOVE_KINDS = ("carry_next", "spread", "transfer", "reserve", "defer", "lapse", "supplement")
+METHODS = (
+    "equal",
+    "manual",
+    "percentage",
+    "seasonal",
+    "sales",
+    "milestone",
+    "history",
+    "recommendation",
+)
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
+
+
+def _org() -> Mapped[uuid.UUID]:
+    return mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+
+
+def _user() -> Mapped[uuid.UUID | None]:
+    return mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+def _project(table: str) -> ForeignKeyConstraint:
+    return ForeignKeyConstraint(
+        ["project_id", "organization_id"],
+        ["projects.id", "projects.organization_id"],
+        ondelete="CASCADE",
+        name=f"fk_{table}_project_id_projects",
+    )
+
+
+def _money() -> Mapped[Decimal]:
+    return mapped_column(Numeric(18, 2))
+
+
+class Rc4Row(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __abstract__ = True
+
+
+class FpnaPlan(Rc4Row):
+    """One annual budget plan (a version). Revisions are new rows that point at the one they replace."""
+
+    __tablename__ = "fpna_plans"
+    __table_args__ = (
+        _project("fpna_plans"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_fpna_plans_scope"),
+        CheckConstraint(_in("status", STATES), name="status"),
+        CheckConstraint("version >= 1", name="version"),
+        CheckConstraint("extract(day FROM fiscal_start) = 1", name="fiscal_start"),
+        CheckConstraint("policy IN ('approval', 'lapse', 'reserve', 'carry_next')", name="policy"),
+        # One active plan per fiscal year of a project: activating a revision supersedes the old one.
+        Index(
+            "uq_fpna_plans_active",
+            "project_id",
+            "fiscal_start",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+        Index("ix_fpna_plans_project", "project_id", "fiscal_start", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    root_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    previous_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    revision: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(12), server_default="draft", default="draft")
+    name: Mapped[str] = mapped_column(String(200))
+    fiscal_start: Mapped[date] = mapped_column(Date)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    currency: Mapped[str] = mapped_column(String(3), server_default="INR")
+    policy: Mapped[str] = mapped_column(String(12))
+    total: Mapped[Decimal] = _money()
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    revision_reason: Mapped[str | None] = mapped_column(String(1000))
+    digest: Mapped[str | None] = mapped_column(String(64))
+    created_by: Mapped[uuid.UUID | None] = _user()
+    submitted_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaPlanLine(Rc4Row):
+    __tablename__ = "fpna_plan_lines"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["plan_id", "project_id", "organization_id"],
+            ["fpna_plans.id", "fpna_plans.project_id", "fpna_plans.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_plan_lines_plan_id_fpna_plans",
+        ),
+        UniqueConstraint("plan_id", "key", name="uq_fpna_plan_lines_key"),
+        CheckConstraint(_in("method", METHODS), name="method"),
+        Index(
+            "ix_fpna_plan_lines_dims",
+            "project_id",
+            "department_id",
+            "cost_center_id",
+            "category_id",
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    plan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    key: Mapped[uuid.UUID] = mapped_column(Uuid)
+    position: Mapped[int] = mapped_column(Integer)
+    department_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    cost_center_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    category_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    campaign_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    annual: Mapped[Decimal] = _money()
+    method: Mapped[str] = mapped_column(String(16))
+    basis: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+class FpnaPlanMonth(Rc4Row):
+    """The annual baseline split into months. Never changed after approval: movements are legs."""
+
+    __tablename__ = "fpna_plan_months"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["plan_id", "project_id", "organization_id"],
+            ["fpna_plans.id", "fpna_plans.project_id", "fpna_plans.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_plan_months_plan_id_fpna_plans",
+        ),
+        ForeignKeyConstraint(
+            ["line_id"], ["fpna_plan_lines.id"], ondelete="CASCADE", name="fk_fpna_plan_months_line"
+        ),
+        UniqueConstraint("line_id", "month", name="uq_fpna_plan_months_line_month"),
+        CheckConstraint("extract(day FROM month) = 1", name="month"),
+        CheckConstraint("baseline >= 0", name="baseline"),
+        Index("ix_fpna_plan_months_plan", "plan_id", "month"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    plan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    line_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    month: Mapped[date] = mapped_column(Date)
+    baseline: Mapped[Decimal] = _money()
+    weight: Mapped[Decimal | None] = mapped_column(Numeric(10, 8))
+
+
+class FpnaAdjustment(Rc4Row):
+    __tablename__ = "fpna_adjustments"
+    __table_args__ = (
+        _project("fpna_adjustments"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_fpna_adjustments_scope"),
+        CheckConstraint(_in("status", STATES), name="status"),
+        CheckConstraint(_in("kind", MOVE_KINDS), name="kind"),
+        # An insight becomes at most one request (not counting cancelled or rejected ones).
+        Index(
+            "uq_fpna_adjustments_insight",
+            "insight_id",
+            unique=True,
+            postgresql_where=text(
+                "insight_id IS NOT NULL AND status NOT IN ('cancelled', 'rejected')"
+            ),
+        ),
+        Index("ix_fpna_adjustments_project", "project_id", "status", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(12), server_default="draft", default="draft")
+    kind: Mapped[str] = mapped_column(String(12))
+    reason: Mapped[str] = mapped_column(String(1000))
+    reserve_delta: Mapped[Decimal] = _money()
+    authority_delta: Mapped[Decimal] = _money()
+    insight_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    digest: Mapped[str | None] = mapped_column(String(64))
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = _user()
+    submitted_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaAdjustmentLeg(Rc4Row):
+    """One signed movement on one line and month. Applied only when the adjustment is approved."""
+
+    __tablename__ = "fpna_adjustment_legs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["adjustment_id", "project_id", "organization_id"],
+            [
+                "fpna_adjustments.id",
+                "fpna_adjustments.project_id",
+                "fpna_adjustments.organization_id",
+            ],
+            ondelete="CASCADE",
+            name="fk_fpna_adjustment_legs_adjustment",
+        ),
+        ForeignKeyConstraint(
+            ["plan_id", "project_id", "organization_id"],
+            ["fpna_plans.id", "fpna_plans.project_id", "fpna_plans.organization_id"],
+            name="fk_fpna_adjustment_legs_plan",
+        ),
+        UniqueConstraint("adjustment_id", "position", name="uq_fpna_adjustment_legs_position"),
+        Index("ix_fpna_adjustment_legs_plan", "plan_id", "line_key", "month"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    adjustment_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    position: Mapped[int] = mapped_column(Integer)
+    plan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    line_key: Mapped[uuid.UUID] = mapped_column(Uuid)
+    month: Mapped[date] = mapped_column(Date)
+    delta: Mapped[Decimal] = _money()
+    expected_version: Mapped[int] = mapped_column(Integer)
+
+
+class FpnaSourceMapping(Rc4Row):
+    """Which department, cost centre and category a kind of source record belongs to."""
+
+    __tablename__ = "fpna_source_mappings"
+    __table_args__ = (
+        _project("fpna_source_mappings"),
+        UniqueConstraint(
+            "project_id",
+            "module",
+            "key_id",
+            name="uq_fpna_source_mappings_key",
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    module: Mapped[str] = mapped_column(String(30))
+    key_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    department_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    cost_center_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    category_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    campaign_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    updated_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaRevenuePlan(Rc4Row):
+    __tablename__ = "fpna_revenue_plans"
+    __table_args__ = (
+        _project("fpna_revenue_plans"),
+        CheckConstraint(_in("status", STATES), name="status"),
+        Index(
+            "uq_fpna_revenue_active",
+            "project_id",
+            "fiscal_start",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+        Index("ix_fpna_revenue_project", "project_id", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(12), server_default="draft", default="draft")
+    name: Mapped[str] = mapped_column(String(200))
+    fiscal_start: Mapped[date] = mapped_column(Date)
+    months: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    reason: Mapped[str] = mapped_column(String(1000))
+    source: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_by: Mapped[uuid.UUID | None] = _user()
+    submitted_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaLender(Rc4Row):
+    """A bank or institution that lends to the company. There is no lender master elsewhere."""
+
+    __tablename__ = "fpna_lenders"
+    __table_args__ = (UniqueConstraint("organization_id", "name", name="uq_fpna_lenders_name"),)
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    name: Mapped[str] = mapped_column(String(200))
+    active: Mapped[bool] = mapped_column(Boolean, server_default="true", default=True)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    updated_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaFacility(Rc4Row):
+    """Company debt. Separate from customer loans: a sanction is permission to borrow, not cash."""
+
+    __tablename__ = "fpna_facilities"
+    __table_args__ = (
+        _project("fpna_facilities"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_fpna_facilities_scope"),
+        UniqueConstraint("project_id", "reference", name="uq_fpna_facilities_reference"),
+        CheckConstraint(_in("status", STATES), name="status"),
+        CheckConstraint(
+            "sanctioned > 0 AND term_months >= 1 AND moratorium_months >= 0", name="terms"
+        ),
+        CheckConstraint("moratorium_months < term_months", name="moratorium"),
+        CheckConstraint("method IN ('emi', 'equal_principal', 'bullet', 'custom')", name="method"),
+        CheckConstraint("interest_treatment IN ('pay', 'capitalize')", name="interest_treatment"),
+        Index("ix_fpna_facilities_project", "project_id", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(12), server_default="draft", default="draft")
+    lender_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    reference: Mapped[str] = mapped_column(String(120))
+    purpose: Mapped[str] = mapped_column(String(300))
+    sanctioned: Mapped[Decimal] = _money()
+    annual_rate: Mapped[Decimal] = mapped_column(Numeric(9, 6))
+    term_months: Mapped[int] = mapped_column(Integer)
+    first_due: Mapped[date] = mapped_column(Date)
+    method: Mapped[str] = mapped_column(String(16))
+    moratorium_months: Mapped[int] = mapped_column(Integer)
+    interest_treatment: Mapped[str] = mapped_column(String(12))
+    fees: Mapped[Decimal] = _money()
+    schedule: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    schedule_version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    schedule_history: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list
+    )
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_by: Mapped[uuid.UUID | None] = _user()
+    submitted_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaDebtEvent(Rc4Row):
+    __tablename__ = "fpna_debt_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["facility_id", "project_id", "organization_id"],
+            ["fpna_facilities.id", "fpna_facilities.project_id", "fpna_facilities.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_debt_events_facility",
+        ),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_fpna_debt_events_scope"),
+        CheckConstraint(_in("status", STATES), name="status"),
+        CheckConstraint(
+            "kind IN ('draw', 'repayment', 'prepayment', 'fee', 'reversal')", name="kind"
+        ),
+        CheckConstraint("principal >= 0 AND interest >= 0 AND fees >= 0", name="amounts"),
+        # One reversal per event.
+        Index(
+            "uq_fpna_debt_events_reversal",
+            "reverses_id",
+            unique=True,
+            postgresql_where=text(
+                "reverses_id IS NOT NULL AND status NOT IN ('cancelled', 'rejected')"
+            ),
+        ),
+        Index("ix_fpna_debt_events_facility", "facility_id", "event_on", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    facility_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(12), server_default="draft", default="draft")
+    kind: Mapped[str] = mapped_column(String(12))
+    event_on: Mapped[date] = mapped_column(Date)
+    principal: Mapped[Decimal] = _money()
+    interest: Mapped[Decimal] = _money()
+    fees: Mapped[Decimal] = _money()
+    reference: Mapped[str] = mapped_column(String(200))
+    evidence_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    reverses_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    reason: Mapped[str] = mapped_column(String(1000))
+    cash_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_by: Mapped[uuid.UUID | None] = _user()
+    submitted_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaCash(Rc4Row):
+    """The cash projection: one row per obligation, rebuilt from the records that own the money.
+    The id is derived from the source, so a rebuild updates a row and never duplicates it."""
+
+    __tablename__ = "fpna_cash"
+    __table_args__ = (
+        _project("fpna_cash"),
+        UniqueConstraint("project_id", "obligation_key", name="uq_fpna_cash_obligation"),
+        CheckConstraint("direction IN ('in', 'out')", name="direction"),
+        CheckConstraint("class IN ('operating', 'investing', 'financing')", name="class"),
+        CheckConstraint(
+            "stage IN ('planned', 'committed', 'invoiced', 'recorded', 'cleared', 'reversed')",
+            name="stage",
+        ),
+        Index("ix_fpna_cash_project", "project_id", "direction", "due_on", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    obligation_key: Mapped[str] = mapped_column(String(300))
+    source: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    direction: Mapped[str] = mapped_column(String(3))
+    class_: Mapped[str] = mapped_column("class", String(12))
+    stage: Mapped[str] = mapped_column(String(10))
+    amount: Mapped[Decimal] = _money()
+    remaining: Mapped[Decimal] = _money()
+    due_on: Mapped[date | None] = mapped_column(Date)
+    cleared_on: Mapped[date | None] = mapped_column(Date)
+    forecast_on: Mapped[date | None] = mapped_column(Date)
+    dimensions: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    bank_ref: Mapped[str | None] = mapped_column(String(100))
+    digest: Mapped[str] = mapped_column(String(64))
+    # What bank-cleared matches have already covered (set only by an approved match).
+    matched: Mapped[Decimal] = mapped_column(Numeric(18, 2), server_default="0", default=Decimal(0))
+
+
+class FpnaMatch(Rc4Row):
+    __tablename__ = "fpna_matches"
+    __table_args__ = (
+        _project("fpna_matches"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_fpna_matches_scope"),
+        CheckConstraint(_in("status", STATES), name="status"),
+        Index(
+            "uq_fpna_matches_reversal",
+            "reversal_of",
+            unique=True,
+            postgresql_where=text(
+                "reversal_of IS NOT NULL AND status NOT IN ('cancelled', 'rejected')"
+            ),
+        ),
+        Index("ix_fpna_matches_project", "project_id", "created_at", "id"),
+        Index("ix_fpna_matches_bank", "bank_row_id", "status"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(12), server_default="draft", default="draft")
+    bank_row_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    bank_version: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(String(1000))
+    reversal_of: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_by: Mapped[uuid.UUID | None] = _user()
+    submitted_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaMatchPart(Rc4Row):
+    __tablename__ = "fpna_match_parts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["match_id", "project_id", "organization_id"],
+            ["fpna_matches.id", "fpna_matches.project_id", "fpna_matches.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_match_parts_match",
+        ),
+        UniqueConstraint("match_id", "cash_id", name="uq_fpna_match_parts_cash"),
+        CheckConstraint("amount > 0", name="amount"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    match_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    cash_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    cash_version: Mapped[int] = mapped_column(Integer)
+    amount: Mapped[Decimal] = _money()
+
+
+class FpnaScenario(Rc4Row):
+    __tablename__ = "fpna_scenarios"
+    __table_args__ = (
+        _project("fpna_scenarios"),
+        CheckConstraint(_in("status", STATES), name="status"),
+        Index("ix_fpna_scenarios_project", "project_id", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(12), server_default="active", default="active")
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaJob(Rc4Row):
+    __tablename__ = "fpna_jobs"
+    __table_args__ = (
+        _project("fpna_jobs"),
+        CheckConstraint("state IN ('queued', 'running', 'succeeded', 'failed')", name="state"),
+        Index(
+            "uq_fpna_jobs_open",
+            "project_id",
+            "coalesce_key",
+            unique=True,
+            postgresql_where=text("state IN ('queued', 'running')"),
+        ),
+        Index("ix_fpna_jobs_state", "state", "next_attempt_at", "created_at"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    state: Mapped[str] = mapped_column(String(10), server_default="queued", default="queued")
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    coalesce_key: Mapped[str] = mapped_column(String(64))
+    result_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    error: Mapped[str | None] = mapped_column(String(500))
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaForecast(Rc4Row):
+    """An immutable forecast snapshot with the versions of everything it read."""
+
+    __tablename__ = "fpna_forecasts"
+    __table_args__ = (
+        _project("fpna_forecasts"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_fpna_forecasts_scope"),
+        Index("ix_fpna_forecasts_project", "project_id", "generated_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    run: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    generated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    coverage: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    complete: Mapped[bool] = mapped_column(Boolean)
+    periods: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    first_breach: Mapped[date | None] = mapped_column(Date)
+    peak_gap: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    unscheduled: Mapped[Decimal] = _money()
+    out_of_horizon: Mapped[Decimal] = _money()
+    scope_projects: Mapped[list[str]] = mapped_column(JSONB)
+    source_versions: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    scenario_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+class FpnaForecastEntry(Rc4Row):
+    __tablename__ = "fpna_forecast_entries"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["forecast_id", "project_id", "organization_id"],
+            ["fpna_forecasts.id", "fpna_forecasts.project_id", "fpna_forecasts.organization_id"],
+            ondelete="CASCADE",
+            name="fk_fpna_forecast_entries_forecast",
+        ),
+        Index("ix_fpna_forecast_entries", "forecast_id", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    forecast_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class FpnaInsight(Rc4Row):
+    __tablename__ = "fpna_insights"
+    __table_args__ = (
+        _project("fpna_insights"),
+        CheckConstraint(
+            "kind IN ('underspend', 'overrun', 'collection_risk', 'shortage', 'channel_cost', 'debt_dependency')",
+            name="kind",
+        ),
+        CheckConstraint("status IN ('new', 'reviewed', 'dismissed', 'converted')", name="status"),
+        UniqueConstraint("project_id", "dedupe_key", name="uq_fpna_insights_key"),
+        Index("ix_fpna_insights_project", "project_id", "generated_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    dedupe_key: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(10), server_default="new", default="new")
+    title: Mapped[str] = mapped_column(String(300))
+    rationale: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4))
+    limitations: Mapped[list[str]] = mapped_column(JSONB)
+    generated_by: Mapped[str] = mapped_column(String(8), server_default="rules")
+    model_version: Mapped[str] = mapped_column(String(80))
+    generated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    suggested: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    linked_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    reviewed_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaException(Rc4Row):
+    __tablename__ = "fpna_exceptions"
+    __table_args__ = (
+        _project("fpna_exceptions"),
+        CheckConstraint("state IN ('open', 'assigned', 'resolved')", name="state"),
+        CheckConstraint("kind IN ('bank', 'budget', 'forecast')", name="kind"),
+        UniqueConstraint("project_id", "dedupe_key", name="uq_fpna_exceptions_key"),
+        Index("ix_fpna_exceptions_project", "project_id", "state", "month", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    dedupe_key: Mapped[str] = mapped_column(String(300))
+    month: Mapped[date] = mapped_column(Date)
+    state: Mapped[str] = mapped_column(String(10), server_default="open", default="open")
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    source: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    kind: Mapped[str] = mapped_column(String(10))
+    detail: Mapped[str] = mapped_column(String(500))
+    blocking: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    resolution: Mapped[str | None] = mapped_column(String(1000))
+
+
+class FpnaClosure(Rc4Row):
+    __tablename__ = "fpna_closures"
+    __table_args__ = (
+        _project("fpna_closures"),
+        UniqueConstraint("project_id", "month", name="uq_fpna_closures_month"),
+        UniqueConstraint("id", "project_id", "organization_id", name="uq_fpna_closures_scope"),
+        CheckConstraint(_in("status", STATES), name="status"),
+        CheckConstraint("extract(day FROM month) = 1", name="month"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    version: Mapped[int] = mapped_column(Integer, server_default="1", default=1)
+    status: Mapped[str] = mapped_column(String(12), server_default="draft", default="draft")
+    month: Mapped[date] = mapped_column(Date)
+    reason: Mapped[str] = mapped_column(String(1000))
+    blockers: Mapped[list[str]] = mapped_column(JSONB)
+    checks: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    snapshot_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    reopen_pending: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    reopen_reason: Mapped[str | None] = mapped_column(String(1000))
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    created_by: Mapped[uuid.UUID | None] = _user()
+    submitted_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaSnapshot(Rc4Row):
+    """What the books said when a month was closed. Never updated or deleted."""
+
+    __tablename__ = "fpna_snapshots"
+    __table_args__ = (
+        _project("fpna_snapshots"),
+        Index("ix_fpna_snapshots_closure", "closure_id", "created_at"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    closure_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    month: Mapped[date] = mapped_column(Date)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class FpnaPeriodLock(Rc4Row):
+    __tablename__ = "fpna_period_locks"
+    __table_args__ = (
+        _project("fpna_period_locks"),
+        UniqueConstraint("project_id", "month", name="uq_fpna_period_locks_month"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    month: Mapped[date] = mapped_column(Date)
+    closure_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    locked: Mapped[bool] = mapped_column(Boolean, server_default="true")
+
+
+class FpnaExportFile(Rc4Row):
+    __tablename__ = "fpna_export_files"
+    __table_args__ = (
+        _project("fpna_export_files"),
+        UniqueConstraint("document_id", name="uq_fpna_export_files_document"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    report: Mapped[str] = mapped_column(String(20))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    requested_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaPreview(Rc4Row):
+    """A short-lived preview digest: it is accepted only for the exact input it was made for."""
+
+    __tablename__ = "fpna_previews"
+    __table_args__ = (
+        _project("fpna_previews"),
+        UniqueConstraint("project_id", "digest", name="uq_fpna_previews_digest"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    digest: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(20))
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

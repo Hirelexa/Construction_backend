@@ -17,6 +17,15 @@ class SubjectType(StrEnum):
     MARKETING_PLAN = "marketing_plan"
     BILLING_BATCH = "billing_batch"
     REFUND_REQUEST = "refund_request"
+    # Financial planning (RC4): budgets, movements of authority, revenue plans, company debt, bank
+    # matches and month closes are each approved as a record.
+    FPNA_BUDGET = "fpna_budget"
+    FPNA_ADJUSTMENT = "fpna_adjustment"
+    FPNA_REVENUE = "fpna_revenue"
+    FPNA_FACILITY = "fpna_facility"
+    FPNA_DEBT_EVENT = "fpna_debt_event"
+    FPNA_MATCH = "fpna_match"
+    FPNA_CLOSURE = "fpna_closure"
 
 
 SUBJECT_LABELS: dict[SubjectType, str] = {
@@ -29,6 +38,13 @@ SUBJECT_LABELS: dict[SubjectType, str] = {
     SubjectType.MARKETING_PLAN: "Marketing plan",
     SubjectType.BILLING_BATCH: "Billing batch",
     SubjectType.REFUND_REQUEST: "Refund request",
+    SubjectType.FPNA_BUDGET: "Annual budget",
+    SubjectType.FPNA_ADJUSTMENT: "Budget movement",
+    SubjectType.FPNA_REVENUE: "Revenue plan",
+    SubjectType.FPNA_FACILITY: "Company facility",
+    SubjectType.FPNA_DEBT_EVENT: "Facility draw, repayment or fee",
+    SubjectType.FPNA_MATCH: "Bank match",
+    SubjectType.FPNA_CLOSURE: "Month close",
 }
 
 PLANNING_SUBJECTS = frozenset(
@@ -37,6 +53,13 @@ PLANNING_SUBJECTS = frozenset(
         SubjectType.MARKETING_PLAN.value,
         SubjectType.BILLING_BATCH.value,
         SubjectType.REFUND_REQUEST.value,
+        SubjectType.FPNA_BUDGET.value,
+        SubjectType.FPNA_ADJUSTMENT.value,
+        SubjectType.FPNA_REVENUE.value,
+        SubjectType.FPNA_FACILITY.value,
+        SubjectType.FPNA_DEBT_EVENT.value,
+        SubjectType.FPNA_MATCH.value,
+        SubjectType.FPNA_CLOSURE.value,
     }
 )
 # What a project must configure before it can go live; planning approvals are optional setup.

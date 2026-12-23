@@ -56,6 +56,6 @@ earlier frontend gaps).
 
 ## Database
 
-Migration `0122` (additive): `sales_plan_allocations`, `sales_plan_exclusions` (both with row-level
+Migration `0122a` (additive; it was `0122` until another team's migration took that number): `sales_plan_allocations`, `sales_plan_exclusions` (both with row-level
 security) and the `dispute_evidence` value of the file-purpose check. Rollback: `alembic downgrade 0121`
 (dispute files are removed first; allocation and exclusion rows are dropped).

@@ -595,7 +595,10 @@ class WorkflowService:
         levels = await self._levels_of(org, project_id, flow.id)
         if not levels:
             raise UnprocessableError("This workflow has no approval levels.")
-        if await self.repo.open_request_of(org, project_id, flow.id):
+        # Planning records are approved one by one: several requests of their workflow may be open.
+        if flow.subject_type not in c.PLANNING_SUBJECTS and await self.repo.open_request_of(
+            org, project_id, flow.id
+        ):
             raise ConflictError(f"There is already an open request for {flow.name}.")
         if not await self._level_users(org, project_id, levels[0]):
             raise UnprocessableError(

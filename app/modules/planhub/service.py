@@ -36,6 +36,7 @@ PLANNING_PREFIXES = (
     "forecast:",
     "certification:",
     "planning:",
+    "fpna_",
 )
 FEATURES = {
     "sales_plans": "sales_planning:view",
