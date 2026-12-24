@@ -29,6 +29,7 @@ from app.core.config import get_settings
 from app.db.session import create_engine, create_session_factory
 from app.db.tenancy import bind_tenant
 from scripts.seed_planning_demo import ORG, guard
+from scripts.throttle import retry_after
 
 TODAY = datetime.now(UTC).date()
 FLOWS = (
@@ -62,7 +63,7 @@ async def main() -> None:
                 r = await http.post("/auth/login", json=creds[who])
                 if r.status_code != 429:
                     break
-                await asyncio.sleep(10)
+                await asyncio.sleep(retry_after(r))
             r.raise_for_status()
             token[who] = r.json()["access_token"]
         r = await http.request(

@@ -12,6 +12,7 @@ from app.modules.auth.dependencies import ModuleCaller
 from app.modules.fpna.automation import Rc432AutomationInput, Rc432AutomationRunPage
 from app.modules.fpna.contract import Rc4Error
 from app.modules.fpna.rc432 import (
+    Rc432ApproverPage,
     Rc432Policy,
     Rc432PolicyAction,
     Rc432PolicyInput,
@@ -31,6 +32,13 @@ from app.modules.fpna.rc432_budget import (
     Rc432BudgetPolicy,
     Rc432BudgetPolicyInput,
     Rc432BudgetPolicyPage,
+    Rc432BudgetPool,
+    Rc432CarryBalancePage,
+    Rc432CarryExtension,
+    Rc432ExtensionDecision,
+    Rc432ExtensionRequest,
+    Rc432LedgerEntry,
+    Rc432PoolReleaseInput,
     Rc432Recommendation,
     Rc432RecommendationAction,
     Rc432RecommendationPage,
@@ -72,6 +80,11 @@ CASH_CLASS = scoped_gate("rc432ListClassifiedCash", "fpna_cash:view")
 EXPORTS = scoped_gate("rc432ListExports", "fpna_report:export")
 BUDGET_VIEW = scoped_gate("rc432ListBudgetPolicies", "fpna_budget:view")
 BUDGET_EDIT = scoped_gate("rc432PreviewUnusedAction", "fpna_budget:edit")
+RETAIN = scoped_gate("rc432RetainUnused", "fpna_budget:edit")
+EXTEND = scoped_gate("rc432RequestCarryExtension", "fpna_budget:edit")
+EXTEND_DECIDE = scoped_gate("rc432DecideCarryExtension", "fpna_budget:act")
+POOL_VIEW = scoped_gate("closed", "fpna_budget:view")
+POOL_EDIT = scoped_gate("closed", "fpna_budget:edit")
 INSIGHT_VIEW = scoped_gate("closed", "fpna_insight:view")
 POLICY_VIEW = scoped_gate("closed", "fpna_policy:view")
 POLICY_MANAGE = scoped_gate("closed", "fpna_policy:manage")
@@ -80,6 +93,110 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 
 def perm(key: str) -> dict[str, str]:
     return {"x-permission": key}
+
+
+@router.post(
+    "/unused-retentions",
+    operation_id="rc432RetainUnused",
+    status_code=201,
+    response_model=Rc432LedgerEntry,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:edit"),
+)
+async def rc432_retain_unused(
+    project_id: UUID, body: Rc432UnusedInput, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, RETAIN], service: Service,
+) -> JSONResponse:  # fmt: skip
+    return respond(await service.rc432_retain_unused(caller, project_id, body, idempotency_key))
+
+
+@router.get(
+    "/budget-pool",
+    operation_id="rc432GetBudgetPool",
+    response_model=Rc432BudgetPool,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:view"),
+)
+async def rc432_get_budget_pool(
+    project_id: UUID, caller: Annotated[ModuleCaller, POOL_VIEW], service: Service,
+    cursor: str | None = None, limit: Limit = 50,
+) -> Rc432BudgetPool:  # fmt: skip
+    return await service.rc432_get_budget_pool(caller, project_id, cursor=cursor, limit=limit)
+
+
+@router.post(
+    "/budget-pool/release-preview",
+    operation_id="rc432PreviewPoolRelease",
+    response_model=Rc432UnusedPreview,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:edit"),
+)
+async def rc432_preview_pool_release(
+    project_id: UUID, body: Rc432PoolReleaseInput, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, POOL_EDIT], service: Service,
+) -> Rc432UnusedPreview:  # fmt: skip
+    return await service.rc432_preview_pool_release(caller, project_id, body)
+
+
+@router.post(
+    "/carry-balances/{balance_id}/extensions",
+    operation_id="rc432RequestCarryExtension",
+    status_code=201,
+    response_model=Rc432CarryExtension,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:edit"),
+)
+async def rc432_request_carry_extension(
+    project_id: UUID, balance_id: UUID, body: Rc432ExtensionRequest, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, EXTEND], service: Service,
+) -> JSONResponse:  # fmt: skip
+    return respond(
+        await service.rc432_request_carry_extension(
+            caller, project_id, balance_id, body, idempotency_key
+        )
+    )
+
+
+@router.post(
+    "/carry-extensions/{extension_id}/actions",
+    operation_id="rc432DecideCarryExtension",
+    response_model=Rc432CarryExtension,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:act"),
+)
+async def rc432_decide_carry_extension(
+    project_id: UUID, extension_id: UUID, body: Rc432ExtensionDecision, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, EXTEND_DECIDE], service: Service,
+) -> JSONResponse:  # fmt: skip
+    return respond(
+        await service.rc432_decide_carry_extension(
+            caller, project_id, extension_id, body, idempotency_key
+        )
+    )
+
+
+@router.get(
+    "/approval-policy-approvers",
+    operation_id="rc432ListPolicyApprovers",
+    response_model=Rc432ApproverPage,
+    responses=ERR,
+    openapi_extra=perm("fpna_policy:manage"),
+)
+async def rc432_list_policy_approvers(
+    project_id: UUID, transaction_type: str, caller: Annotated[ModuleCaller, POLICY_MANAGE], service: Service,
+    kind: Annotated[str, Query(pattern="^(user|role)$")] = "user",
+    search: Annotated[str, Query(min_length=1, max_length=200)] | None = None,
+    cursor: str | None = None, limit: Limit = 50,
+) -> Rc432ApproverPage:  # fmt: skip
+    return await service.rc432_list_policy_approvers(
+        caller,
+        project_id,
+        transaction_type=transaction_type,
+        kind=kind,
+        search=search,
+        cursor=cursor,
+        limit=limit,
+    )
 
 
 @router.get(
@@ -521,3 +638,20 @@ async def rc432_run_automation(
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc432_run_automation(caller, project_id, body, idempotency_key))
+
+
+@router.get(
+    "/carry-balances",
+    operation_id="rc432ListCarryBalances",
+    response_model=Rc432CarryBalancePage,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:view"),
+)
+async def rc432_list_carry_balances(
+    project_id: UUID, caller: Annotated[ModuleCaller, BUDGET_VIEW], service: Service,
+    status: str | None = None, month: Annotated[str | None, Query(pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")] = None,
+    cursor: str | None = None, limit: Limit = 50,
+) -> Rc432CarryBalancePage:  # fmt: skip
+    return await service.rc432_list_carry_balances(
+        caller, project_id, status=status, month=month, cursor=cursor, limit=limit
+    )

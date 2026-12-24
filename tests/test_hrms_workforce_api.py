@@ -4,7 +4,7 @@ Runs as superuser and as the restricted application role (row level security on)
 """
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.modules.auth.service import IdentityService
 from app.modules.hrms.billing_models import LabourCostEntry
 from app.modules.hrms.site_models import SiteAssignment
@@ -150,7 +151,7 @@ async def test_attendance_through_muster_roll_lock(
     await post(client, f"{SITE}/attendance", entry, 409)  # one record per worker, day and shift
     over = {**entry, "work_date": (WORK_DAY - timedelta(days=1)).isoformat(), "overtime_hours": "5"}
     await post(client, f"{SITE}/attendance", over, 422)  # above the work order's limit
-    future = {**entry, "work_date": (datetime.now(UTC).date() + timedelta(days=2)).isoformat()}
+    future = {**entry, "work_date": (today_in("Asia/Kolkata") + timedelta(days=2)).isoformat()}
     await post(client, f"{SITE}/attendance", future, 422)
 
     patched = await client.patch(
@@ -408,7 +409,7 @@ async def test_worker_id_is_sealed_and_documents_drive_compliance(client: AsyncC
     await post(client, f"{WF}/workers", {**dup, "id_number": None}, 422)
 
     wid = created["id"]
-    today = datetime.now(UTC).date()
+    today = today_in("Asia/Kolkata")
     doc = await post(
         client,
         f"{WF}/workers/{wid}/documents",
@@ -573,7 +574,7 @@ async def test_allocation_override_lookup_and_inbox(client: AsyncClient) -> None
         f"{WF}/workers/{pending['id']}/documents",
         {
             "document_type": "Identity proof",
-            "expiry_date": (datetime.now(UTC).date() + timedelta(days=5)).isoformat(),
+            "expiry_date": (today_in("Asia/Kolkata") + timedelta(days=5)).isoformat(),
         },
     )
     counts = (await client.get(f"{WF}/inbox-counts")).json()

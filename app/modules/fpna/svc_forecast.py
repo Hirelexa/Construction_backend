@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import or_, select, text
 
+from app.core.clock import utcnow
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import ModuleCaller
@@ -322,7 +323,7 @@ class ForecastMixin(CashMixin):
         # A forecast of a past day reads the cash register as that day saw it, in a savepoint that is
         # undone afterwards: the shared register always describes today and a pinned run never
         # rewrites it (a later rolling view would otherwise see the past, or the past the present).
-        pinned = run.as_of < date.today()
+        pinned = run.as_of < await self.today(org, request_project)
         for pid in project_ids:
             savepoint = await self.session.begin_nested() if pinned else None
             statuses = await self.rebuild_cash(org, pid, run.as_of)
@@ -593,7 +594,7 @@ class ForecastMixin(CashMixin):
             organization_id=org, project_id=request_project, run=run.model_dump(mode="json", exclude_none=True), coverage=coverage, complete=complete,
             periods=periods, first_breach=first_breach, peak_gap=peak, unscheduled=unscheduled, out_of_horizon=beyond,
             scope_projects=[str(p) for p in project_ids], source_versions=versions, fingerprint=fingerprint, job_id=job_id,
-            scenario_id=run.scenario_id,
+            scenario_id=run.scenario_id, generated_at=utcnow(),
         )  # fmt: skip
         self.session.add(row)
         await self.session.flush()

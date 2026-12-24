@@ -8,7 +8,7 @@ timing of an answer and a lead's creation day are set directly, because no endpo
 """
 
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from itertools import pairwise
 from typing import Any
@@ -18,6 +18,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.modules.analytics import service as analytics_service
 from tests.conftest import AppRole
 from tests.test_inventory_api import (  # noqa: F401  (fixtures)
@@ -34,7 +35,7 @@ from tests.test_inventory_api import (  # noqa: F401  (fixtures)
 )
 from tests.test_sales_api import booked, convert, site  # noqa: F401  (fixtures)
 
-TODAY = datetime.now(UTC).date()
+TODAY = today_in("Asia/Kolkata")
 FUNNEL = ("leads", "contacted", "qualified", "site_visits", "opportunities", "bookings")
 
 

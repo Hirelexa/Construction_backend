@@ -35,14 +35,17 @@ from app.modules.notifications.interface import notify
 from app.modules.planhub.actions import open_action
 from app.modules.planhub.idempotency import Stored
 from app.modules.planhub.models import PlanningException
+from app.modules.planhub.support import project_today
 
 RULES = (
     "month_end", "unused_budget", "overspend", "projected_overrun", "delayed_collection", "cash_shortage",
     "financing_due", "channel_efficiency", "borrowing_dependency", "pending_approvals", "unreconciled_bank",
+    "carry_expiry",
 )  # fmt: skip
 Rule = Literal[
     "month_end", "unused_budget", "overspend", "projected_overrun", "delayed_collection", "cash_shortage",
     "financing_due", "channel_efficiency", "borrowing_dependency", "pending_approvals", "unreconciled_bank",
+    "carry_expiry",
 ]  # fmt: skip
 RECOMMENDATION_DAYS = 30
 
@@ -102,9 +105,9 @@ class AutomationMixin(BudgetMixin2):
 
     async def _recommend(
         self, org: uuid.UUID, project_id: uuid.UUID, *, kind: str, plan: FpnaPlan, line: Any, month: date, amount: Decimal,
-        action: str, role: str, explanation: str, figures: dict[str, Decimal],
+        action: str, role: str, explanation: str, figures: dict[str, Decimal], variant: str = "",
     ) -> bool:  # fmt: skip
-        dedupe = f"{kind}:{plan.id}:{line.key}:{month}"
+        dedupe = f"{kind}:{plan.id}:{line.key}:{month}" + (f":{variant}" if variant else "")
         if await self.session.scalar(
             select(FpnaBudgetRecommendation.id).where(FpnaBudgetRecommendation.dedupe_key == dedupe)
         ):
@@ -144,6 +147,110 @@ class AutomationMixin(BudgetMixin2):
         await self.session.flush()
         return True
 
+    async def _carry_rule(self, org: uuid.UUID, project_id: uuid.UUID) -> tuple[int, int]:
+        """Warn before carried authority expires, freeze what expired, close what was used up. It only records
+        events and recommendations and tells people; no money or cash moves."""
+        from app.modules.fpna import carry
+        from app.modules.fpna.models import FpnaCarryBalance, FpnaPlanLine
+
+        today = await self.today(org, project_id)
+        balances = list(
+            await self.session.scalars(
+                select(FpnaCarryBalance)
+                .where(FpnaCarryBalance.project_id == project_id, FpnaCarryBalance.status.in_(("active", "expired")))
+                .order_by(FpnaCarryBalance.destination_month, FpnaCarryBalance.expires_on, FpnaCarryBalance.created_at, FpnaCarryBalance.id)
+                .limit(500)
+                .with_for_update()  # an extension or a surrender decided at the same moment waits for the run
+            )
+        )  # fmt: skip
+        info = await carry.remaining_by_balance(
+            self.session, self, project_id, org, balances, today
+        )
+        made = dups = 0
+        for b in balances:
+            d = info.get(b.id)
+            if d is None:
+                continue
+            eligible = d["eligible"]
+            if b.status == "expired":
+                b.frozen_amount = min(
+                    b.frozen_amount, eligible
+                )  # spending recorded since is never frozen
+                if b.frozen_amount <= 0:
+                    b.status = "closed"
+                    await carry.event(
+                        self.session, b, "closed", Decimal(0), today, "used up after it expired"
+                    )
+                continue
+            if eligible <= 0:
+                b.status = "closed"
+                await carry.event(
+                    self.session, b, "closed", Decimal(0), today, "nothing left to expire"
+                )
+                continue
+            variant = ""
+            if today > b.expires_on:
+                b.status, b.frozen_amount, variant = "expired", eligible, "expired"
+                await carry.event(
+                    self.session, b, "expired", eligible, today, f"expired after {b.expires_on}"
+                )
+            elif (b.expires_on - today).days <= carry.WARN_DAYS and b.warned_on is None:
+                b.warned_on, variant = today, "warning"
+                await carry.event(
+                    self.session, b, "warned", eligible, today, f"expires after {b.expires_on}"
+                )
+            if not variant:
+                continue
+            plan = await self.session.scalar(
+                select(FpnaPlan)
+                .where(FpnaPlan.root_id == b.root_id, FpnaPlan.status == "active")
+                .limit(1)
+            )
+            line = (
+                await self.session.scalar(
+                    select(FpnaPlanLine).where(
+                        FpnaPlanLine.plan_id == plan.id, FpnaPlanLine.key == b.line_key
+                    )
+                )
+                if plan
+                else None
+            )
+            if plan is None or line is None:
+                continue
+            pol = await bp.active_policy(self.session, org, project_id, line.department_id, today)
+            allowed = pol.actions_allowed if pol else []
+            action = (
+                "surrender"
+                if (variant == "expired" and "surrender" in allowed)
+                else "lapse"
+                if (variant == "expired" and "lapse" in allowed)
+                else "review"
+            )
+            when = (
+                f"expires after {b.expires_on}"
+                if variant == "warning"
+                else f"expired after {b.expires_on} and is now frozen"
+            )
+            ok = await self._recommend(
+                org, project_id, kind="carry_expiry", plan=plan, line=line, month=b.destination_month, amount=eligible, action=action,
+                role="Budget owner and Finance",
+                explanation=f"{calc.text(eligible)} carried into {calc.month_key(b.destination_month)} {when}; nothing moves or posts until someone approves a surrender or lapse.",
+                figures={"carried": b.original_amount, "remaining": d["remaining"], "used": d["used"], "reserved": d["reserved"], "eligible_to_expire": eligible},
+                variant=f"{b.id}:{variant}",
+            )  # fmt: skip
+            made += 1 if ok else 0
+            dups += 0 if ok else 1
+            dept, finance = await carry.responsible_users(
+                self.session, org, project_id, b.department_id
+            )
+            for uid in {*dept, *finance}:
+                await notify(
+                    self.session, organization_id=org, user_id=uid, kind="fpna_carry_expiry", title="Carried budget " + ("expires soon" if variant == "warning" else "has expired"),
+                    body=f"{calc.text(eligible)} carried into {calc.month_key(b.destination_month)} {when}."[:280], link="/crm/finance/fpna/budgets",
+                    project_id=project_id, dedupe_key=f"carry_expiry:{b.id}:{variant}:{uid}", actor_id=None,
+                )  # fmt: skip
+        return made, dups
+
     async def _budget_rule(
         self, org: uuid.UUID, project_id: uuid.UUID, rule: str, month: date
     ) -> tuple[int, int]:
@@ -155,7 +262,7 @@ class AutomationMixin(BudgetMixin2):
             )
         )
         plans = [p for p in plans if month in calc.fiscal_months(p.fiscal_start)]
-        today = date.today()
+        today = await self.today(org, project_id)
         made = dups = 0
         for plan, line, m, use in await self.use_rows(
             project_id, org, plans, {month}, min(today, calc.month_end(month))
@@ -211,7 +318,9 @@ class AutomationMixin(BudgetMixin2):
         self, org: uuid.UUID, project_id: uuid.UUID, rule: str, month: date
     ) -> tuple[int, int]:
         period = calc.month_key(month)
-        today = date.today()
+        today = await self.today(org, project_id)
+        if rule == "carry_expiry":
+            return await self._carry_rule(org, project_id)
         if rule in ("unused_budget", "overspend", "projected_overrun"):
             return await self._budget_rule(org, project_id, rule, month)
         message: str | None = None
@@ -457,8 +566,6 @@ async def run_scheduled(session: AsyncSession) -> dict[str, int]:
     from app.db.tenancy import bind_tenant
 
     counts = {"projects": 0, "rules_run": 0, "failed": 0}
-    month = date.today().replace(day=1)
-    period = calc.month_key(month)
     pairs = (
         await session.execute(
             select(FpnaPlan.organization_id, FpnaPlan.project_id)
@@ -469,6 +576,9 @@ async def run_scheduled(session: AsyncSession) -> dict[str, int]:
     for org, project_id in pairs:
         try:
             await bind_tenant(session, org)
+            # the month is the project's own current month (its calendar, not the server's)
+            month = (await project_today(session, org, project_id)).replace(day=1)
+            period = calc.month_key(month)
             done = set(
                 await session.scalars(
                     select(FpnaAutomationRun.rule).where(

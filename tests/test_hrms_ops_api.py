@@ -2,7 +2,6 @@
 
 import re
 import uuid
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -10,6 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.db.tenancy import clear_bindings
 from app.modules.auth.models import ModuleMembership, ModuleRole, ModuleRolePermission, User
 from app.modules.auth.service import IdentityService
@@ -145,7 +145,7 @@ async def test_contractor_deployment_and_muster_roll_lifecycle(client: AsyncClie
     assert deployment["status"] == "active"
 
     # Record daily muster roll (server calculates total_wage: 10 * 850 + 5 * 120 = 9100.00)
-    today = datetime.now(UTC).date().isoformat()
+    today = today_in("Asia/Kolkata").isoformat()
     m_res = await client.post(
         f"{BASE}/labour/muster-rolls",
         json={
@@ -866,7 +866,7 @@ async def test_dashboard_kpis_allocations_sync_batches_and_ghost_signals(
     client: AsyncClient,
 ) -> None:
     project = await create_project(client)
-    today_str = datetime.now(UTC).date().isoformat()
+    today_str = today_in("Asia/Kolkata").isoformat()
 
     shift_res = await client.post(
         f"{BASE}/shifts",

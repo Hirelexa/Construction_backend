@@ -237,6 +237,9 @@ class FpnaAdjustment(Rc4Row):
     effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[uuid.UUID | None] = _user()
     submitted_by: Mapped[uuid.UUID | None] = _user()
+    # What the movement is for, which the stored kind cannot say (a surrender and a lapse are both a ``lapse``
+    # movement; a pool release is a ``supplement``): see ``authority.label_of``.
+    action_label: Mapped[str | None] = mapped_column(String(14))
 
 
 class FpnaAdjustmentLeg(Rc4Row):
@@ -466,6 +469,9 @@ class FpnaCash(Rc4Row):
     planned_on: Mapped[date | None] = mapped_column(
         Date
     )  # the original planned date, never rewritten
+    # Where planned_on came from: plan | contract | legacy (backfilled by a migration from a date that may
+    # since have moved: reported as unavailable, never as the original) | unavailable (none was recorded).
+    planned_on_basis: Mapped[str | None] = mapped_column(String(12))
     dimensions: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     bank_ref: Mapped[str | None] = mapped_column(String(100))
     digest: Mapped[str] = mapped_column(String(64))
@@ -1106,3 +1112,150 @@ class FpnaAutomationRun(Rc4Row):
     attempts: Mapped[int] = mapped_column(Integer, default=1)
     error: Mapped[str | None] = mapped_column(String(500))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FpnaCarryBalance(Rc4Row):
+    """Budget authority carried into a month under a policy that gives it a validity period.
+
+    ``original_amount`` is what the approved carry moved; what is left of it is worked out from the month's
+    use (consumed and committed cost and pending reservations use the carried amount first). ``expires_on`` is
+    the **last day it may be used** (the validity period includes the destination month). When it passes the
+    unused eligible part is frozen (``frozen_amount``): it cannot be moved again, only surrendered or lapsed.
+    A carry out of a month that holds an active balance inherits its expiry, so chaining never extends it."""
+
+    __tablename__ = "fpna_carry_balances"
+    __table_args__ = (
+        _project("fpna_carry_balances"),
+        CheckConstraint(_in("status", ("active", "expired", "closed")), name="status"),
+        CheckConstraint("original_amount > 0 AND frozen_amount >= 0", name="amounts"),
+        UniqueConstraint(
+            "adjustment_id", "destination_month", "line_key", name="uq_fpna_carry_balances_leg"
+        ),
+        Index("ix_fpna_carry_balances_project", "project_id", "status", "expires_on", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    plan_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    root_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    line_key: Mapped[uuid.UUID] = mapped_column(Uuid)
+    department_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    adjustment_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    source_balance_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    source_month: Mapped[date] = mapped_column(Date)
+    destination_month: Mapped[date] = mapped_column(Date)
+    original_amount: Mapped[Decimal] = _money()
+    expires_on: Mapped[date] = mapped_column(Date)
+    original_expires_on: Mapped[date | None] = mapped_column(
+        Date
+    )  # kept when an extension moves expires_on
+    status: Mapped[str] = mapped_column(String(10), default="active")
+    frozen_amount: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), default=Decimal(0), server_default="0"
+    )
+    policy_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    policy_version: Mapped[int | None] = mapped_column(Integer)
+    warned_on: Mapped[date | None] = mapped_column(Date)
+
+
+class FpnaCarryEvent(Rc4Row):
+    """What happened to a carried balance, append-only (a trigger refuses any change or removal)."""
+
+    __tablename__ = "fpna_carry_events"
+    __table_args__ = (
+        _project("fpna_carry_events"),
+        CheckConstraint(
+            _in("event", ("created", "warned", "expired", "released", "closed", "extended")),
+            name="event",
+        ),
+        Index("ix_fpna_carry_events_balance", "balance_id", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    balance_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("fpna_carry_balances.id", ondelete="CASCADE")
+    )
+    event: Mapped[str] = mapped_column(String(10))
+    amount: Mapped[Decimal] = _money()
+    detail: Mapped[str | None] = mapped_column(String(300))
+    business_date: Mapped[date] = mapped_column(Date)
+
+
+class FpnaAuthorityLedger(Rc4Row):
+    """Every decision about unused authority, append-only (a trigger refuses any change or removal).
+
+    ``pool_effect`` is what the entry did to the project's central budget pool: a surrender adds what it took
+    out of the budget, a pool release takes out what it put back; the rest are 0. The pool balance is the sum,
+    so the annual identity ``authority change + pool credits - pool releases = external supplements - lapses``
+    holds by construction and no bank or cash row is ever involved."""
+
+    __tablename__ = "fpna_authority_ledger"
+    __table_args__ = (
+        _project("fpna_authority_ledger"),
+        CheckConstraint(
+            _in(
+                "entry",
+                (
+                    "retain",
+                    "reserve",
+                    "surrender",
+                    "lapse",
+                    "pool_release",
+                    "carry_forward",
+                    "redistribute",
+                ),
+            ),
+            name="entry",
+        ),
+        CheckConstraint("amount >= 0", name="amount"),
+        Index("ix_fpna_authority_ledger_project", "project_id", "created_at", "id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    entry: Mapped[str] = mapped_column(String(14))
+    amount: Mapped[Decimal] = _money()
+    pool_effect: Mapped[Decimal] = mapped_column(
+        Numeric(18, 2), default=Decimal(0), server_default="0"
+    )
+    adjustment_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    line_key: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    month: Mapped[date | None] = mapped_column(Date)
+    department_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    reason: Mapped[str] = mapped_column(String(1000))
+    business_date: Mapped[date] = mapped_column(Date)
+    created_by: Mapped[uuid.UUID | None] = _user()
+
+
+class FpnaCarryExtension(Rc4Row):
+    """A request to move the expiry of a carried balance later. It needs a reason and a second person's
+    approval; the balance keeps its original expiry beside the revised one. Only an unexpired balance can be
+    extended: expired authority is never revived."""
+
+    __tablename__ = "fpna_carry_extensions"
+    __table_args__ = (
+        _project("fpna_carry_extensions"),
+        CheckConstraint(_in("status", ("pending", "approved", "rejected")), name="status"),
+        Index(
+            "uq_fpna_carry_extensions_pending",
+            "balance_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _org()
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    balance_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("fpna_carry_balances.id", ondelete="CASCADE")
+    )
+    status: Mapped[str] = mapped_column(String(10), default="pending", server_default="pending")
+    from_expires_on: Mapped[date] = mapped_column(Date)
+    to_expires_on: Mapped[date] = mapped_column(Date)
+    reason: Mapped[str] = mapped_column(String(300))
+    requested_by: Mapped[uuid.UUID | None] = _user()
+    decided_by: Mapped[uuid.UUID | None] = _user()
+    decision_reason: Mapped[str | None] = mapped_column(String(300))
+    decided_on: Mapped[date | None] = mapped_column(Date)

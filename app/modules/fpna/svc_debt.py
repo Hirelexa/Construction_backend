@@ -210,8 +210,9 @@ class DebtMixin(MoveMixin):
                 repaid += e.principal
                 interest_paid += e.interest
         rows = _rows_from_json(facility.schedule or [])
-        capitalized = sum((r.capitalized for r in rows if r.due_on <= date.today()), Decimal(0))
-        due_interest = sum((r.interest for r in rows if r.due_on <= date.today()), Decimal(0))
+        today = await self.today(facility.organization_id, facility.project_id)
+        capitalized = sum((r.capitalized for r in rows if r.due_on <= today), Decimal(0))
+        due_interest = sum((r.interest for r in rows if r.due_on <= today), Decimal(0))
         return {
             "drawn": drawn, "undrawn": facility.sanctioned - drawn,
             "outstanding": max(Decimal(0), drawn + (capitalized if drawn else Decimal(0)) - repaid),

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.core.errors import ErrorResponse, NotFoundError
 from app.core.pagination import MAX_LIMIT
 from app.modules.planhub.idempotency import Stored
@@ -48,14 +49,10 @@ async def project_today(
     session: AsyncSession, organization_id: uuid.UUID, project_id: uuid.UUID
 ) -> date:
     """Today on the project's own calendar (its timezone), never the server's."""
-    today = await session.scalar(
-        text(
-            "SELECT (now() AT TIME ZONE timezone)::date FROM projects "
-            "WHERE id = :p AND organization_id = :o"
-        ),
+    zone = await session.scalar(
+        text("SELECT timezone FROM projects WHERE id = :p AND organization_id = :o"),
         {"p": project_id, "o": organization_id},
     )
-    if today is None:
+    if zone is None:
         raise NotFoundError("Project not found.")
-    assert isinstance(today, date)  # noqa: S101
-    return today
+    return today_in(str(zone))

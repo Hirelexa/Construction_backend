@@ -187,6 +187,73 @@ async def registered_version(
     return version if current == digest else None
 
 
+async def release_state(
+    session: AsyncSession, org: uuid.UUID, project_id: uuid.UUID, mapping: PaymentMilestoneMapping,
+    *, tower_id: uuid.UUID | None, unit_id: uuid.UUID | None, cert: BillingCertificate | None = None,
+) -> tuple[bool, str]:  # fmt: skip
+    """Is the rule's release condition met for one booking's tower and unit? (and why not)
+
+    * ``as_certified``: a rule written before conditions existed: the certificate of its milestone releases it.
+    * ``unit_certified``: the milestone is this booking's own unit's.
+    * ``tower_certified``: a certificate **issued for the tower** (scope tower) releases it; a certificate of one
+      unit or of the project does not.
+    * ``all_units_certified``: every unit of the scope that has a milestone with this milestone's code is certified."""
+    cond = mapping.release_condition
+    if cond == "as_certified" or (mapping.milestone_id is None and cond != "tower_certified"):
+        return True, ""
+    if cond == "tower_certified":
+        if cert is None:  # no request in hand: the latest certificate of the rule's subject decides
+            subject = (
+                f"unit_milestone:{mapping.milestone_id}"
+                if mapping.milestone_id
+                else f"wbs:{mapping.wbs_id}"
+            )
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT scope_kind, tower_id, status FROM billing_certificates WHERE project_id = :p"
+                        " AND subject_key = :s ORDER BY version DESC LIMIT 1"
+                    ),
+                    {"p": project_id, "s": subject},
+                )
+            ).first()
+            ok = (
+                row is not None
+                and row.status == "certified"
+                and row.scope_kind == "tower"
+                and row.tower_id == tower_id
+            )
+        else:
+            ok = cert.scope_kind == "tower" and cert.tower_id == tower_id
+        return ok, "Only a certificate issued for the whole tower releases this rule."
+    ms = (
+        await session.execute(
+            text("SELECT m.unit_id AS m_unit, m.code FROM unit_milestones m WHERE m.id = :m"),
+            {"m": mapping.milestone_id},
+        )
+    ).first()
+    if ms is None:
+        return False, "The milestone this rule waits for no longer exists."
+    if cond == "unit_certified":
+        return (ms.m_unit == unit_id), "Only this unit's own milestone releases a unit rule."
+    rows = (
+        await session.execute(
+            text(
+                "SELECT m.id, (SELECT c.status FROM billing_certificates c WHERE c.project_id = :p"
+                " AND c.subject_key = 'unit_milestone:' || m.id ORDER BY c.version DESC LIMIT 1) AS st"
+                " FROM unit_milestones m JOIN units u ON u.id = m.unit_id WHERE m.project_id = :p"
+                " AND m.organization_id = :o AND m.code = :c"
+                " AND (CAST(:t AS uuid) IS NULL OR u.tower_id = CAST(:t AS uuid))"
+            ),
+            {"p": project_id, "o": org, "c": ms.code, "t": tower_id if mapping.scope_kind == "tower" else None},
+        )
+    ).all()  # fmt: skip
+    done = sum(1 for r in rows if r.st == "certified")
+    return bool(rows) and done == len(
+        rows
+    ), f"{done} of {len(rows)} applicable units are certified."
+
+
 class PlanRulesService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -339,6 +406,19 @@ class PlanRulesService:
             )
         if tower_id != d.scope.tower_id:
             raise UnprocessableError("This construction stage belongs to another tower.")
+    async def _default_condition(
+        self, org: uuid.UUID, project_id: uuid.UUID, d: c.MappingDraft
+    ) -> str:
+        """What a new rule waits for, from its scope: a unit rule waits for that unit; a tower rule named to a
+        unit's milestone waits for every unit of the tower (one unit never releases it alone); one named to a work
+        package waits for a certificate issued for the tower. Project rules keep the earlier behaviour."""
+        if d.scope.kind == "unit":
+            return "unit_certified"
+        if d.scope.kind != "tower":
+            return "as_certified"
+        if d.milestone_id is None:
+            return "tower_certified" if d.wbs_id is not None else "as_certified"
+        return "all_units_certified"
 
     async def list_rules(
         self,
@@ -416,6 +496,7 @@ class PlanRulesService:
                 wbs_id=draft.wbs_id,
                 milestone_id=draft.milestone_id,
                 percentage=Decimal(draft.percentage),
+                release_condition=await self._default_condition(org, project_id, draft),
             )
             self.session.add(row)
             try:
@@ -477,6 +558,7 @@ class PlanRulesService:
             row.certificate_policy = merged.certificate_policy
             row.wbs_id, row.milestone_id = merged.wbs_id, merged.milestone_id
             row.percentage = Decimal(merged.percentage)
+            row.release_condition = await self._default_condition(org, project_id, merged)
             row.version += 1
             await self.session.flush()
             add_audit(
@@ -951,6 +1033,20 @@ class BillingService:
             if not matching:
                 continue
             mapping = min(matching, key=lambda m: str(m.id))
+            met, why = await release_state(
+                self.session, org, project_id, mapping,
+                tower_id=tower_of.get(comp.booking_id), unit_id=unit_of.get(comp.booking_id), cert=cert,
+            )  # fmt: skip
+            if not met:
+                exclusions.append(
+                    c.Issue(
+                        code="release_condition_not_met",
+                        message=f"Booking {comp.booking_number}: {why}",
+                        severity="warning",
+                        source_id=comp.booking_id,
+                    )
+                )
+                continue
             eligible = comp.amount if self._eligible(comp, mapping, today) else Decimal(0)
             prior = await self._prior_net(comp.booking_id, comp.milestone_id, comp.seq)
             new = delta(eligible, prior)

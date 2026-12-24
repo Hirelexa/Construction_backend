@@ -174,6 +174,34 @@ async def test_planned_dates_overdue_days_and_projections_that_are_not_debt(
     assert after["planned_on"] == "2026-12-01"
     assert len(after["revisions"]) == 1
     assert after["revisions"][0]["expected_on"] == str(TODAY)
+    # D-02: the original dates are kept apart from the revised one, the receipt and the bank clearance
+    assert (after["planned_on_basis"], after["actual_received_on"], after["bank_cleared_on"]) == (
+        "plan",
+        None,
+        None,
+    )
+    assert after["expected_on"] != after["planned_on"]  # revised and original are separate facts
+    demand = next(c for c in page if c["kind"] == "demand")
+    assert (demand["planned_on_basis"], demand["planned_on"]) == (
+        "contract",
+        demand["contractual_due_on"],
+    )
+    # a legacy row whose original date cannot be established is reported unavailable, never invented
+    await fp.sql(
+        session, app_role,
+        "update fpna_cash set planned_on_basis = 'legacy' where id = :i", i=uuid.UUID(target),
+    )  # fmt: skip
+    legacy = next(
+        c
+        for c in (await call(api, "GET", fp.path(fin, "/collections"), ADMIN, params={"as_of": str(TODAY), "limit": 100})).json()["items"]
+        if c["id"] == target
+    )  # fmt: skip
+    assert (legacy["planned_on"], legacy["planned_on_basis"], legacy["behind_plan_days"]) == (
+        None,
+        "unavailable",
+        0,
+    )
+    assert len(legacy["revisions"]) == 1  # the history is untouched
 
 
 def nov_date() -> Any:

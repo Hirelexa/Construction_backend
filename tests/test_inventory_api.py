@@ -3,6 +3,7 @@
 Each test runs as the superuser and as a plain role, where row level security really applies.
 """
 
+import itertools
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -55,6 +56,18 @@ async def world(identity: IdentityService) -> None:
         )  # fmt: skip
 
 
+def _client_ns(api: object) -> int:
+    """A number that belongs to this client object alone. ``id(api)`` is reused by Python once a client is gone, so
+    a token signed in by an earlier test (whose session the rebuilt database no longer has) could be picked up
+    by a later one and fail with 401 ``invalid_token`` depending on how fast the run was."""
+    ns = vars(api).get("_token_ns")
+    if ns is None:
+        ns = next(_NS)
+        vars(api)["_token_ns"] = ns
+    return int(ns)
+
+
+_NS = itertools.count(1)
 _TOKENS: dict[tuple[int, str], str] = {}
 _ISSUED: dict[tuple[int, str], float] = {}
 # A signed-in token is reused for a while, then replaced by a new sign-in: a long run (or a laptop that
@@ -87,7 +100,7 @@ async def api(
 
 
 async def token_for(api: AsyncClient, email: str) -> str:
-    key = (id(api), email)
+    key = (_client_ns(api), email)
     if key in _TOKENS and time.time() - _ISSUED.get(key, 0.0) > _TOKEN_REUSE_SECONDS:
         del _TOKENS[key]
     if key not in _TOKENS:

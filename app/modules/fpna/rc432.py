@@ -92,6 +92,19 @@ class Rc432Policy(Rc432):
     actions: list[Literal["activate", "retire"]]
 
 
+class Rc432ApproverOption(Rc432):
+    """Names only: an id and a label. Nothing else about a person or a role is offered."""
+
+    id: uuid.UUID
+    label: str
+    kind: Literal["user", "role"]
+
+
+class Rc432ApproverPage(Rc432):
+    items: list[Rc432ApproverOption]
+    next_cursor: str | None
+
+
 class Rc432PolicyPage(Rc432):
     items: list[Rc432Policy]
     next_cursor: str | None
@@ -215,6 +228,57 @@ class PolicyMixin(VersionMixin):
         issues = await pol.validate(self.session, caller.organization_id, d, exclude_key=exclude)
         ok = not (issues["conflicts"] or issues["circular"] or issues["deadlocks"])
         return Rc432Validation(valid=ok, **issues)
+
+    async def rc432_list_policy_approvers(
+        self, caller: ModuleCaller, project_id: uuid.UUID, *, transaction_type: str, kind: str,
+        search: str | None, cursor: str | None, limit: int,
+    ) -> Rc432ApproverPage:  # fmt: skip
+        """Who could be named as an approver of this kind of transaction: only people (or roles) who hold the
+        decision grant for it, so a policy manager cannot pick someone who could never decide. Names only; it is not
+        the employee directory and needs the policy-management grant."""
+        from sqlalchemy import text
+
+        from app.core.cursor import decode_cursor, encode_cursor
+
+        await self.project(caller, project_id)
+        key = pol.DECIDE_KEY.get(transaction_type)
+        if key is None:
+            raise UnprocessableError("Unknown transaction type.")
+        if kind == "role":
+            sql = (
+                "SELECT r.id, r.name AS label FROM module_roles r WHERE r.organization_id = :o AND r.module_id = 'crm' "
+                "AND EXISTS (SELECT 1 FROM module_role_permissions p WHERE p.role_id = r.id AND p.permission = :k)"
+            )
+        else:
+            sql = (
+                "SELECT DISTINCT u.id, u.name AS label FROM users u JOIN module_memberships m ON m.account_id = u.account_id "
+                "AND m.organization_id = u.organization_id AND m.module_id = 'crm' AND m.status = 'active' "
+                "WHERE u.organization_id = :o AND u.status = 'active' AND EXISTS (SELECT 1 FROM module_role_permissions p "
+                "WHERE p.role_id = m.role_id AND p.permission = :k)"
+            )
+        after = decode_cursor(cursor, 1)
+        rows = (
+            await self.session.execute(
+                text(
+                    f"SELECT * FROM ({sql}) x WHERE (CAST(:q AS text) IS NULL OR label ILIKE CAST(:q AS text)) "
+                    "AND (CAST(:a AS uuid) IS NULL OR id > CAST(:a AS uuid)) ORDER BY id LIMIT :n"
+                ),
+                {
+                    "o": caller.organization_id, "k": key, "n": limit + 1,
+                    "q": f"%{search}%" if search else None, "a": uuid.UUID(after[0]) if after else None,
+                },
+            )
+        ).all()  # fmt: skip
+        page = rows[:limit]
+        return Rc432ApproverPage(
+            items=[
+                Rc432ApproverOption(
+                    id=r.id, label=r.label, kind="role" if kind == "role" else "user"
+                )
+                for r in page
+            ],
+            next_cursor=encode_cursor(str(page[-1].id)) if len(rows) > limit else None,
+        )
 
     async def rc432_list_policies(
         self, caller: ModuleCaller, project_id: uuid.UUID, *, transaction_type: str | None, status: str | None,
@@ -484,10 +548,16 @@ class PolicyMixin(VersionMixin):
                 blockers=[f"'{p.name}' (version {p.version}) fits equally" for p in res.conflict],
                 explanation="More than one policy of the same specificity covers this amount.",
             )  # fmt: skip
+        if res.policy is None and res.uncovered:
+            return Rc432Simulation(
+                coverage="gap", policy_id=None, policy_version=None, mode="none", required_count=0, levels=[],
+                blockers=["Policies are configured for this kind of transaction but no band covers this amount: the request would be refused."],
+                explanation="A band must cover this amount (a maximum is inclusive, the next band begins above it); close the gap.",
+            )  # fmt: skip
         if res.policy is None:
             return Rc432Simulation(
                 coverage="gap", policy_id=None, policy_version=None, mode="none", required_count=0, levels=[], blockers=[],
-                explanation="No approval policy covers this transaction: the project's approval workflow decides it as before.",
+                explanation="No approval policy is configured for this transaction: the project's approval workflow decides it as before.",
             )  # fmt: skip
         p = res.policy
         key = pol.DECIDE_KEY[body.transaction_type]

@@ -17,6 +17,7 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.core.config import get_settings
 from app.db.tenancy import clear_bindings
 from app.modules.auth.service import IdentityService
@@ -116,7 +117,7 @@ async def add_booking(
                 "l": lead_id, "s": status, "b": buyer,
                 # Each value is computed here: one bound value used both as varchar and in a CASE
                 # makes asyncpg infer two types for it.
-                "reg": date.today() if status == "registered" else None,  # noqa: DTZ011
+                "reg": today_in("Asia/Kolkata") if status == "registered" else None,
                 "cat": datetime.now(UTC) if status == "cancelled" else None,
                 "why": "x" if status == "cancelled" else None,
             },

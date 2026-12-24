@@ -16,6 +16,13 @@ from app.modules.finance.rcv_billing import BillingService, PlanRulesService
 from app.modules.finance.rcv_credit import LoanService, RefundService
 from app.modules.finance.rcv_evidence import EvidenceService
 from app.modules.finance.rcv_position import PositionService
+from app.modules.finance.rcv_release import (
+    Rc432ReleaseConditionInput,
+    Rc432ReleaseRule,
+    Rc432ReleaseRulePage,
+    list_release_rules,
+    set_release_condition,
+)
 from app.modules.planhub.interface import STANDARD_ERRORS, Cursor, IdemKey, Limit, respond
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["collections"], responses=STANDARD_ERRORS)
@@ -106,6 +113,38 @@ async def list_payment_rules(
     return await service.list_rules(
         caller, project_id, cursor=cursor, limit=limit, payment_plan_id=payment_plan_id
     )
+
+
+@router.get(
+    "/payment-release-rules",
+    response_model=Rc432ReleaseRulePage,
+    operation_id="rc432ListReleaseRules",
+    openapi_extra={"x-permission": "billing_rules:view"},
+)
+async def rc432_list_release_rules(
+    project_id: uuid.UUID,
+    session: SessionDep,
+    caller: Annotated[Caller, RulesView],
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> Rc432ReleaseRulePage:
+    return await list_release_rules(session, caller, project_id, cursor=cursor, limit=limit)
+
+
+@router.put(
+    "/payment-release-rules/{id}",
+    response_model=Rc432ReleaseRule,
+    operation_id="rc432SetReleaseCondition",
+    openapi_extra={"x-permission": "billing_rules:edit"},
+)
+async def rc432_set_release_condition(
+    project_id: uuid.UUID,
+    id: uuid.UUID,
+    body: Rc432ReleaseConditionInput,
+    session: SessionDep,
+    caller: Annotated[Caller, RulesEdit],
+) -> Rc432ReleaseRule:
+    return await set_release_condition(session, caller, project_id, id, body)
 
 
 @router.post(

@@ -68,6 +68,14 @@ async def eligible(
     return out
 
 
+def in_band(amount: Decimal, lo: Decimal, hi: Decimal | None) -> bool:
+    """One boundary rule for preview, validation and execution. A band is "above ``lo``, up to and including
+    ``hi``" (a maximum described as "up to" is inclusive, the next band begins above it); the lowest band, which
+    starts at zero, also holds zero. Exact Decimal comparisons: 10,00,000.00 is in the lower band, .01 above it."""
+    above = amount > lo or (lo == 0 and amount >= 0)
+    return above and (hi is None or amount <= hi)
+
+
 def _overlap(a_lo: Decimal, a_hi: Decimal | None, b_lo: Decimal, b_hi: Decimal | None) -> bool:
     return (a_hi is None or b_lo < a_hi) and (b_hi is None or a_lo < b_hi)
 
@@ -180,6 +188,10 @@ async def validate(
         cursor = max(cursor, b_hi) if b_hi is not None else cursor
         if b_hi is None:
             cursor = Decimal("1e18")
+    if cursor < Decimal("1e18"):
+        issues["gaps"].append(
+            f"No policy covers amounts above {cursor} for this scope: such a request would be refused, not approved unchecked."
+        )
     return issues
 
 
@@ -187,6 +199,7 @@ async def validate(
 class Resolved:
     policy: FpnaApprovalPolicy | None
     conflict: list[FpnaApprovalPolicy]
+    uncovered: bool = False
 
 
 async def resolve(
@@ -206,16 +219,19 @@ async def resolve(
         )
     )
     fits = []
+    applicable: list[FpnaApprovalPolicy] = []
     for r in rows:
         if r.expires_on is not None and r.expires_on < as_of:
             continue
         if r.project_id not in (None, project_id) or r.department_id not in (None, department_id):
             continue
-        if amount < r.min_amount or (r.max_amount is not None and amount >= r.max_amount):
+        applicable.append(r)
+        if not in_band(amount, r.min_amount, r.max_amount):
             continue
         fits.append(r)
     if not fits:
-        return Resolved(None, [])
+        # a configured policy that covers this scope but not this amount never lets the request through unchecked
+        return Resolved(None, [], uncovered=bool(applicable))
 
     def rank(r: FpnaApprovalPolicy) -> int:
         return (r.project_id is not None) * 2 + (r.department_id is not None)
@@ -236,16 +252,21 @@ def snapshot_of(p: FpnaApprovalPolicy) -> dict[str, Any]:
 async def bind_on_submit(
     session: AsyncSession, org: uuid.UUID, *, project_id: uuid.UUID, source_type: str,
     source_id: uuid.UUID, source_version: int, transaction_type: str, department_id: uuid.UUID | None,
-    amount: Decimal, submitter: uuid.UUID,
+    amount: Decimal, submitter: uuid.UUID, today: date,
 ) -> FpnaPolicyBinding | None:  # fmt: skip
     """Pin the policy version to a request being sent. Refuses when nobody independent could approve."""
     res = await resolve(
         session, org, transaction_type=transaction_type, project_id=project_id,
-        department_id=department_id, amount=amount, currency="INR", as_of=datetime.now(UTC).date(),
+        department_id=department_id, amount=amount, currency="INR", as_of=today,
     )  # fmt: skip
     if res.conflict:
         raise PolicyMissingError(
             "More than one approval policy fits this transaction equally; an administrator must resolve it."
+        )
+    if res.policy is None and res.uncovered:
+        raise PolicyMissingError(
+            "Approval policies are configured for this kind of transaction, but none covers this amount. "
+            "Nothing was sent; an administrator must close the gap in the bands."
         )
     if res.policy is None:
         return None
