@@ -1,7 +1,7 @@
 """rc4 3 2 authority ledger extensions release conditions
 
-Revision ID: 0136
-Revises: 0135
+Revision ID: 0137
+Revises: 0136
 Create Date: 2026-12-24 09:28:02.927832
 """
 
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0136'
-down_revision: str | None = '0135'
+revision: str = '0137'
+down_revision: str | None = '0136'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -104,7 +104,7 @@ def upgrade() -> None:
         "payment_milestone_mappings",
         "release_condition IN ('as_certified', 'unit_certified', 'tower_certified', 'all_units_certified')",
     )
-    # Provenance of the original planned date. Rows 0131 backfilled from a plan month are 'plan'; the others were
+    # Provenance of the original planned date. Rows 0135 backfilled from a plan month are 'plan'; the others were
     # filled from the due date as it stood then, which may have moved since: 'legacy', reported as unavailable.
     op.execute(
         """
