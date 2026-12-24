@@ -406,6 +406,7 @@ class PlanRulesService:
             )
         if tower_id != d.scope.tower_id:
             raise UnprocessableError("This construction stage belongs to another tower.")
+
     async def _default_condition(
         self, org: uuid.UUID, project_id: uuid.UUID, d: c.MappingDraft
     ) -> str:

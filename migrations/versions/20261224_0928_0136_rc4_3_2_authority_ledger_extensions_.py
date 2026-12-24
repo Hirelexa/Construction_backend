@@ -1,7 +1,7 @@
 """rc4 3 2 authority ledger extensions release conditions
 
-Revision ID: 0133
-Revises: 0132
+Revision ID: 0136
+Revises: 0135
 Create Date: 2026-12-24 09:28:02.927832
 """
 
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0133'
-down_revision: str | None = '0132'
+revision: str = '0136'
+down_revision: str | None = '0135'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
