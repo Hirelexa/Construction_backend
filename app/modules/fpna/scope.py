@@ -35,7 +35,6 @@ DEPT_AWARE = frozenset(
         "rc4ActAdjustment", "rc4GetOverview", "rc4ListInsights", "rc4GetInsight", "rc4ReviewInsight",
         "rc4ListApprovals", "rc4ListCash", "rc4GetCash", "rc4CreateExport",
         "rc41ResolvePeople", "rc43MyScope", "rc432ListCollections", "rc432ListClassifiedCash", "rc432ListExports", "rc432ListBudgetPolicies", "rc432PreviewUnusedAction", "rc432ListBudgetRecommendations", "rc432ActBudgetRecommendation", "rc432GetAnnualReconciliation",
-        "rc41ResolvePeople", "rc43MyScope",
     }
 )  # fmt: skip
 

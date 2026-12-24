@@ -16,7 +16,6 @@ from tests import test_inventory_api as inv
 from tests.conftest import AppRole
 from tests.finance_support import accounts, api, world  # noqa: F401  (fixtures: both DB roles)
 from tests.sp_support import ADMIN, PM, SALES, VIEWER, call, key, ok, user_id
-from tests.sp_support import ADMIN, PM, SALES, VIEWER, call, key, user_id
 from tests.test_fpna_bank_maker_checker import MAKER, act
 from tests.test_fpna_financing_recon import bank_line
 from tests.test_fpna_treasury_api import TODAY, cash
