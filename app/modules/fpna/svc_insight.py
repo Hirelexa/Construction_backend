@@ -7,7 +7,7 @@ the ordinary adjustment preview and approval.
 """
 
 import uuid
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -71,6 +71,7 @@ class InsightMixin(ForecastMixin):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc4InsightPage]:
+            today = await self.today(caller.organization_id, project_id)
             fc = await self.session.scalar(
                 select(FpnaForecast).where(
                     FpnaForecast.id == body.forecast_id, FpnaForecast.project_id == project_id
@@ -133,12 +134,12 @@ class InsightMixin(ForecastMixin):
                     caller.organization_id,
                     plans,
                     {month},
-                    min(calc.month_end(month), date.today()),
+                    min(calc.month_end(month), today),
                 )
                 under = [
                     (p, ln, m, u)
                     for p, ln, m, u in rows
-                    if u.transferable > 0 and calc.month_end(m) <= date.today()
+                    if u.transferable > 0 and calc.month_end(m) <= today
                 ]
                 nxt = calc.add_months(month, 1)
                 for p, ln, m, u in under[:3]:
@@ -240,7 +241,7 @@ class InsightMixin(ForecastMixin):
                     text(
                         "SELECT coalesce(sum(total_amount - received_amount), 0) FROM invoices WHERE project_id = :p AND voided_at IS NULL AND due_date < :d AND received_amount < total_amount"
                     ),
-                    {"p": project_id, "d": date.today()},
+                    {"p": project_id, "d": today},
                 )
                 total = await self.session.scalar(
                     text(

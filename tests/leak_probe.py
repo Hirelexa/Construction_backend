@@ -12,7 +12,6 @@ import tempfile
 import tracemalloc
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from tracemalloc import Snapshot
 
 from fastapi import FastAPI
@@ -20,6 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
+from app.core.clock import today_in
 from app.core.config import get_settings
 from app.core.security.passwords import PasswordService
 from app.db.session import get_session
@@ -104,7 +104,7 @@ async def one_round(
         f"{marketing}/spend",
         json={
             "source_id": source_id,
-            "spend_date": str(datetime.now(UTC).date()),
+            "spend_date": str(today_in("Asia/Kolkata")),
             "amount": "10.00",
         },
         headers={"Idempotency-Key": uuid.uuid4().hex},

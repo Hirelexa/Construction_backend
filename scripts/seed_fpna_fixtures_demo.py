@@ -37,6 +37,7 @@ from app.core.config import get_settings
 from app.db.session import create_engine, create_session_factory
 from app.db.tenancy import bind_tenant
 from scripts.seed_planning_demo import ORG, guard
+from scripts.throttle import retry_after
 
 TODAY = datetime.now(UTC).date()
 FY = date(TODAY.year if TODAY.month >= 4 else TODAY.year - 1, 4, 1)
@@ -62,7 +63,7 @@ async def main() -> None:
                 r = await http.post("/auth/login", json=creds[who])
                 if r.status_code != 429:
                     break
-                await asyncio.sleep(15)
+                await asyncio.sleep(retry_after(r))
             r.raise_for_status()
             tokens[who] = r.json()["access_token"]
         r = await http.request(
@@ -374,7 +375,7 @@ async def main() -> None:
         if r.status_code == 201:
             event = r.json()
             break
-        await asyncio.sleep(10)
+        await asyncio.sleep(retry_after(r))
     if not event:
         raise SystemExit(f"the draw was not accepted: {r.status_code} {r.text[:200]}")
     event = await decide(p11, "debt-events", event, ("submit", "approve"))

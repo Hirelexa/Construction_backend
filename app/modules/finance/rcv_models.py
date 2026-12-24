@@ -189,6 +189,13 @@ class PaymentMilestoneMapping(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     wbs_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     milestone_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     percentage: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    # What must be certified before the rule releases its stage: as_certified (a rule written before
+    # conditions existed), unit_certified, tower_certified (the tower's own milestone) or
+    # all_units_certified (every unit of the scope with the milestone's code). A unit's milestone
+    # alone never releases a whole tower.
+    release_condition: Mapped[str] = mapped_column(
+        String(20), server_default="as_certified", default="as_certified"
+    )
 
 
 class BillingCertificate(UUIDPrimaryKeyMixin, Base):

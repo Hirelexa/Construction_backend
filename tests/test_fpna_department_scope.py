@@ -53,9 +53,6 @@ async def scope(
         "department_id": ids[dept],
         "project_id": project or ids["fin"].project,
     }
-    body = {"user_id": who_id, "department_id": ids[dept]}
-    if project:
-        body["project_id"] = project
     return await call(
         api, "POST", fp.path(ids["fin"], "/department-scopes"), ADMIN, json=body, headers=key()
     )

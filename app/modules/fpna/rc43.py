@@ -21,7 +21,6 @@ from app.modules.forecast.models import CashflowForecast, ForecastVersion
 from app.modules.fpna import calc
 from app.modules.fpna.contract import Rc4Match, Rc4MatchInput, Rc4MatchPart
 from app.modules.fpna.errors import ApprovalRequiredError, InvalidTransitionError
-from app.modules.fpna.errors import InvalidTransitionError
 from app.modules.fpna.models import (
     FpnaDepartmentScope,
     FpnaForecast,
@@ -346,10 +345,6 @@ class VersionMixin(TransferMixin):
             {"u": user_id, "o": org},
         )
         if who is None:
-        if not await self.session.scalar(
-            text("SELECT 1 FROM users WHERE id = :u AND organization_id = :o"),
-            {"u": user_id, "o": org},
-        ):
             raise NotFoundError("That person is not found.")
         grant = await self.user_can(org, user_id, "fpna_access:all_departments")
         rows = (
@@ -376,7 +371,6 @@ class VersionMixin(TransferMixin):
             mode, note = "none", "No departmental access on this project: nothing is assigned."
         return Rc431Access(
             user_id=user_id, user_name=who, mode=mode, all_departments_grant=grant,
-            user_id=user_id, mode=mode, all_departments_grant=grant,
             departments=[] if grant else names, assignments=assignments, note=note,
         )  # fmt: skip
 

@@ -41,6 +41,7 @@ from app.modules.inventory.booking import (
 from app.modules.leads.interface import set_rating
 from app.modules.notifications.interface import notify
 from app.modules.owners.interface import ApplicantData, save_applicants, save_deposits
+from app.modules.planhub.support import project_today
 from app.modules.projects.interface import booking_terms_settings
 from app.modules.sales.base import SalesBase
 from app.modules.sales.models import Booking, ChargeLine
@@ -430,7 +431,7 @@ class BookingService(SalesBase):
         price, final_lines = price_from(sheet if sheet is not None else unit, parking_amount)
 
         # 6. The buyer's name and contact are copied from the lead; the terms come from the form.
-        booked_on = data.booked_on or datetime.now(UTC).date()
+        booked_on = data.booked_on or await project_today(self.session, org, project_id)
         terms = data.terms
         accepted = terms is not None and terms.accepted
         now = datetime.now(UTC)

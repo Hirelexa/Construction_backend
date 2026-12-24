@@ -17,6 +17,7 @@ from httpx import AsyncClient, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.db.tenancy import clear_bindings
 from app.modules.auth.service import IdentityService
 from tests import test_inventory_api as inv
@@ -29,7 +30,7 @@ ACCOUNTS, ACCOUNTS2 = "accounts@acme.test", "accounts2@acme.test"
 call, ok = inv.call, inv.ok
 world = inv.world
 
-TODAY = datetime.now(UTC).date()
+TODAY = today_in("Asia/Kolkata")
 PLAN = [
     ("On booking", 30, "on_booking"),
     ("Foundation", 30, "on_stage"),

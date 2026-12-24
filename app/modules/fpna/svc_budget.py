@@ -784,7 +784,18 @@ class BudgetMixin(Rc4Base):
             )
             .group_by(FpnaPlan.root_id, FpnaAdjustmentLeg.line_key, FpnaAdjustmentLeg.month)
         )
-        return {(r[0], r[1], r[2]): r[3] for r in rows}
+        held = {(r[0], r[1], r[2]): r[3] for r in rows}
+        # Expired carried authority is frozen: held back from every movement except a surrender or lapse.
+        from app.modules.fpna.models import FpnaCarryBalance
+
+        for b in await self.session.scalars(
+            select(FpnaCarryBalance).where(
+                FpnaCarryBalance.root_id.in_(root_ids), FpnaCarryBalance.status == "expired"
+            )
+        ):
+            key = (b.root_id, b.line_key, b.destination_month)
+            held[key] = held.get(key, Decimal(0)) + b.frozen_amount
+        return held
 
     async def use_rows(
         self,
@@ -891,7 +902,8 @@ class BudgetMixin(Rc4Base):
             for m in (calc.add_months(date(start.year, start.month, 1), i) for i in range(0, 60))
             if m <= end
         }
-        as_of = max(end, date.today()) if end < date.today() else end
+        today = await self.today(caller.organization_id, project_id)
+        as_of = max(end, today) if end < today else end
         rows: list[tuple[FpnaPlan, FpnaPlanLine, date, calc.Use]] = []
         for pid in projects:
             plans = await self._plans_for(
@@ -902,7 +914,7 @@ class BudgetMixin(Rc4Base):
                 caller.organization_id,
                 plans,
                 months,
-                min(as_of, date.today()) if end > date.today() else end,
+                min(as_of, today) if end > today else end,
             )
         limit_to = await self.dept_scope(caller, project_id)
         keep = [
@@ -951,7 +963,11 @@ class BudgetMixin(Rc4Base):
                 if p.fiscal_start == fiscal_start
             ]
             for _plan, ln, _m, u in await self.use_rows(
-                pid, caller.organization_id, plans, None, min(date.today(), end)
+                pid,
+                caller.organization_id,
+                plans,
+                None,
+                min(await self.today(caller.organization_id, pid), end),
             ):
                 key = (pid, ln.department_id if group == "department" else None)
                 t = totals.setdefault(

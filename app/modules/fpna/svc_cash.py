@@ -432,7 +432,12 @@ class CashMixin(DebtMixin):
                         amount=amount,
                         remaining=remaining,
                         due_on=ob.contract_due_on or ob.expected_on,
-                        planned_on=ob.planned_on or ob.contract_due_on or ob.expected_on,
+                        planned_on=ob.planned_on or ob.contract_due_on,
+                        planned_on_basis="plan"
+                        if ob.planned_on
+                        else "contract"
+                        if ob.contract_due_on
+                        else "unavailable",
                         cleared_on=ob.actual_on if stage == "cleared" else None,
                         forecast_on=ob.expected_on,
                         dimensions=dims,
@@ -447,8 +452,11 @@ class CashMixin(DebtMixin):
                 )
             ) and row.matched == 0:  # money cleared through a match is not rewritten; a source that
                 # lists an obligation again (an earlier day's view) brings it back
-                if row.planned_on is None:
-                    row.planned_on = ob.planned_on or ob.contract_due_on or ob.expected_on
+                if row.planned_on is None and (ob.planned_on or ob.contract_due_on):
+                    row.planned_on = (
+                        ob.planned_on or ob.contract_due_on
+                    )  # never the (revised) expected date
+                    row.planned_on_basis = "plan" if ob.planned_on else "contract"
                 if (
                     ob.expected_on is not None
                     and row.forecast_on != ob.expected_on
@@ -511,7 +519,9 @@ class CashMixin(DebtMixin):
         if limit_to is not None and scope != "project":
             raise ForbiddenError("The organization view covers every department.")
         for pid in projects:
-            await self.rebuild_cash(caller.organization_id, pid, date.today())
+            await self.rebuild_cash(
+                caller.organization_id, pid, await self.today(caller.organization_id, pid)
+            )
         await self.session.commit()
         when = func.coalesce(FpnaCash.cleared_on, FpnaCash.due_on, FpnaCash.forecast_on)
         stmt = select(FpnaCash).where(
@@ -970,7 +980,6 @@ class CashMixin(DebtMixin):
                     self.session, organization_id=caller.organization_id, project_id=project_id,
                     kind="fpna_match_assigned", source_id=m.id, actor_id=caller.context.actor_id,
                 )  # fmt: skip
-            )  # fmt: skip
             await self.match_history(
                 caller, m,
                 {"submit": "submitted", "cancel": "withdrawn", "approve": "approved", "return": "returned", "reject": "rejected"}[body.action],
@@ -1034,7 +1043,11 @@ class CashMixin(DebtMixin):
             plans = await self._plans_for(caller, [project_id], None, month, last)
             revised = consumed = Decimal(0)
             for _p, _l, _m, u in await self.use_rows(
-                project_id, caller.organization_id, plans, {month}, min(last, date.today())
+                project_id,
+                caller.organization_id,
+                plans,
+                {month},
+                min(last, await self.today(caller.organization_id, project_id)),
             ):
                 revised += u.revised
                 consumed += u.consumed + u.open_commitments

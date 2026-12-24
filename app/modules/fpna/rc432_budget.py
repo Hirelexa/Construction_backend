@@ -9,21 +9,24 @@ movements under a policy; the preview here builds that movement and the ordinary
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import ModuleCaller
+from app.modules.fpna import authority as ledger
 from app.modules.fpna import budget_policy as bp
 from app.modules.fpna import calc
 from app.modules.fpna.contract import Rc4Leg, Rc4MoveInput
 from app.modules.fpna.models import (
     FpnaAdjustment,
     FpnaAdjustmentLeg,
+    FpnaAuthorityLedger,
     FpnaBudgetPolicy,
     FpnaBudgetRecommendation,
+    FpnaCarryExtension,
     FpnaPlan,
     FpnaPlanLine,
 )
@@ -32,7 +35,9 @@ from app.modules.fpna.rc432_reads import ReadsMixin
 from app.modules.planhub.errors import StaleVersionError
 from app.modules.planhub.idempotency import Stored
 
-Action = Literal["carry_forward", "redistribute", "transfer", "retain", "surrender", "lapse"]
+Action = Literal[
+    "carry_forward", "redistribute", "transfer", "retain", "reserve", "surrender", "lapse"
+]
 
 
 class Rc432BudgetPolicyInput(Rc432):
@@ -88,7 +93,7 @@ class Rc432Evidence(Rc432):
 class Rc432Recommendation(Rc432):
     id: uuid.UUID
     version: int
-    kind: Literal["unused_budget", "overspend", "projected_overrun", "month_end"]
+    kind: Literal["unused_budget", "overspend", "projected_overrun", "month_end", "carry_expiry"]
     project_id: uuid.UUID
     plan_id: uuid.UUID | None
     department_id: uuid.UUID | None
@@ -122,7 +127,7 @@ class Rc432UnusedInput(Rc432):
     plan_id: uuid.UUID
     line_key: uuid.UUID
     month: str = Field(pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")
-    kind: Literal["retain", "surrender"]
+    kind: Literal["retain", "reserve", "surrender", "lapse"]
     amount: Money
     reason: Reason
     recommendation_id: uuid.UUID | None = None
@@ -136,7 +141,100 @@ class Rc432UnusedPreview(Rc432):
     policy_id: uuid.UUID | None
     blockers: list[str]
     no_cash_effect: bool
-    data: Rc4MoveInput
+    data: Rc4MoveInput | None
+    label: Literal["retain", "reserve", "surrender", "lapse"] = "retain"
+    effect: Literal["record_only", "movement"] = "movement"
+    pool_after: str | None = None
+
+
+class Rc432PoolReleaseInput(Rc432):
+    plan_id: uuid.UUID
+    line_key: uuid.UUID
+    month: str = Field(pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")
+    amount: Money
+    reason: Reason
+
+
+class Rc432LedgerEntry(Rc432):
+    id: uuid.UUID
+    entry: Literal[
+        "retain", "reserve", "surrender", "lapse", "pool_release", "carry_forward", "redistribute"
+    ]
+    amount: str
+    pool_effect: str
+    adjustment_id: uuid.UUID | None
+    plan_id: uuid.UUID | None
+    line_key: uuid.UUID | None
+    month: str | None
+    department_id: uuid.UUID | None
+    reason: str
+    on: date
+    created_by: uuid.UUID | None
+
+
+class Rc432BudgetPool(Rc432):
+    balance: str
+    asked_for: str
+    available: str
+    entries: list[Rc432LedgerEntry]
+    next_cursor: str | None
+
+
+class Rc432CarryEvent(Rc432):
+    event: Literal["created", "warned", "expired", "released", "closed", "extended"]
+    amount: str
+    on: date
+    detail: str | None
+
+
+class Rc432CarryBalance(Rc432):
+    id: uuid.UUID
+    plan_id: uuid.UUID
+    line_key: uuid.UUID
+    department_id: uuid.UUID | None
+    source_month: str
+    destination_month: str
+    original_allocation: str
+    carried_amount: str
+    consumed_amount: str
+    reserved_amount: str
+    remaining_carried_balance: str
+    frozen_amount: str
+    expiry_date: date
+    original_expiry_date: date
+    expiry_status: Literal["active", "expiring_soon", "expired", "closed"]
+    policy_id: uuid.UUID | None
+    policy_version: int | None
+    events: list[Rc432CarryEvent]
+    extensions: list["Rc432CarryExtension"] = []
+
+
+class Rc432CarryExtension(Rc432):
+    id: uuid.UUID
+    balance_id: uuid.UUID
+    status: Literal["pending", "approved", "rejected"]
+    from_expires_on: date
+    to_expires_on: date
+    reason: str
+    requested_by: uuid.UUID | None
+    decided_by: uuid.UUID | None
+    decision_reason: str | None
+    decided_on: date | None
+
+
+class Rc432ExtensionRequest(Rc432):
+    to_expires_on: date
+    reason: Reason
+
+
+class Rc432ExtensionDecision(Rc432):
+    action: Literal["approve", "reject"]
+    reason: Reason
+
+
+class Rc432CarryBalancePage(Rc432):
+    items: list[Rc432CarryBalance]
+    next_cursor: str | None
 
 
 class Rc432ReconMonth(Rc432):
@@ -155,6 +253,8 @@ class Rc432Reconciliation(Rc432):
     revised_total: str
     adjustments_net: str
     annual_unchanged: bool
+    pool_balance: str = "0.00"
+    external_change: str = "0.00"
     months: list[Rc432ReconMonth]
     differences: list[str]
 
@@ -558,14 +658,26 @@ class BudgetMixin2(ReadsMixin):
                     if body.target_action == "carry_forward"
                     else None
                 )
+                if body.target_action == "retain":  # nothing moves: the decision is recorded
+                    done = await self._retain(
+                        caller, project_id, Rc432UnusedInput(plan_id=plan.id, line_key=line_key, month=month, kind="retain", amount=calc.text(r.amount), reason=body.reason)
+                    )  # fmt: skip
+                    r.status = "converted"
+                    r.version += 1
+                    await self.session.flush()
+                    self.audit(caller, project_id, "fpna_budget_recommendation", r.id, r.version, body.action, body.reason, [("status", "open", r.status)])  # fmt: skip
+                    return 200, self.rec_dto(caller, r)
                 data = _move_for(
-                    body.target_action, plan, line_key, month, r.amount, body.reason, dest=dest
-                )
+                    body.target_action, plan, line_key, month, r.amount,
+                    ledger.tag(body.target_action, body.reason) if body.target_action in ("surrender", "lapse") else body.reason,
+                    dest=dest,
+                )  # fmt: skip
                 await self.guard_leg_departments(caller, project_id, data.legs)
                 await self._check_move(caller, project_id, data)
                 adj = FpnaAdjustment(
-                    organization_id=caller.organization_id, project_id=project_id, kind=data.kind, reason=body.reason,
+                    organization_id=caller.organization_id, project_id=project_id, kind=data.kind, reason=data.reason,
                     reserve_delta=calc.dec(data.reserve_delta), authority_delta=calc.dec(data.authority_delta), created_by=caller.context.actor_id,
+                    action_label=ledger.label_of(data.kind, data.reason),
                 )  # fmt: skip
                 self.session.add(adj)
                 await self.session.flush()
@@ -619,40 +731,458 @@ class BudgetMixin2(ReadsMixin):
                 caller.organization_id,
                 [plan],
                 {month},
-                min(date.today(), calc.month_end(month)),
+                min(await self.today(caller.organization_id, project_id), calc.month_end(month)),
             )
             if r[1].key == body.line_key
         ]
         if not rows:
             raise NotFoundError("That budget line and month are not found.")
         use = rows[0][3]
+        shape = {
+            "retain": "retain",
+            "reserve": "retain",
+            "surrender": "surrender",
+            "lapse": "surrender",
+        }[body.kind]
         data = _move_for(
-            "retain" if body.kind == "retain" else "surrender",
+            shape,
             plan,
             body.line_key,
             body.month,
             amount,
-            body.reason,
+            ledger.tag(body.kind, body.reason) if body.kind != "retain" else body.reason,
         )
         blockers: list[str] = []
         if amount <= 0:
             blockers.append("The amount must be above zero.")
-        if amount > use.transferable:
+        from app.modules.fpna import carry
+
+        frozen = (await carry.frozen_by_key(self.session, project_id)).get(
+            (plan.root_id, body.line_key, month), Decimal(0)
+        )
+        free = use.transferable + (
+            frozen if body.kind in ("surrender", "lapse") else Decimal(0)
+        )  # expired authority may be surrendered or lapsed
+        if amount > free:
             blockers.append(
-                f"Only {calc.text(use.transferable)} is free: consumed, committed or reserved amounts never move."
+                f"Only {calc.text(free)} is free: consumed, committed, reserved or expired-and-frozen amounts never move (expired authority can only be surrendered)."
             )
         policy_id = None
         try:
             await self.guard_leg_departments(caller, project_id, data.legs)
             applied = await bp.check(
-                self.session, caller.organization_id, project_id, data, {plan.id: plan}
+                self.session,
+                caller.organization_id,
+                project_id,
+                data,
+                {plan.id: plan},
+                await self.today(caller.organization_id, project_id),
+                action=body.kind,
             )
             policy_id = applied.id if applied else None
         except Exception as exc:  # the reason is the answer, not an error
             blockers.append(str(getattr(exc, "message", exc)))
         return Rc432UnusedPreview(
-            valid=not blockers, available_before=calc.text(use.available), available_after=calc.text(use.available - amount),
-            transferable=calc.text(use.transferable), policy_id=policy_id, blockers=blockers, no_cash_effect=True, data=data,
+            valid=not blockers, available_before=calc.text(use.available), available_after=calc.text(use.available if body.kind == "retain" else use.available - amount),
+            transferable=calc.text(free), policy_id=policy_id, blockers=blockers, no_cash_effect=True,
+            data=None if body.kind == "retain" else data, label=body.kind,
+            effect="record_only" if body.kind == "retain" else "movement",
+            pool_after=calc.text(await ledger.pool_balance(self.session, project_id) + (amount if body.kind == "surrender" else Decimal(0))),
+        )  # fmt: skip
+
+    async def _retain(
+        self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc432UnusedInput
+    ) -> uuid.UUID:
+        """Record that eligible authority is kept where it is. Nothing moves and nothing needs a second person;
+        the policy must allow ``retain`` and the amount must be free. The decision is in the ledger for good."""
+        if body.kind != "retain":
+            raise UnprocessableError("Only a retain is recorded without a movement.")
+        pv = await self.rc432_preview_unused(caller, project_id, body)
+        if not pv.valid:
+            raise ConflictError("; ".join(pv.blockers))
+        plan = await self._plan(caller, project_id, body.plan_id)
+        month = calc.first_of(body.month)
+        line = await self.session.scalar(
+            select(FpnaPlanLine).where(
+                FpnaPlanLine.plan_id == plan.id, FpnaPlanLine.key == body.line_key
+            )
+        )
+        today = await self.today(caller.organization_id, project_id)
+        row = FpnaAuthorityLedger(
+            organization_id=caller.organization_id, project_id=project_id, entry="retain", amount=calc.dec(body.amount),
+            pool_effect=Decimal(0), plan_id=plan.id, line_key=body.line_key, month=month,
+            department_id=line.department_id if line else None, reason=body.reason, business_date=today,
+            created_by=caller.context.actor_id,
+        )  # fmt: skip
+        self.session.add(row)
+        await self.session.flush()
+        self.audit(
+            caller,
+            project_id,
+            "fpna_authority_ledger",
+            row.id,
+            1,
+            "retained",
+            body.reason,
+            [("amount", None, body.amount)],
+        )
+        return row.id
+
+    async def rc432_retain_unused(
+        self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc432UnusedInput, key: str
+    ) -> Stored:
+        await self.project(caller, project_id)
+
+        async def work() -> tuple[int, Rc432LedgerEntry]:
+            rid = await self._retain(caller, project_id, body)
+            row = await self.session.get(FpnaAuthorityLedger, rid)
+            assert row is not None
+            return 201, self.ledger_dto(row)
+
+        return await self.idem.run(
+            organization_id=caller.organization_id, project_id=project_id, actor_id=caller.context.actor_id,
+            scope="fpna.unused.retain", key=key, payload=body.model_dump(mode="json"), work=work,
+        )  # fmt: skip
+
+    def ledger_dto(self, r: FpnaAuthorityLedger) -> Rc432LedgerEntry:
+        return Rc432LedgerEntry(
+            id=r.id, entry=r.entry, amount=calc.text(r.amount), pool_effect=calc.text(r.pool_effect), adjustment_id=r.adjustment_id,
+            plan_id=r.plan_id, line_key=r.line_key, month=None if r.month is None else calc.month_key(r.month),
+            department_id=r.department_id, reason=r.reason, on=r.business_date, created_by=r.created_by,
+        )  # fmt: skip
+
+    async def rc432_get_budget_pool(
+        self, caller: ModuleCaller, project_id: uuid.UUID, *, cursor: str | None, limit: int
+    ) -> Rc432BudgetPool:
+        """The project's central budget pool and the ledger behind it. The pool is project-wide, so it is for
+        people who see every department."""
+        await self.project(caller, project_id)
+        if await self.dept_scope(caller, project_id) is not None:
+            raise ForbiddenError("The central pool is shown to people who see every department.")
+        stmt = select(FpnaAuthorityLedger).where(
+            FpnaAuthorityLedger.project_id == project_id,
+            FpnaAuthorityLedger.organization_id == caller.organization_id,
+        )
+        rows = list(
+            await self.session.scalars(
+                self.keyset(
+                    stmt,
+                    FpnaAuthorityLedger.created_at,
+                    FpnaAuthorityLedger.id,
+                    cursor,
+                    limit,
+                    newest_first=True,
+                )
+            )
+        )
+        bal = await ledger.pool_balance(self.session, project_id)
+        held = await ledger.pool_held(self.session, project_id)
+        return Rc432BudgetPool(
+            balance=calc.text(bal), asked_for=calc.text(held), available=calc.text(bal - held),
+            entries=[self.ledger_dto(r) for r in rows[:limit]], next_cursor=self.next_cursor(rows, limit),
+        )  # fmt: skip
+
+    async def rc432_preview_pool_release(
+        self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc432PoolReleaseInput
+    ) -> Rc432UnusedPreview:
+        """What redistributing pooled authority to a line and month would do. The movement it returns is created and
+        approved like any supplement (a second person decides it)."""
+        await self.project(caller, project_id)
+        plan = await self._plan(caller, project_id, body.plan_id)
+        amount = calc.dec(body.amount)
+        blockers: list[str] = []
+        free = await ledger.pool_balance(self.session, project_id) - await ledger.pool_held(
+            self.session, project_id
+        )
+        if amount <= 0:
+            blockers.append("The amount must be above zero.")
+        if amount > free:
+            blockers.append(
+                f"The central pool has only {calc.text(free)} that is not already asked for."
+            )
+        data = Rc4MoveInput(
+            kind="supplement", reason=ledger.tag("pool_release", body.reason),
+            legs=[Rc4Leg(plan_id=plan.id, line_key=body.line_key, month=body.month, delta=calc.text(amount), expected_version=plan.version)],
+            reserve_delta="0.00", authority_delta=calc.text(amount),
+        )  # fmt: skip
+        try:
+            await self.guard_leg_departments(caller, project_id, data.legs)
+        except Exception as exc:
+            blockers.append(str(getattr(exc, "message", exc)))
+        return Rc432UnusedPreview(
+            valid=not blockers, available_before=calc.text(free), available_after=calc.text(free - amount), transferable=calc.text(free),
+            policy_id=None, blockers=blockers, no_cash_effect=True, data=data, label="surrender", effect="movement",
+            pool_after=calc.text(free - amount),
+        )  # fmt: skip
+
+    # --- carried authority and its validity ------------------------------------------------------
+
+    async def rc432_list_carry_balances(
+        self, caller: ModuleCaller, project_id: uuid.UUID, *, status: str | None, month: str | None, cursor: str | None, limit: int
+    ) -> Rc432CarryBalancePage:  # fmt: skip
+        from app.modules.fpna import carry
+        from app.modules.fpna.models import FpnaCarryBalance, FpnaCarryEvent
+
+        await self.project(caller, project_id)
+        limit_to = await self.dept_scope(caller, project_id)
+        stmt = select(FpnaCarryBalance).where(
+            FpnaCarryBalance.project_id == project_id,
+            FpnaCarryBalance.organization_id == caller.organization_id,
+        )
+        if limit_to is not None:
+            stmt = stmt.where(FpnaCarryBalance.department_id.in_(list(limit_to)))
+        if month:
+            stmt = stmt.where(FpnaCarryBalance.destination_month == calc.first_of(month))
+        rows = list(
+            await self.session.scalars(
+                self.keyset(
+                    stmt,
+                    FpnaCarryBalance.created_at,
+                    FpnaCarryBalance.id,
+                    cursor,
+                    limit,
+                    newest_first=True,
+                )
+            )
+        )
+        today = await self.today(caller.organization_id, project_id)
+        info = await carry.remaining_by_balance(
+            self.session,
+            self,
+            project_id,
+            caller.organization_id,
+            [r for r in rows[:limit] if r.status != "closed"],
+            today,
+        )
+        items: list[Rc432CarryBalance] = []
+        for b in rows[:limit]:
+            d = info.get(b.id, {})
+            state: Literal["active", "expiring_soon", "expired", "closed"] = (
+                "closed" if b.status == "closed" else "expired" if b.status == "expired"
+                else "expiring_soon" if (b.expires_on - today).days <= carry.WARN_DAYS else "active"
+            )  # fmt: skip
+            if status and state != status:
+                continue
+            ev = list(
+                await self.session.scalars(
+                    select(FpnaCarryEvent)
+                    .where(FpnaCarryEvent.balance_id == b.id)
+                    .order_by(
+                        FpnaCarryEvent.business_date,
+                        case(
+                            {"created": 0, "warned": 1, "expired": 2, "released": 3, "closed": 4},
+                            value=FpnaCarryEvent.event,
+                            else_=5,
+                        ),
+                        FpnaCarryEvent.created_at,
+                    )
+                )
+            )
+            zero = Decimal(0)
+            items.append(
+                Rc432CarryBalance(
+                    id=b.id,
+                    plan_id=b.plan_id,
+                    line_key=b.line_key,
+                    department_id=b.department_id,
+                    source_month=calc.month_key(b.source_month),
+                    destination_month=calc.month_key(b.destination_month),
+                    original_allocation=calc.text(d.get("baseline", zero)),
+                    carried_amount=calc.text(b.original_amount),
+                    consumed_amount=calc.text(d.get("used", zero)),
+                    reserved_amount=calc.text(d.get("reserved", zero)),
+                    remaining_carried_balance=calc.text(
+                        d.get("remaining", b.original_amount if b.status != "closed" else zero)
+                    ),
+                    frozen_amount=calc.text(b.frozen_amount),
+                    expiry_date=b.expires_on,
+                    original_expiry_date=b.original_expires_on or b.expires_on,
+                    expiry_status=state,
+                    policy_id=b.policy_id,
+                    policy_version=b.policy_version,
+                    events=[
+                        Rc432CarryEvent(
+                            event=e.event,
+                            amount=calc.text(e.amount),
+                            on=e.business_date,
+                            detail=e.detail,
+                        )
+                        for e in ev
+                    ],
+                    extensions=[
+                        self.ext_dto(x)
+                        for x in await self.session.scalars(
+                            select(FpnaCarryExtension)
+                            .where(FpnaCarryExtension.balance_id == b.id)
+                            .order_by(FpnaCarryExtension.created_at, FpnaCarryExtension.id)
+                        )
+                    ],
+                )  # fmt: skip
+            )
+        return Rc432CarryBalancePage(items=items, next_cursor=self.next_cursor(rows, limit))
+
+    # --- extending the validity of carried authority (needs a second person) -----------------------
+
+    def ext_dto(self, x: FpnaCarryExtension) -> Rc432CarryExtension:
+        return Rc432CarryExtension(
+            id=x.id, balance_id=x.balance_id, status=x.status, from_expires_on=x.from_expires_on, to_expires_on=x.to_expires_on,
+            reason=x.reason, requested_by=x.requested_by, decided_by=x.decided_by, decision_reason=x.decision_reason, decided_on=x.decided_on,
+        )  # fmt: skip
+
+    async def _locked_balance(
+        self, caller: ModuleCaller, project_id: uuid.UUID, balance_id: uuid.UUID
+    ) -> Any:
+        from app.modules.fpna.models import FpnaCarryBalance
+
+        b = await self.session.scalar(
+            select(FpnaCarryBalance)
+            .where(FpnaCarryBalance.id == balance_id, FpnaCarryBalance.project_id == project_id, FpnaCarryBalance.organization_id == caller.organization_id)
+            .with_for_update()
+        )  # fmt: skip
+        limit_to = await self.dept_scope(caller, project_id)
+        if b is None or (limit_to is not None and b.department_id not in limit_to):
+            raise NotFoundError("That carried balance is not found.")
+        return b
+
+    async def rc432_request_carry_extension(
+        self, caller: ModuleCaller, project_id: uuid.UUID, balance_id: uuid.UUID, body: Rc432ExtensionRequest, key: str
+    ) -> Stored:  # fmt: skip
+        await self.project(caller, project_id)
+
+        async def work() -> tuple[int, Rc432CarryExtension]:
+            from app.modules.fpna import carry
+
+            b = await self._locked_balance(
+                caller, project_id, balance_id
+            )  # the row lock serialises requests
+            today = await self.today(caller.organization_id, project_id)
+            if b.status != "active" or b.expires_on < today:
+                raise ConflictError(
+                    "A balance that has expired cannot be extended: expired authority is never revived."
+                )
+            left = (
+                (
+                    await carry.remaining_by_balance(
+                        self.session, self, project_id, caller.organization_id, [b], today
+                    )
+                )
+                .get(b.id, {})
+                .get("remaining", Decimal(0))
+            )
+            if left <= 0:
+                raise ConflictError("Nothing is left of that carried balance to extend.")
+            cap = calc.month_end(
+                calc.add_months(b.original_expires_on or b.expires_on, carry.MAX_EXTENSION_MONTHS)
+            )
+            if body.to_expires_on <= b.expires_on:
+                raise UnprocessableError("An extension moves the expiry later.")
+            if body.to_expires_on > cap:
+                raise UnprocessableError(
+                    f"An expiry can be moved at most {carry.MAX_EXTENSION_MONTHS} months beyond its original date ({cap})."
+                )
+            if await self.session.scalar(
+                select(FpnaCarryExtension.id).where(
+                    FpnaCarryExtension.balance_id == b.id, FpnaCarryExtension.status == "pending"
+                )
+            ):
+                raise ConflictError(
+                    "An extension of this balance is already waiting for a decision."
+                )
+            x = FpnaCarryExtension(
+                organization_id=caller.organization_id, project_id=project_id, balance_id=b.id, status="pending",
+                from_expires_on=b.expires_on, to_expires_on=body.to_expires_on, reason=body.reason, requested_by=caller.context.actor_id,
+            )  # fmt: skip
+            self.session.add(x)
+            await self.session.flush()
+            self.audit(
+                caller,
+                project_id,
+                "fpna_carry_extension",
+                x.id,
+                1,
+                "requested",
+                body.reason,
+                [("expires_on", str(b.expires_on), str(body.to_expires_on))],
+            )
+            return 201, self.ext_dto(x)
+
+        return await self.idem.run(
+            organization_id=caller.organization_id, project_id=project_id, actor_id=caller.context.actor_id,
+            scope=f"fpna.carry.extend.{balance_id}", key=key, payload=body.model_dump(mode="json"), work=work,
+        )  # fmt: skip
+
+    async def rc432_decide_carry_extension(
+        self, caller: ModuleCaller, project_id: uuid.UUID, extension_id: uuid.UUID, body: Rc432ExtensionDecision, key: str
+    ) -> Stored:  # fmt: skip
+        await self.project(caller, project_id)
+
+        async def work() -> tuple[int, Rc432CarryExtension]:
+            from app.modules.fpna import carry
+
+            probe = await self.session.scalar(
+                select(FpnaCarryExtension).where(FpnaCarryExtension.id == extension_id, FpnaCarryExtension.project_id == project_id, FpnaCarryExtension.organization_id == caller.organization_id)
+            )  # fmt: skip
+            if probe is None:
+                raise NotFoundError("That extension request is not found.")
+            b = await self._locked_balance(
+                caller, project_id, probe.balance_id
+            )  # balance first, as on a request
+            x = await self.session.scalar(
+                select(FpnaCarryExtension)
+                .where(FpnaCarryExtension.id == extension_id)
+                .with_for_update()
+            )
+            assert x is not None
+            if x.status != "pending":
+                raise ConflictError(f"That request was already {x.status}.")
+            if x.requested_by == caller.context.actor_id:
+                raise ForbiddenError(
+                    "A request for an extension is decided by someone other than the person who asked."
+                )
+            today = await self.today(caller.organization_id, project_id)
+            if body.action == "approve":
+                if (
+                    b.status != "active"
+                    or b.expires_on < today
+                    or b.expires_on != x.from_expires_on
+                ):
+                    raise ConflictError(
+                        "The balance expired or changed after the request: expired authority is never revived. Reject the request."
+                    )
+                b.expires_on = x.to_expires_on
+                b.warned_on = None  # a new warning is raised before the new expiry
+                await carry.event(
+                    self.session,
+                    b,
+                    "extended",
+                    Decimal(0),
+                    today,
+                    f"valid through {x.to_expires_on} instead of {x.from_expires_on}: {x.reason}"[
+                        :300
+                    ],
+                )
+            x.status = "approved" if body.action == "approve" else "rejected"
+            x.decided_by, x.decision_reason, x.decided_on = (
+                caller.context.actor_id,
+                body.reason,
+                today,
+            )
+            await self.session.flush()
+            self.audit(
+                caller,
+                project_id,
+                "fpna_carry_extension",
+                x.id,
+                2,
+                x.status,
+                body.reason,
+                [("status", "pending", x.status)],
+            )
+            return 200, self.ext_dto(x)
+
+        return await self.idem.run(
+            organization_id=caller.organization_id, project_id=project_id, actor_id=caller.context.actor_id,
+            scope=f"fpna.carry.extension.decide.{extension_id}", key=key, payload=body.model_dump(mode="json"), work=work,
         )  # fmt: skip
 
     # --- annual reconciliation --------------------------------------------------------------------
@@ -668,7 +1198,7 @@ class BudgetMixin2(ReadsMixin):
             caller.organization_id,
             [plan],
             set(months),
-            min(date.today(), calc.month_end(months[-1])),
+            min(await self.today(caller.organization_id, project_id), calc.month_end(months[-1])),
         )
         pending: dict[date, Decimal] = {}
         for leg in await self.session.scalars(
@@ -713,14 +1243,32 @@ class BudgetMixin2(ReadsMixin):
             or 0
         )
         net = totals["r"] + held - totals["o"]
+        # What this budget put into the central pool (surrenders) or took out of it (releases) is not a change of
+        # the organisation's authority: net + pool effect = supplements - lapses, the one identity that must hold.
+        pooled = Decimal(
+            await self.session.scalar(
+                select(func.coalesce(func.sum(FpnaAuthorityLedger.pool_effect), 0)).where(
+                    FpnaAuthorityLedger.project_id == project_id,
+                    FpnaAuthorityLedger.plan_id.in_(
+                        select(FpnaPlan.id).where(FpnaPlan.root_id == plan.root_id)
+                    ),
+                )
+            )
+            or 0
+        )
+        external = net + pooled
         diffs = []
         if held:
             diffs.append(
                 f"{calc.text(held)} is held in reserve: not spent, not lost, still part of the annual authority."
             )
-        if net != 0:
+        if pooled != 0:
             diffs.append(
-                f"The annual authority moved by {calc.text(net)} through approved supplements or lapses."
+                f"{calc.text(pooled)} of this budget's authority sits in the central pool (surrendered, not lost)."
+            )
+        if external != 0:
+            diffs.append(
+                f"The annual authority moved by {calc.text(external)} through approved supplements or lapses."
             )
         if totals["o"] != plan.total:
             diffs.append(
@@ -728,7 +1276,8 @@ class BudgetMixin2(ReadsMixin):
             )
         return Rc432Reconciliation(
             plan_id=plan.id, original_total=calc.text(totals["o"]), revised_total=calc.text(totals["r"]),
-            adjustments_net=calc.text(net), annual_unchanged=net == 0, months=out, differences=diffs,
+            adjustments_net=calc.text(net), annual_unchanged=external == 0, pool_balance=calc.text(pooled),
+            external_change=calc.text(external), months=out, differences=diffs,
         )  # fmt: skip
 
 

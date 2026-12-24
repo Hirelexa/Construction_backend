@@ -14,8 +14,9 @@ from sqlalchemy import func, select
 
 from app.core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import AuthContext, ClientInfo, ModuleCaller
+from app.modules.fpna import authority as ledger
 from app.modules.fpna import budget_policy as bp
-from app.modules.fpna import calc
+from app.modules.fpna import calc, carry
 from app.modules.fpna import policy as pol
 from app.modules.fpna.base import Stored, register
 from app.modules.fpna.contract import (
@@ -121,7 +122,8 @@ class MoveMixin(BudgetMixin):
             if plan.status != "active":
                 raise PolicyMissingError("Authority can be moved only on an active budget.")
             plans[pid] = plan
-        await bp.check(self.session, caller.organization_id, project_id, data, plans)
+        today = await self.today(caller.organization_id, project_id)
+        await bp.check(self.session, caller.organization_id, project_id, data, plans, today)
         seen: set[tuple[uuid.UUID, uuid.UUID, date]] = set()
         months: list[date] = []
         rows_before: dict[tuple[uuid.UUID, uuid.UUID, date], Any] = {}
@@ -162,18 +164,30 @@ class MoveMixin(BudgetMixin):
                 caller.organization_id,
                 [plan],
                 set(by_plan[pid]),
-                date.today(),
+                today,
                 adjustment_id,
             ):
                 if (p.id, ln.key, m) in seen:
                     rows_before[(p.id, ln.key, m)] = (p, ln, m, use)
+        if authority > 0:  # a pool release cannot ask for more than the pool holds
+            await ledger.check_pool_release(
+                self.session, project_id, data.kind, data.reason, authority, adjustment_id
+            )
+        frozen_now = await carry.frozen_by_key(self.session, project_id)
         for leg in legs:
             ident = (leg.plan_id, leg.line_key, calc.first_of(leg.month))
             if ident not in rows_before:
                 raise NotFoundError("A leg names a line or month that the budget does not have.")
             use = rows_before[ident][3]
             delta = calc.dec(leg.delta)
+            frozen = frozen_now.get(
+                (rows_before[ident][0].root_id, leg.line_key, ident[2]), Decimal(0)
+            )
             ceiling = max(Decimal(0), use.available) if at_approval else use.transferable
+            if at_approval and data.kind != "lapse":
+                ceiling = max(Decimal(0), ceiling - frozen)  # expired authority is frozen
+            if not at_approval and data.kind == "lapse":
+                ceiling += frozen  # ... except to surrender or lapse it
             if delta < 0 and -delta > ceiling:
                 raise OverAllocatedError(
                     f"{calc.month_key(ident[2])} has only {calc.text(ceiling)} that can move."
@@ -256,7 +270,6 @@ class MoveMixin(BudgetMixin):
             # The plans are locked while the movement is checked and saved, so two movements created at
             # the same instant cannot both reserve the same free authority.
             rows, plans = await self._check_move(caller, project_id, body.data, lock=True)
-            rows, plans = await self._check_move(caller, project_id, body.data)
             versions = {str(k): v.version for k, v in plans.items()}
             await self.use_preview(
                 caller, project_id, "move", body.data.model_dump(mode="json"), body.digest, versions
@@ -277,6 +290,7 @@ class MoveMixin(BudgetMixin):
                 organization_id=caller.organization_id, project_id=project_id, kind=body.data.kind, reason=body.data.reason,
                 reserve_delta=calc.dec(body.data.reserve_delta), authority_delta=calc.dec(body.data.authority_delta),
                 insight_id=body.data.insight_id, digest=body.digest, created_by=caller.context.actor_id,
+                action_label=ledger.label_of(body.data.kind, body.data.reason),
             )  # fmt: skip
             self.session.add(adj)
             await self.session.flush()
@@ -513,6 +527,10 @@ async def _apply(
         )
         if ins is not None:
             ins.status = "converted"
+        today = await svc.today(adj.organization_id, adj.project_id)
+        await carry.track_approved_carry(session, svc, adj, today)  # validity of carried authority
+        await carry.release_on_lapse(session, adj, today)  # a surrender frees what had expired
+        await ledger.record_approved(session, adj, today)  # the ledger and the central pool
     else:
         adj.status = outcome
         if adj.insight_id:  # a returned or rejected request frees the insight for a new one

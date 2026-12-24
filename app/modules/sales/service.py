@@ -2,7 +2,8 @@
 
 - Converting a lead creates the opportunity, sets the lead to ``Converted to Opportunity`` through
   the leads module's interface and writes the lead's activity, all in one transaction. A second
-  conversion is a 409 (a unique index), not a check-then-insert.
+  conversion is a 409 (a unique index), not a check-then-insert. A lead whose site visit already
+  started an opportunity converts that one instead of creating another.
 - ``outcome`` always equals the stage's kind (a composite foreign key), so a won opportunity cannot
   sit in an open stage. ``won`` is set only by a booking.
 - Every opportunity change goes through ``act``, one function for one or many ids.
@@ -282,6 +283,33 @@ class SalesService(SalesBase):
 
         stages = await self.repo.ensure_stages(org, project_id)
         first = next(s for s in stages if s.kind == "open")
+        started = await self.repo.open_opportunity_for_lead(org, project_id, lead_id)
+        if started is not None:
+            # A site visit already started this lead's opportunity: converting adopts it.
+            started.owner_id = owner_id
+            for field in ("unit_type_id", "unit_id", "expected_value", "expected_close_date"):
+                if (value := getattr(data, field)) is not None:
+                    setattr(started, field, value)
+            started.version += 1
+            if not await convert_lead(
+                self.session,
+                org=org,
+                project=project_id,
+                lead_id=lead_id,
+                actor_id=ctx.user.id,
+                actor_label=ctx.user.name,
+            ):
+                raise ConflictError("This lead was already converted to an opportunity.")
+            await self._audit(
+                ctx,
+                client,
+                "Converted lead to opportunity",
+                f"{lead.lead_number} as {number('OP', started.opportunity_number)}",
+                started.id,
+                "opportunity",
+            )
+            await self.session.commit()
+            return await self.opportunity_detail(ctx, project_id, started.id)
         opportunity = Opportunity(
             organization_id=org,
             project_id=project_id,

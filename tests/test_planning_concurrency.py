@@ -14,7 +14,7 @@ import os
 import subprocess
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -26,6 +26,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from app.core.clock import today_in
 from app.core.config import get_settings
 from app.core.security.passwords import PasswordService
 from app.main import create_app
@@ -37,7 +38,7 @@ from tests.support import GOOD_PASSWORD, SYSTEM
 
 pytestmark = pytest.mark.concurrency
 ADMIN, PM = inv.ADMIN, inv.PM
-TODAY = datetime.now(UTC).date()
+TODAY = today_in("Asia/Kolkata")
 
 
 def _conc_url() -> str:

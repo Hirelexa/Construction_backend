@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import utcnow
 from app.modules.finance.models import (
     BankAccount,
     BookingMilestone,
@@ -166,10 +167,10 @@ class FinanceRepository:
         return (
             await self.session.execute(
                 text(
-                    "SELECT id, timezone, (now() AT TIME ZONE timezone)::date AS today "
+                    "SELECT id, timezone, (CAST(:now AS timestamptz) AT TIME ZONE timezone)::date AS today "
                     "FROM projects WHERE id = :p AND organization_id = :o"
                 ),
-                {"p": project_id, "o": org},
+                {"p": project_id, "o": org, "now": utcnow()},
             )
         ).first()
 

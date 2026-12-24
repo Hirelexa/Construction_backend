@@ -236,6 +236,8 @@ def test_only_the_rc2_operations_and_the_published_supplement_were_added(
         and "/fpna/" not in key[1]
         and "/design-deliverables" not in key[1]
         and not key[1].endswith("/milestone-templates/{template_id}/add-missing")  # RC4.3
+        and "/payment-release-rules"
+        not in key[1]  # RC4.3.2 (D-03): in the RC4.3.2 supplement, not RC3
     }
     published = [json.loads(f.read_text()) for f in EXTENSION_FILES]
     assert added == set(operations(rc2)).union(*(set(operations(d)) for d in published))

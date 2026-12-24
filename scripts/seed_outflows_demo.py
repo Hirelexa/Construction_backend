@@ -26,6 +26,7 @@ from sqlalchemy import text
 from app.core.config import get_settings
 from app.db.session import create_engine
 from scripts.seed_planning_demo import TODAY, first_of_month, guard
+from scripts.throttle import retry_after
 
 
 async def settings_step(
@@ -37,7 +38,7 @@ async def settings_step(
             login = await http.post("/auth/login", json=cred["admin"])
             if login.status_code != 429:
                 break
-            await asyncio.sleep(10)
+            await asyncio.sleep(retry_after(login))
         login.raise_for_status()
         headers = {
             "Authorization": f"Bearer {login.json()['access_token']}",

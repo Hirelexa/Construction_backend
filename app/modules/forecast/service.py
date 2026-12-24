@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import planning_contract as c
+from app.core.clock import utcnow
 from app.core.cursor import decode_cursor, encode_cursor
 from app.core.errors import ConflictError, NotFoundError, UnprocessableError
 from app.modules.auth.dependencies import ModuleCaller
@@ -381,7 +382,7 @@ class ForecastService:
         )
         if loaded.unscheduled_budget:
             result.totals.unscheduled_out += loaded.unscheduled_budget
-        now = datetime.now(UTC)
+        now = utcnow()
         statuses = [
             {
                 "source": s.source,
