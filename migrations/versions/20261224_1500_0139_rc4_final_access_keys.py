@@ -10,8 +10,8 @@ Only the CRM Administrator role is filled. Every row this step writes is recorde
 ``fpna_access_grant_provenance`` (origin ``migration-0138``), so a downgrade removes exactly those rows
 and keeps any grant given independently, before or after (D-11 further instruction).
 
-Revision ID: 0138
-Revises: 0137
+Revision ID: 0139
+Revises: 0138
 """
 
 from collections.abc import Sequence
@@ -19,11 +19,13 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0138"
-down_revision: str | None = "0137"
+revision: str = "0139"
+down_revision: str | None = "0138"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+# Kept as first published (this step was revision 0138 before the migrations were put in one order):
+# databases that already ran it hold provenance rows with this origin, and the downgrade must find them.
 ORIGIN = "migration-0138"
 # A snapshot on purpose: a migration must not change meaning when the catalogue changes later.
 PERMISSIONS = ("fpna_access:impact", "fpna_policy:view", "fpna_policy:manage")

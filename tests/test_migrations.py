@@ -826,16 +826,16 @@ def test_hrms_staff_become_employees_and_hrms_org_roles_are_copied() -> None:
 
 
 def test_rc4_planning_backfills_and_rollback_with_data() -> None:
-    """0133 to 0137 on a database that already holds data: the match owner, the all-departments grant and
+    """0134 to 0138 on a database that already holds data: the match owner, the all-departments grant and
     its provenance, the original planned date and its basis, the original expiry of a carry, and the
-    project keys. Going down with data present works to 0136; below it, an ``extended`` carry event stops
-    the rollback at 0136's check and the whole run leaves the database as it was."""
+    project keys. Going down with data present works to 0137; below it, an ``extended`` carry event stops
+    the rollback at 0137's check and the whole run leaves the database as it was."""
     config = _config()
     org, project, user, account, org_role = (uuid.uuid4() for _ in range(5))
     roles = {name: uuid.uuid4() for name in ("Planner", "Budgeter", "Manual")}
     match, balance = uuid.uuid4(), uuid.uuid4()
     cash = {name: uuid.uuid4() for name in ("plan", "invoice", "undated")}
-    # Tables whose rows the triggers of 0133, 0135 and 0136 keep forever; the test removes its own.
+    # Tables whose rows the triggers of 0134, 0136 and 0137 keep forever; the test removes its own.
     append_only = {
         "fpna_match_history": "fpna_match_history_append_only",
         "fpna_carry_events": "fpna_carry_events_append_only",
@@ -936,15 +936,15 @@ def test_rc4_planning_backfills_and_rollback_with_data() -> None:
         ),
         (
             "INSERT INTO fpna_matches (id, organization_id, project_id, bank_row_id, bank_version, "
-            "reason, created_by) VALUES (:id, :org, :p, :bank, 1, 'Seeded before 0133', :u)",
+            "reason, created_by) VALUES (:id, :org, :p, :bank, 1, 'Seeded before 0134', :u)",
             {"id": match, "org": org, "p": project, "bank": uuid.uuid4(), "u": user},
         ),
         cash_row("plan", "sales_plan", "planned sales of Mar 2027 (Tower A)", "2027-04-15"),
         cash_row("invoice", "invoice", "INV-7", "2027-05-10"),
         cash_row("undated", "expense", "Site fencing", None),
     ]
-    # Planner holds a cross-department key (0133 grants it everything); Budgeter does not; Manual was
-    # given the grant by hand and holds no such key, so it is not 0133's and must survive its rollback.
+    # Planner holds a cross-department key (0134 grants it everything); Budgeter does not; Manual was
+    # given the grant by hand and holds no such key, so it is not 0134's and must survive its rollback.
     for name, keys in (
         ("Planner", ("fpna_forecast:view",)),
         ("Budgeter", ("fpna_budget:view",)),
@@ -973,9 +973,9 @@ def test_rc4_planning_backfills_and_rollback_with_data() -> None:
         asyncio.run(run([*off, *sql, *on]))
 
     try:
-        command.downgrade(config, "0132")
+        command.downgrade(config, "0133")
         asyncio.run(run(seed))
-        command.upgrade(config, "0135")
+        command.upgrade(config, "0136")
         asyncio.run(
             run(
                 [
@@ -991,11 +991,11 @@ def test_rc4_planning_backfills_and_rollback_with_data() -> None:
         )
         command.upgrade(config, "head")
 
-        # 0133: the owner of an existing match is the person who made it; the grant follows the rule.
+        # 0134: the owner of an existing match is the person who made it; the grant follows the rule.
         assert one("SELECT owner_id FROM fpna_matches WHERE id = :m", m=match) == user
         assert "fpna_access:all_departments" in held("Planner")
         assert "fpna_access:all_departments" not in held("Budgeter")
-        # 0134: the provenance names 0133's grant only, under the origin 0133's downgrade reads.
+        # 0135: the provenance names 0134's grant only, under the origin 0134's downgrade reads.
         provenance = asyncio.run(
             run(
                 [],
@@ -1004,7 +1004,7 @@ def test_rc4_planning_backfills_and_rollback_with_data() -> None:
             )
         )
         assert [tuple(r) for r in provenance] == [("Planner", "migration-0130")]
-        # 0134 and 0136: the original planned date and where it came from.
+        # 0135 and 0137: the original planned date and where it came from.
         dated = asyncio.run(
             run(
                 [],
@@ -1015,10 +1015,10 @@ def test_rc4_planning_backfills_and_rollback_with_data() -> None:
         assert by_id[cash["plan"]] == ("2027-03-01", "plan")
         assert by_id[cash["invoice"]] == ("2027-05-10", "legacy")
         assert by_id[cash["undated"]] == (None, "unavailable")
-        # 0136: a balance's original expiry is its expiry.
+        # 0137: a balance's original expiry is its expiry.
         expiry = one("SELECT original_expires_on FROM fpna_carry_balances WHERE id = :b", b=balance)
         assert str(expiry) == "2027-03-31"
-        # 0137: the three tables take only a project of the same organization.
+        # 0138: the three tables take only a project of the same organization.
         insert_run = (
             "INSERT INTO fpna_automation_runs (organization_id, project_id, rule, period, status, "
             "created_count, duplicates_skipped, attempts) VALUES (:org, :p, 'migration_check', "
@@ -1046,14 +1046,14 @@ def test_rc4_planning_backfills_and_rollback_with_data() -> None:
                 ]
             )
         )
-        command.downgrade(config, "0136")
+        command.downgrade(config, "0137")
         assert not one(
             "SELECT count(*) FROM pg_constraint WHERE conname = 'fk_fpna_policy_bindings_project_id_projects'"
         )
         with pytest.raises(IntegrityError, match="ck_fpna_carry_events_event"):
-            command.downgrade(config, "0135")
-        # One transaction: nothing of 0136 was undone.
-        assert one("SELECT version_num FROM alembic_version") == "0136"
+            command.downgrade(config, "0136")
+        # One transaction: nothing of 0137 was undone.
+        assert one("SELECT version_num FROM alembic_version") == "0137"
         assert has("fpna_carry_extensions")
         assert has("fpna_cash", "planned_on_basis")
         assert one(
@@ -1064,9 +1064,9 @@ def test_rc4_planning_backfills_and_rollback_with_data() -> None:
         without_append_only(
             [("DELETE FROM fpna_carry_events WHERE organization_id = :org", {"org": org})]
         )
-        command.downgrade(config, "0132")
+        command.downgrade(config, "0133")
         reason = one("SELECT reason FROM fpna_matches WHERE id = :m", m=match)
-        assert reason == "Seeded before 0133"
+        assert reason == "Seeded before 0134"
         assert not has("fpna_matches", "owner_id")
         assert not has("fpna_cash", "planned_on")
         assert one("SELECT count(*) FROM fpna_cash WHERE organization_id = :org") == 3

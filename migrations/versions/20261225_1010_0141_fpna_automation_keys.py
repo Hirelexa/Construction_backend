@@ -9,11 +9,11 @@ stored role silently loses what it can do today, this step gives, once:
 - the CRM Administrator: all three (``manage`` is configuration, held by nobody else by default).
 
 From now on the keys are separate: granting insight or policy keys gives no automation access.
-Every row written is recorded in ``fpna_access_grant_provenance`` (origin ``migration-0140``), so a
+Every row written is recorded in ``fpna_access_grant_provenance`` (origin ``migration-0141``), so a
 downgrade removes exactly these rows and keeps any grant given independently.
 
-Revision ID: 0140
-Revises: 0139
+Revision ID: 0141
+Revises: 0140
 """
 
 from collections.abc import Sequence
@@ -21,12 +21,12 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0140"
-down_revision: str | None = "0139"
+revision: str = "0141"
+down_revision: str | None = "0140"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-ORIGIN = "migration-0140"
+ORIGIN = "migration-0141"
 # A snapshot on purpose: (the key granted, the stored roles that receive it).
 RULES = (
     ("fpna_automation:view", "r.id IN (SELECT role_id FROM module_role_permissions WHERE permission IN ('fpna_policy:manage', 'fpna_insight:view'))"),

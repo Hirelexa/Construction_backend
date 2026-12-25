@@ -760,7 +760,7 @@ class FpnaExportFile(Rc4Row):
     scope: Mapped[str | None] = mapped_column(String(12))
     format: Mapped[str | None] = mapped_column(String(4))
     view_grant: Mapped[str | None] = mapped_column(String(60))  # the grant the report itself needs
-    # The department scope it was prepared under (0139): the sorted department ids for a limited person,
+    # The department scope it was prepared under (0140): the sorted department ids for a limited person,
     # None for every department. ``scope_recorded`` is false on files made before it was recorded, which
     # therefore fail closed for limited readers.
     departments: Mapped[list[str] | None] = mapped_column(JSONB)

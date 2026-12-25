@@ -88,7 +88,7 @@ def band(ids: dict[str, Any], lo: str, hi: str | None, name: str, project: str) 
 
 async def real_project(conc: dict[str, Any]) -> str:
     """A real project of the organization, so each test owns its bands: a policy's project must be one of the
-    organization's, and a binding's project is a foreign key (migration 0137)."""
+    organization's, and a binding's project is a foreign key (migration 0138)."""
     project = str(uuid.uuid4())
     await sql(
         conc,

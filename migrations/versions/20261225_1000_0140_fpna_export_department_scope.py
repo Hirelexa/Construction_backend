@@ -5,8 +5,8 @@ export of every department. ``scope_recorded`` is true from now on; existing row
 nobody knows which departments they hold, so they fail closed for department-limited readers (D-09).
 Nothing is backfilled: an unknown scope is not guessed.
 
-Revision ID: 0139
-Revises: 0138
+Revision ID: 0140
+Revises: 0139
 """
 
 from collections.abc import Sequence
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0139"
-down_revision: str | None = "0138"
+revision: str = "0140"
+down_revision: str | None = "0139"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
