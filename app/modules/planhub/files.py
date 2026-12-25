@@ -180,23 +180,30 @@ class PlanningFiles:
             raise NotFoundError("File not found.")
         return row
 
-    @staticmethod
-    def _check_export_access(
-        caller: ModuleCaller, export: Any, uploaded_by: uuid.UUID | None
+    async def _check_export_access(
+        self, caller: ModuleCaller, project_id: uuid.UUID, export: Any, uploaded_by: uuid.UUID | None
     ) -> None:
         """The creator's own export is read while their access still covers it: the export grant,
-        the grant of the report itself and, for a person limited to departments, only the reports
-        and the project scope a limited person may prepare. Anyone else also needs the download
-        grant."""
+        the grant of the report itself and, for a person limited to departments, only a file whose
+        recorded departments are all still theirs (re-evaluated now, on every download). Anyone else
+        also needs the download grant."""
+        from app.modules.fpna.interface import export_readable
+
         mine = caller.context.actor_id in (export.requested_by, uploaded_by)
         if not mine and not caller.can("planning:download"):
             raise ForbiddenError
         if export.view_grant and not caller.can(export.view_grant):
             raise ForbiddenError("You no longer hold the grant this report needs.")
-        if not caller.can("fpna_access:all_departments") and (
-            export.scope not in (None, "project") or export.report not in ("budget", "cash")
-        ):
-            raise ForbiddenError("That file covers more than your departments.")
+        if not await export_readable(
+            self.session, caller, project_id, scope=export.scope, report=export.report,
+            scope_recorded=export.scope_recorded, departments=export.departments,
+        ):  # fmt: skip
+            # Fail closed (D-09): the file holds departments outside the person's current access, or
+            # was made before its departments were recorded.
+            raise ForbiddenError(
+                "This saved file holds departments outside your current access: "
+                "prepare the report again."
+            )
 
     async def download(
         self, caller: ModuleCaller, project_id: uuid.UUID, document_id: uuid.UUID
@@ -213,17 +220,18 @@ class PlanningFiles:
             limit = (
                 await self.session.execute(
                     text(
-                        "SELECT expires_at, requested_by, report, scope, view_grant"
-                        " FROM fpna_export_files WHERE document_id = :d AND organization_id = :o"
+                        "SELECT expires_at, requested_by, report, scope, view_grant, departments,"
+                        " scope_recorded FROM fpna_export_files"
+                        " WHERE document_id = :d AND organization_id = :o AND project_id = :p"
                     ),
-                    {"d": row.id, "o": org},
+                    {"d": row.id, "o": org, "p": project_id},
                 )
             ).first()
             if limit is not None:
                 needed = "fpna_report:export"
                 if limit.expires_at < datetime.now(UTC):
                     raise NotFoundError("The file is no longer available.")
-                self._check_export_access(caller, limit, row.uploaded_by)
+                await self._check_export_access(caller, project_id, limit, row.uploaded_by)
         elif not caller.can("planning:download"):
             raise ForbiddenError  # only an export has a download of its own
         if not caller.can(needed):

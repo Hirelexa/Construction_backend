@@ -39,3 +39,6 @@ docs/HRMS_SCHEMA_AND_STORIES 1.md
 docs/scoped-authorization-final-implementation-plan.md
 docs/scoped-authorization-implementation-tasks.md
 docs/scoped-authorization-product-approval.md
+
+# Local agent worktrees (never tracked)
+.claude/worktrees/

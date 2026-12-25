@@ -17,7 +17,7 @@ from tests import fpna_support as fp
 from tests import test_inventory_api as inv
 from tests.conftest import AppRole
 from tests.finance_support import accounts, api, world  # noqa: F401  (fixtures: both DB roles)
-from tests.sp_support import ADMIN, PM, call, key
+from tests.sp_support import ADMIN, PM, VIEWER, call, key, user_id
 from tests.test_fpna_approval_policies import activate, create, policy, setup
 from tests.test_fpna_consolidation import second_project
 from tests.test_fpna_transfers import act, made
@@ -194,10 +194,31 @@ async def test_the_approver_lookup_is_names_only_and_for_policy_managers(
     assert roles.status_code == 200
     assert {r["id"] for r in roles.json()["items"]} >= {ids["viewer_role"], ids["pm_role"]}
     # only people who could decide that kind of transaction are offered
+    viewer = await user_id(session, app_role, VIEWER)
+    assert viewer in {i["id"] for i in items}  # the test grant made the viewer a transfer decider
+    await fp.sql(
+        session, app_role,
+        "delete from module_role_permissions where permission = 'fpna_debt:act' and role_id = :r",
+        r=ids["viewer_role"],
+    )  # fmt: skip
     bank = await call(api, "GET", path, ADMIN, params={"transaction_type": "loan_facility"})
-    assert {i["id"] for i in bank.json()["items"]} <= {i["id"] for i in items} | {
-        i["id"] for i in bank.json()["items"]
-    }
+    assert bank.status_code == 200, bank.text
+    offered = {i["id"] for i in bank.json()["items"]}
+    assert viewer not in offered  # no debt decision grant: never offered as a facility approver
+    async with inv.tamper(session, app_role):
+        holders = {
+            str(u)
+            for u in await session.scalars(
+                text(
+                    "select distinct u.id from users u join module_memberships m on m.account_id = u.account_id"
+                    " and m.organization_id = u.organization_id and m.module_id = 'crm' and m.status = 'active'"
+                    " join module_role_permissions p on p.role_id = m.role_id and p.permission = 'fpna_debt:act'"
+                    " where u.organization_id = :o and u.status = 'active'"
+                ),
+                {"o": fin.org},
+            )
+        }
+    assert offered == holders
     unknown = await call(api, "GET", path, ADMIN, params={"transaction_type": "nope"})
     assert unknown.status_code == 422
     # a person who cannot manage policies gets no directory

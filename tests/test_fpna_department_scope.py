@@ -112,11 +112,12 @@ async def test_a_limited_person_sees_and_prepares_only_their_departments(
             b["data"]["name"]
             for b in (await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=str(y)))["items"]
         ]
-    assert names == ["Marketing"]  # the construction budget and the mixed one are not theirs
-    for hidden in ("p_construction", "p_mixed"):
-        assert (
-            await call(api, "GET", fp.path(fin, f"/budgets/{ids[hidden]['id']}"), VIEWER)
-        ).status_code == 404
+    # the construction budget is not theirs; the mixed one is read as their slice (D-09, approved)
+    assert names == ["Marketing", "Mixed"]
+    assert (
+        await call(api, "GET", fp.path(fin, f"/budgets/{ids['p_construction']['id']}"), VIEWER)
+    ).status_code == 404
+    for hidden in ("p_construction", "p_mixed"):  # history reconstructs the whole record: closed
         assert (
             await call(api, "GET", fp.path(fin, f"/budgets/{ids[hidden]['id']}/versions"), VIEWER)
         ).status_code == 404

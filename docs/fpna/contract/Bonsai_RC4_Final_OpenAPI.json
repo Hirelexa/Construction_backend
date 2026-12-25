@@ -1,0 +1,3655 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Bonsai OS RC4 final: new and revised FP&A, access and payment-rule operations",
+    "version": "rc4-final"
+  },
+  "paths": {
+    "/api/v1/projects/{project_id}/payment-milestone-mappings": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "List Payment Rules",
+        "operationId": "listPaymentRules",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "payment_plan_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Payment Plan Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MappingPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "x-permission": "billing_rules:view"
+      },
+      "post": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Create Payment Rule",
+        "operationId": "createPaymentRule",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MappingDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mapping"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "x-permission": "billing_rules:create"
+      }
+    },
+    "/api/v1/projects/{project_id}/payment-release-rules": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Rc432 List Release Rules",
+        "operationId": "rc432ListReleaseRules",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432ReleaseRulePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "x-permission": "billing_rules:view"
+      }
+    },
+    "/api/v1/projects/{project_id}/payment-release-rules/{id}": {
+      "put": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Rc432 Set Release Condition",
+        "operationId": "rc432SetReleaseCondition",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rc432ReleaseConditionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432ReleaseRule"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "x-permission": "billing_rules:edit"
+      }
+    },
+    "/api/v1/projects/{project_id}/payment-milestone-mappings/{id}": {
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Get Payment Rule",
+        "operationId": "getPaymentRule",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mapping"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "x-permission": "billing_rules:view"
+      },
+      "patch": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "Update Payment Rule",
+        "operationId": "updatePaymentRule",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 8,
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MappingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mapping"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "x-permission": "billing_rules:edit"
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/budgets": {
+      "get": {
+        "tags": [
+          "budget"
+        ],
+        "summary": "List Budgets",
+        "operationId": "rc4ListBudgets",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "fiscal_start",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "title": "Fiscal Start"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "draft",
+                    "submitted",
+                    "returned",
+                    "approved",
+                    "active",
+                    "rejected",
+                    "superseded",
+                    "cancelled",
+                    "closed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4PlanPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, closed period or key conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Dependency unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_budget:view",
+        "x-screens": [
+          "02",
+          "03",
+          "04"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/budgets/{id}": {
+      "get": {
+        "tags": [
+          "budget"
+        ],
+        "summary": "Get Budget",
+        "operationId": "rc4GetBudget",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Plan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, closed period or key conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Dependency unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_budget:view",
+        "x-screens": [
+          "02",
+          "05",
+          "09"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/exports": {
+      "get": {
+        "tags": [
+          "rc4_3_2"
+        ],
+        "summary": "Rc432 List Exports",
+        "operationId": "rc432ListExports",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432ExportPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_report:export"
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/department-scopes/me": {
+      "get": {
+        "tags": [
+          "rc4_3"
+        ],
+        "summary": "Rc43 My Scope",
+        "operationId": "rc43MyScope",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc43MyScope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_access:view"
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/access-impact": {
+      "get": {
+        "tags": [
+          "rc4_3_2"
+        ],
+        "summary": "Rc432 List Access Impact",
+        "operationId": "rc432ListAccessImpact",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "role_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Role Id"
+            }
+          },
+          {
+            "name": "affected_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Affected Only"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432AccessImpactPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_access:impact"
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/budget-policies": {
+      "get": {
+        "tags": [
+          "rc4_3_2"
+        ],
+        "summary": "Rc432 List Budget Policies",
+        "operationId": "rc432ListBudgetPolicies",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432BudgetPolicyPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_budget:view",
+        "x-permission-any": [
+          "fpna_budget:view",
+          "fpna_policy:view",
+          "fpna_policy:manage"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/budget-policies/{id}": {
+      "get": {
+        "tags": [
+          "rc4_3_2"
+        ],
+        "summary": "Rc432 Get Budget Policy",
+        "operationId": "rc432GetBudgetPolicy",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432BudgetPolicy"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_budget:view",
+        "x-permission-any": [
+          "fpna_budget:view",
+          "fpna_policy:view",
+          "fpna_policy:manage"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/budget-policies/{id}/actions": {
+      "post": {
+        "tags": [
+          "rc4_3_2"
+        ],
+        "summary": "Rc432 Act Budget Policy",
+        "operationId": "rc432ActBudgetPolicy",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rc432PolicyAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432BudgetPolicy"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_policy:manage",
+        "x-permission-any": [
+          "fpna_policy:manage",
+          "fpna_budget:act"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/automation/runs": {
+      "get": {
+        "tags": [
+          "rc4_3_2"
+        ],
+        "summary": "Rc432 List Runs",
+        "operationId": "rc432ListAutomationRuns",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "rule",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rule"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432AutomationRunPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_insight:view",
+        "x-permission-any": [
+          "fpna_insight:view",
+          "fpna_policy:manage"
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ErrorBody": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "title": "ErrorBody"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "ErrorResponse",
+        "description": "OpenAPI model for error responses."
+      },
+      "Mapping": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "trigger": {
+                  "enum": [
+                    "on_stage"
+                  ]
+                }
+              },
+              "required": [
+                "trigger"
+              ]
+            },
+            "then": {
+              "properties": {
+                "certificate_policy": {
+                  "const": "required"
+                }
+              },
+              "required": [
+                "milestone_id"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "payment_plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Payment Plan Id"
+          },
+          "plan_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Plan Version"
+          },
+          "sequence": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Sequence"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "on_booking",
+              "on_agreement",
+              "on_registration",
+              "on_date",
+              "on_stage"
+            ],
+            "title": "Trigger"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "offset_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 0.0,
+            "title": "Offset Days"
+          },
+          "certificate_policy": {
+            "type": "string",
+            "enum": [
+              "required",
+              "contract_only"
+            ],
+            "title": "Certificate Policy"
+          },
+          "wbs_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Wbs Id"
+          },
+          "milestone_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Milestone Id"
+          },
+          "percentage": {
+            "type": "string",
+            "pattern": "^(100(\\.0{1,2})?|[1-9][0-9]?(\\.[0-9]{1,2})?|0\\.(0[1-9]|[1-9][0-9]?))$",
+            "title": "Percentage"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "version",
+          "payment_plan_id",
+          "plan_version",
+          "sequence",
+          "trigger",
+          "scope",
+          "offset_days",
+          "certificate_policy",
+          "percentage"
+        ],
+        "title": "Mapping"
+      },
+      "MappingDraft": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "trigger": {
+                  "enum": [
+                    "on_stage"
+                  ]
+                }
+              },
+              "required": [
+                "trigger"
+              ]
+            },
+            "then": {
+              "properties": {
+                "certificate_policy": {
+                  "const": "required"
+                }
+              },
+              "required": [
+                "milestone_id"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "payment_plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Payment Plan Id"
+          },
+          "plan_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Plan Version"
+          },
+          "sequence": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Sequence"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "on_booking",
+              "on_agreement",
+              "on_registration",
+              "on_date",
+              "on_stage"
+            ],
+            "title": "Trigger"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "offset_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 0.0,
+            "title": "Offset Days"
+          },
+          "certificate_policy": {
+            "type": "string",
+            "enum": [
+              "required",
+              "contract_only"
+            ],
+            "title": "Certificate Policy"
+          },
+          "wbs_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Wbs Id"
+          },
+          "milestone_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Milestone Id"
+          },
+          "percentage": {
+            "type": "string",
+            "pattern": "^(100(\\.0{1,2})?|[1-9][0-9]?(\\.[0-9]{1,2})?|0\\.(0[1-9]|[1-9][0-9]?))$",
+            "title": "Percentage"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "payment_plan_id",
+          "plan_version",
+          "sequence",
+          "trigger",
+          "scope",
+          "offset_days",
+          "certificate_policy",
+          "percentage"
+        ],
+        "title": "MappingDraft"
+      },
+      "MappingPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Mapping"
+            },
+            "type": "array",
+            "minItems": 0,
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "MappingPage"
+      },
+      "MappingUpdate": {
+        "properties": {
+          "payment_plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Payment Plan Id"
+          },
+          "plan_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Plan Version"
+          },
+          "sequence": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Sequence"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "on_booking",
+              "on_agreement",
+              "on_registration",
+              "on_date",
+              "on_stage"
+            ],
+            "title": "Trigger"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "offset_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 0.0,
+            "title": "Offset Days"
+          },
+          "certificate_policy": {
+            "type": "string",
+            "enum": [
+              "required",
+              "contract_only"
+            ],
+            "title": "Certificate Policy"
+          },
+          "wbs_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Wbs Id"
+          },
+          "milestone_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Milestone Id"
+          },
+          "percentage": {
+            "type": "string",
+            "pattern": "^(100(\\.0{1,2})?|[1-9][0-9]?(\\.[0-9]{1,2})?|0\\.(0[1-9]|[1-9][0-9]?))$",
+            "title": "Percentage"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "minProperties": 2,
+        "required": [
+          "expected_version"
+        ],
+        "title": "MappingUpdate"
+      },
+      "Rc432AccessImpactPage": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "rule": {
+            "type": "string",
+            "title": "Rule"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/Rc432AccessImpactSummary"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Rc432AccessImpactRole"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "rule",
+          "summary",
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "Rc432AccessImpactPage"
+      },
+      "Rc432AccessImpactRole": {
+        "properties": {
+          "role_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Role Id"
+          },
+          "role_name": {
+            "type": "string",
+            "title": "Role Name"
+          },
+          "people": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "People"
+          },
+          "fpna_permissions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fpna Permissions"
+          },
+          "has_all_departments_grant": {
+            "type": "boolean",
+            "title": "Has All Departments Grant"
+          },
+          "migration_rule_grants": {
+            "type": "boolean",
+            "title": "Migration Rule Grants"
+          },
+          "grant_origin": {
+            "type": "string",
+            "enum": [
+              "migration",
+              "independent",
+              "none"
+            ],
+            "title": "Grant Origin"
+          },
+          "removed_on_rollback": {
+            "type": "boolean",
+            "title": "Removed On Rollback"
+          },
+          "people_with_assignment": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "People With Assignment"
+          },
+          "people_without_department": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "People Without Department"
+          },
+          "impact": {
+            "type": "string",
+            "enum": [
+              "keeps_all_departments",
+              "limited_to_assignments",
+              "no_department_access"
+            ],
+            "title": "Impact"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role_id",
+          "role_name",
+          "people",
+          "fpna_permissions",
+          "has_all_departments_grant",
+          "migration_rule_grants",
+          "grant_origin",
+          "removed_on_rollback",
+          "people_with_assignment",
+          "people_without_department",
+          "impact"
+        ],
+        "title": "Rc432AccessImpactRole"
+      },
+      "Rc432AccessImpactSummary": {
+        "properties": {
+          "roles": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Roles"
+          },
+          "people": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "People"
+          },
+          "keep_all_departments": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Keep All Departments"
+          },
+          "limited_to_assignments": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Limited To Assignments"
+          },
+          "without_department": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Without Department"
+          },
+          "grants_removed_on_rollback": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Grants Removed On Rollback"
+          },
+          "grants_kept_on_rollback": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Grants Kept On Rollback"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "roles",
+          "people",
+          "keep_all_departments",
+          "limited_to_assignments",
+          "without_department",
+          "grants_removed_on_rollback",
+          "grants_kept_on_rollback"
+        ],
+        "title": "Rc432AccessImpactSummary"
+      },
+      "Rc432AutomationRun": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "rule": {
+            "type": "string",
+            "enum": [
+              "month_end",
+              "unused_budget",
+              "overspend",
+              "projected_overrun",
+              "delayed_collection",
+              "cash_shortage",
+              "financing_due",
+              "channel_efficiency",
+              "borrowing_dependency",
+              "pending_approvals",
+              "unreconciled_bank",
+              "carry_expiry"
+            ],
+            "title": "Rule"
+          },
+          "period": {
+            "type": "string",
+            "title": "Period"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "skipped"
+            ],
+            "title": "Status"
+          },
+          "created": {
+            "type": "integer",
+            "title": "Created"
+          },
+          "duplicates_skipped": {
+            "type": "integer",
+            "title": "Duplicates Skipped"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "rule",
+          "period",
+          "status",
+          "created",
+          "duplicates_skipped",
+          "error",
+          "started_at"
+        ],
+        "title": "Rc432AutomationRun"
+      },
+      "Rc432AutomationRunPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Rc432AutomationRun"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Rc432AutomationRunPage"
+      },
+      "Rc432BudgetPolicy": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "active",
+              "retired"
+            ],
+            "title": "Status"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "department_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department Id"
+          },
+          "eligible_category_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Eligible Category Ids"
+          },
+          "actions_allowed": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "carry_forward",
+                "redistribute",
+                "transfer",
+                "retain",
+                "reserve",
+                "surrender",
+                "lapse"
+              ]
+            },
+            "type": "array",
+            "title": "Actions Allowed"
+          },
+          "carry_cap_percent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carry Cap Percent"
+          },
+          "carry_cap_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Carry Cap Amount"
+          },
+          "expiry_months": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiry Months"
+          },
+          "same_year_only": {
+            "type": "boolean",
+            "title": "Same Year Only"
+          },
+          "max_months_ahead": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Months Ahead"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date",
+            "title": "Effective From"
+          },
+          "expires_on": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires On"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "activate",
+                "retire"
+              ]
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "status",
+          "name",
+          "project_id",
+          "department_id",
+          "eligible_category_ids",
+          "actions_allowed",
+          "carry_cap_percent",
+          "carry_cap_amount",
+          "expiry_months",
+          "same_year_only",
+          "max_months_ahead",
+          "effective_from",
+          "expires_on",
+          "created_by",
+          "actions"
+        ],
+        "title": "Rc432BudgetPolicy"
+      },
+      "Rc432BudgetPolicyPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Rc432BudgetPolicy"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Rc432BudgetPolicyPage"
+      },
+      "Rc432Export": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "report": {
+            "type": "string",
+            "title": "Report"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "expired",
+              "revoked"
+            ],
+            "title": "Status"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
+          "can_download": {
+            "type": "boolean",
+            "title": "Can Download"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "report",
+          "scope",
+          "format",
+          "status",
+          "created_by",
+          "created_at",
+          "expires_at",
+          "file_id",
+          "can_download",
+          "reason"
+        ],
+        "title": "Rc432Export"
+      },
+      "Rc432ExportPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Rc432Export"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Rc432ExportPage"
+      },
+      "Rc432PolicyAction": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Version"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "activate",
+              "retire"
+            ],
+            "title": "Action"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "action",
+          "reason"
+        ],
+        "title": "Rc432PolicyAction"
+      },
+      "Rc432ReleaseConditionInput": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Version"
+          },
+          "condition": {
+            "type": "string",
+            "enum": [
+              "as_certified",
+              "unit_certified",
+              "tower_certified",
+              "all_units_certified"
+            ],
+            "title": "Condition"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 3,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "condition",
+          "reason"
+        ],
+        "title": "Rc432ReleaseConditionInput"
+      },
+      "Rc432ReleaseRule": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "sequence": {
+            "type": "integer",
+            "title": "Sequence"
+          },
+          "scope_kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "tower",
+              "unit"
+            ],
+            "title": "Scope Kind"
+          },
+          "tower_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tower Id"
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Id"
+          },
+          "milestone_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Milestone Id"
+          },
+          "condition": {
+            "type": "string",
+            "enum": [
+              "as_certified",
+              "unit_certified",
+              "tower_certified",
+              "all_units_certified"
+            ],
+            "title": "Condition"
+          },
+          "released": {
+            "type": "boolean",
+            "title": "Released"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "sequence",
+          "scope_kind",
+          "tower_id",
+          "unit_id",
+          "milestone_id",
+          "condition",
+          "released",
+          "detail",
+          "version"
+        ],
+        "title": "Rc432ReleaseRule"
+      },
+      "Rc432ReleaseRulePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Rc432ReleaseRule"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Rc432ReleaseRulePage"
+      },
+      "Rc43Department": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Rc43Department"
+      },
+      "Rc43MyAssignment": {
+        "properties": {
+          "department_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Department Id"
+          },
+          "department_name": {
+            "type": "string",
+            "title": "Department Name"
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "organization",
+              "project"
+            ],
+            "title": "Coverage"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "department_id",
+          "department_name",
+          "coverage"
+        ],
+        "title": "Rc43MyAssignment"
+      },
+      "Rc43MyScope": {
+        "properties": {
+          "limited": {
+            "type": "boolean",
+            "title": "Limited"
+          },
+          "all_departments_grant": {
+            "type": "boolean",
+            "title": "All Departments Grant"
+          },
+          "departments": {
+            "items": {
+              "$ref": "#/components/schemas/Rc43Department"
+            },
+            "type": "array",
+            "title": "Departments"
+          },
+          "assignments": {
+            "items": {
+              "$ref": "#/components/schemas/Rc43MyAssignment"
+            },
+            "type": "array",
+            "title": "Assignments"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "limited",
+          "all_departments_grant",
+          "departments",
+          "note"
+        ],
+        "title": "Rc43MyScope"
+      },
+      "Rc4Bucket": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,15})\\.[0-9]{2}$",
+            "title": "Amount"
+          },
+          "weight": {
+            "type": "string",
+            "pattern": "^(0|1|0\\.[0-9]{1,8}|1\\.0{1,8})$",
+            "title": "Weight"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "month",
+          "amount"
+        ],
+        "title": "Rc4Bucket"
+      },
+      "Rc4Detail": {
+        "properties": {},
+        "additionalProperties": true,
+        "type": "object",
+        "title": "Rc4Detail"
+      },
+      "Rc4Dims": {
+        "properties": {
+          "department_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Department Id"
+          },
+          "cost_center_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Cost Center Id"
+          },
+          "category_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Category Id"
+          },
+          "campaign_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Campaign Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "department_id",
+          "cost_center_id",
+          "category_id"
+        ],
+        "title": "Rc4Dims"
+      },
+      "Rc4Error": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/Rc4Failure"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "Rc4Error"
+      },
+      "Rc4Failure": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Message"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Rc4Detail"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "request_id": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "details",
+          "request_id"
+        ],
+        "title": "Rc4Failure"
+      },
+      "Rc4Line": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Key"
+          },
+          "dimensions": {
+            "$ref": "#/components/schemas/Rc4Dims"
+          },
+          "annual": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,15})\\.[0-9]{2}$",
+            "title": "Annual"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "equal",
+              "manual",
+              "percentage",
+              "seasonal",
+              "sales",
+              "milestone",
+              "history",
+              "recommendation"
+            ],
+            "title": "Method"
+          },
+          "months": {
+            "oneOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Rc4Bucket"
+                },
+                "type": "array",
+                "maxItems": 12,
+                "minItems": 12
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Rc4Bucket"
+                },
+                "type": "array",
+                "maxItems": 0
+              }
+            ],
+            "title": "Months"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/Rc4Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "dimensions",
+          "annual",
+          "method",
+          "months"
+        ],
+        "title": "Rc4Line"
+      },
+      "Rc4Plan": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "submitted",
+              "returned",
+              "approved",
+              "active",
+              "rejected",
+              "superseded",
+              "cancelled",
+              "closed"
+            ],
+            "title": "Status"
+          },
+          "approval_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "data": {
+            "$ref": "#/components/schemas/Rc4PlanInput"
+          },
+          "total": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,15})\\.[0-9]{2}$",
+            "title": "Total"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "revision_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Reason"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "version",
+          "status",
+          "approval_id",
+          "data",
+          "total",
+          "previous_id",
+          "revision_reason",
+          "actions"
+        ],
+        "title": "Rc4Plan"
+      },
+      "Rc4PlanInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "fiscal_start": {
+            "type": "string",
+            "format": "date",
+            "title": "Fiscal Start"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Owner Id"
+          },
+          "currency": {
+            "type": "string",
+            "const": "INR",
+            "title": "Currency"
+          },
+          "policy": {
+            "type": "string",
+            "enum": [
+              "approval",
+              "lapse",
+              "reserve",
+              "carry_next"
+            ],
+            "title": "Policy"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/Rc4Line"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Lines"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "fiscal_start",
+          "owner_id",
+          "currency",
+          "policy",
+          "lines"
+        ],
+        "title": "Rc4PlanInput"
+      },
+      "Rc4PlanPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Rc4Plan"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Rc4PlanPage"
+      },
+      "Rc4Source": {
+        "properties": {
+          "module": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Module"
+          },
+          "entity_type": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Entity Type"
+          },
+          "entity_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entity Id"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reference"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "module",
+          "entity_type",
+          "entity_id",
+          "project_id",
+          "version",
+          "reference"
+        ],
+        "title": "Rc4Source"
+      },
+      "Scope": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "tower"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "unit_id"
+                ]
+              },
+              "required": [
+                "tower_id"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unit"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "unit_id"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "project"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "unit_id"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "tower_id"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "tower",
+              "unit"
+            ],
+            "title": "Kind"
+          },
+          "tower_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tower Id"
+          },
+          "unit_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Unit Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "Scope"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "description": "Access token from POST /api/v1/auth/login",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

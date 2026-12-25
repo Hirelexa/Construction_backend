@@ -210,7 +210,7 @@ async def test_every_group_is_found_in_its_fixed_order(api: AsyncClient, data: D
     (opportunity,) = by_kind["opportunities"]
     assert opportunity["id"] == data.opportunity
     assert opportunity["title"] == "Priya Sharma"
-    assert opportunity["detail"] == "OP-000001 · New"
+    assert opportunity["detail"] == "OP-000001 · Opportunity Created"
     assert opportunity["project_id"] == data.fin.project
 
     buyers = {i["id"]: i for i in by_kind["buyers"]}

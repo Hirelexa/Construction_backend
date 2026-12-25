@@ -6,13 +6,18 @@ deadlocks, nothing is taken twice, and a rejected or cancelled movement gives it
 import asyncio
 import itertools
 import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
+from app.core.clock import set_clock
 from tests.sp_support import ADMIN, PM
-from tests.test_fpna_concurrency import FY, fpna, setup, submit
-from tests.test_planning_concurrency import api, conc, key  # noqa: F401
+from tests.test_fpna_concurrency import FY, decide, fpna, setup, submit
+from tests.test_planning_concurrency import api, conc, key, scalar, sql  # noqa: F401
 
 pytestmark = pytest.mark.concurrency
 
@@ -180,3 +185,154 @@ async def test_approving_one_movement_while_another_is_created_never_takes_the_m
     assert made.status_code == 409, (
         made.text
     )  # the ₹8 lakh is taken once, whichever request arrives first
+
+
+# --- the carry expiry job against an extension decision on the same balance ---------------------------
+
+
+def _at(local: str) -> None:
+    moment = datetime.fromisoformat(f"{local}+05:30").astimezone(UTC)
+    set_clock(lambda: moment)
+
+
+@pytest_asyncio.fixture
+async def clock() -> AsyncIterator[None]:
+    yield
+    set_clock(None)
+
+
+async def _carried_balance(conc: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """A three-month policy, ₹2,00,000 carried April to May and approved on 20 May: valid through 31 July."""
+    _, plan = await ready(conc)
+    year = plan["data"]["lines"][0]["months"][1]["month"][:4]
+    _at(f"{year}-05-20 10:00")
+    await sql(
+        conc,
+        "update fpna_budget_policies set status = 'retired' where status in ('draft', 'active')",
+    )  # one policy per scope: the earlier test's is done
+    body = {"name": f"Three-month carry {uuid.uuid4().hex[:6]}", "actions_allowed": ["carry_forward", "surrender", "retain"], "same_year_only": True,
+            "expiry_months": 3, "effective_from": "2020-01-01", "reason": "Illustrative test policy"}  # fmt: skip
+    pol = (await fpna(conc, "POST", "/budget-policies", ADMIN, json=body, headers=key())).json()
+    act = await fpna(
+        conc, "POST", f"/budget-policies/{pol['id']}/actions", PM,
+        json={"expected_version": pol["version"], "action": "activate", "reason": "Approved"},
+        headers=key(),
+    )  # fmt: skip
+    assert act.status_code == 200, act.text
+    made = await create(conc, move(plan, "carry_next", 1, "200000.00"))
+    assert made.status_code == 201, made.text
+    rec = await submit(conc, "/adjustments", made.json())
+    assert (await decide(conc, "/adjustments", rec)).status_code == 200
+    items = (await fpna(conc, "GET", "/carry-balances")).json()["items"]
+    mine = [
+        b
+        for b in items
+        if b["expiry_date"] == f"{year}-07-31" and b["carried_amount"] == "200000.00"
+    ]
+    assert len(mine) == 1, items
+    return plan, mine[0], year
+
+
+async def _run_expiry(conc: dict[str, Any], year: str) -> Any:
+    return await fpna(
+        conc, "POST", "/automation/runs", PM,
+        json={"rules": ["carry_expiry"], "month": f"{year}-05"}, headers=key(),
+    )  # fmt: skip
+
+
+async def _balance(conc: dict[str, Any], bid: str) -> dict[str, Any]:
+    items = (await fpna(conc, "GET", "/carry-balances")).json()["items"]
+    return next(dict(b) for b in items if b["id"] == bid)
+
+
+async def _assert_ledger_balanced(conc: dict[str, Any], plan: dict[str, Any]) -> None:
+    # carries, extensions and expiry never change the annual authority or the central pool
+    rec = (await fpna(conc, "GET", f"/budgets/{plan['id']}/annual-reconciliation")).json()
+    assert rec["annual_unchanged"] is True, rec
+    net = await scalar(
+        conc,
+        "select coalesce(sum(l.delta), 0) from fpna_adjustment_legs l join fpna_adjustments a on a.id = l.adjustment_id where l.plan_id = :p and a.status = 'approved'",
+        p=plan["id"],
+    )
+    assert Decimal(net) == 0
+    pool = await scalar(
+        conc,
+        "select coalesce(sum(pool_effect), 0) from fpna_authority_ledger where adjustment_id in (select adjustment_id from fpna_adjustment_legs where plan_id = :p)",
+        p=plan["id"],
+    )
+    assert Decimal(pool) == 0
+
+
+async def test_the_expiry_job_and_an_extension_decided_together_never_both_win_after_expiry(
+    conc: dict[str, Any], clock: None
+) -> None:
+    plan, bal, year = await _carried_balance(conc)
+    _at(f"{year}-07-30 09:00")
+    ext = await fpna(
+        conc, "POST", f"/carry-balances/{bal['id']}/extensions", ADMIN,
+        json={"to_expires_on": f"{year}-08-31", "reason": "Launch moved"}, headers=key(),
+    )  # fmt: skip
+    assert ext.status_code == 201, ext.text
+    _at(f"{year}-08-01 00:30")  # the day after the last usable day: the job expires it
+    ran, decided = await asyncio.gather(
+        _run_expiry(conc, year),
+        fpna(conc, "POST", f"/carry-extensions/{ext.json()['id']}/actions", PM,
+             json={"action": "approve", "reason": "Together"}, headers=key()),
+    )  # fmt: skip
+    assert ran.status_code == 202, ran.text
+    assert decided.status_code == 409, decided.text  # expired authority is never revived
+    after = await _balance(conc, bal["id"])
+    assert (after["expiry_status"], after["expiry_date"], after["frozen_amount"]) == ("expired", f"{year}-07-31", "200000.00")  # fmt: skip
+    events = [e["event"] for e in after["events"]]
+    assert "extended" not in events, events
+    assert events.count("expired") == 1, events
+    # the waiting request can only be rejected, and the balance stays expired
+    rejected = await fpna(
+        conc, "POST", f"/carry-extensions/{ext.json()['id']}/actions", PM,
+        json={"action": "reject", "reason": "Too late"}, headers=key(),
+    )  # fmt: skip
+    assert rejected.status_code == 200, rejected.text
+    assert (await _balance(conc, bal["id"]))["expiry_status"] == "expired"
+    await _assert_ledger_balanced(conc, plan)
+
+
+async def test_the_expiry_job_and_an_extension_decided_together_inside_the_warning_window_extend_once(
+    conc: dict[str, Any], clock: None
+) -> None:
+    plan, bal, year = await _carried_balance(conc)
+    _at(f"{year}-07-25 09:00")  # six days before expiry: the job would warn
+    ext = await fpna(
+        conc, "POST", f"/carry-balances/{bal['id']}/extensions", ADMIN,
+        json={"to_expires_on": f"{year}-08-31", "reason": "Launch moved"}, headers=key(),
+    )  # fmt: skip
+    assert ext.status_code == 201, ext.text
+    ran, decided = await asyncio.gather(
+        _run_expiry(conc, year),
+        fpna(conc, "POST", f"/carry-extensions/{ext.json()['id']}/actions", PM,
+             json={"action": "approve", "reason": "Together"}, headers=key()),
+    )  # fmt: skip
+    assert ran.status_code == 202, ran.text
+    assert decided.status_code == 200, (
+        decided.text
+    )  # nothing has expired: the extension is never lost
+    after = await _balance(conc, bal["id"])
+    assert (after["expiry_status"], after["expiry_date"], after["frozen_amount"]) == ("active", f"{year}-08-31", "0.00")  # fmt: skip
+    events = [e["event"] for e in after["events"]]
+    assert events.count("extended") == 1, events
+    assert "expired" not in events, events
+    # a repeat of either request changes nothing
+    assert (
+        await fpna(
+            conc,
+            "POST",
+            f"/carry-extensions/{ext.json()['id']}/actions",
+            PM,
+            json={"action": "approve", "reason": "Again"},
+            headers=key(),
+        )
+    ).status_code == 409
+    await _run_expiry(conc, year)
+    again = await _balance(conc, bal["id"])
+    assert [e["event"] for e in again["events"]].count("extended") == 1
+    assert again["expiry_date"] == f"{year}-08-31"
+    await _assert_ledger_balanced(conc, plan)

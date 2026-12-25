@@ -100,7 +100,10 @@ async def payment_plan_version(
 
 
 @router.get(
-    "/payment-milestone-mappings", response_model=c.MappingPage, operation_id="listPaymentRules"
+    "/payment-milestone-mappings",
+    response_model=c.MappingPage,
+    operation_id="listPaymentRules",
+    openapi_extra={"x-permission": "billing_rules:view"},
 )
 async def list_payment_rules(
     project_id: uuid.UUID,
@@ -152,6 +155,7 @@ async def rc432_set_release_condition(
     response_model=c.Mapping,
     status_code=201,
     operation_id="createPaymentRule",
+    openapi_extra={"x-permission": "billing_rules:create"},
 )
 async def create_payment_rule(
     project_id: uuid.UUID,
@@ -164,7 +168,10 @@ async def create_payment_rule(
 
 
 @router.get(
-    "/payment-milestone-mappings/{id}", response_model=c.Mapping, operation_id="getPaymentRule"
+    "/payment-milestone-mappings/{id}",
+    response_model=c.Mapping,
+    operation_id="getPaymentRule",
+    openapi_extra={"x-permission": "billing_rules:view"},
 )
 async def get_payment_rule(
     project_id: uuid.UUID,
@@ -176,7 +183,10 @@ async def get_payment_rule(
 
 
 @router.patch(
-    "/payment-milestone-mappings/{id}", response_model=c.Mapping, operation_id="updatePaymentRule"
+    "/payment-milestone-mappings/{id}",
+    response_model=c.Mapping,
+    operation_id="updatePaymentRule",
+    openapi_extra={"x-permission": "billing_rules:edit"},
 )
 async def update_payment_rule(
     project_id: uuid.UUID,

@@ -19,6 +19,11 @@ from typing import Any, Protocol
 TIMEOUT_SECONDS = 5.0
 MAX_TEXT = 500
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# What a finding says when a configured provider could not be used: it is then the rules' alone, and
+# says so (``generated_by = rules``). Each names the deterministic source.
+UNAVAILABLE = "The model provider was unavailable ({why}); these are the deterministic rules only."
+MALFORMED = "The model provider gave a malformed answer; these are the deterministic rules only."
+EMPTY = "The model provider gave no wording; these are the deterministic rules only."
 
 
 class InsightProvider(Protocol):
@@ -60,16 +65,16 @@ async def reword(
     ]  # numbers and labels only
     try:
         answer = await asyncio.wait_for(_provider.reword(kind, figures), timeout=TIMEOUT_SECONDS)
-    except (TimeoutError, Exception):
-        return (
-            None,
-            None,
-            "The model provider was unavailable; these are the deterministic rules only.",
-        )
-    if not answer or not _clean(answer):
-        return (
-            None,
-            None,
-            "The model provider gave no wording; these are the deterministic rules only.",
-        )
-    return _clean(answer), _provider.version, None
+    except TimeoutError:
+        return None, None, UNAVAILABLE.format(why="timed out")
+    except Exception:  # any failure of the provider: the rules stand
+        return None, None, UNAVAILABLE.format(why="failed")
+    if answer is None:
+        return None, None, EMPTY
+    version = getattr(_provider, "version", None)
+    if not isinstance(answer, str) or not isinstance(version, str) or not version.strip():
+        # malformed: not text, or a provider that does not say which model it is (never shown as one)
+        return None, None, MALFORMED
+    if not _clean(answer):
+        return None, None, EMPTY
+    return _clean(answer), _clean(version)[:80], None

@@ -215,7 +215,7 @@ SP_CF_KEYS = {
 FPNA_KEYS = {
     f"{module}:{action}"
     for module, actions in {
-        "fpna_access": ("view", "organization", "all_departments"),
+        "fpna_access": ("view", "organization", "all_departments", "impact"),
         "fpna_dashboard": ("view",),
         "fpna_budget": ("view", "edit", "submit", "act"),
         "fpna_transfer": ("view", "create", "submit", "act"),
@@ -232,6 +232,7 @@ FPNA_KEYS = {
         "fpna_report": ("export",),
         "fpna_setup": ("view", "manage"),
         "fpna_policy": ("view", "manage"),
+        "fpna_automation": ("view", "run", "manage"),
         "fpna_fundtransfer": ("view", "create", "act", "record", "reverse"),
     }.items()
     for action in actions

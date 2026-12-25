@@ -480,3 +480,41 @@ async def test_automation_recommends_once_never_moves_money_and_survives_a_faili
     assert (await run(["not_a_rule"])).status_code == 422
     history = (await call(api, "GET", fp.path(fin, "/automation/runs"), PM)).json()["items"]
     assert {h["rule"] for h in history} >= {"unused_budget", "overspend"}
+
+
+async def test_a_reserve_can_only_be_released_up_to_what_is_held(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    ids, plan = await f03(api, session, app_role)
+    fin = ids["fin"]
+    line = plan["data"]["lines"][0]["key"]
+    m0, m1 = fp.month_of(plan, 0), fp.month_of(plan, 1)
+
+    def move(month: str, delta: str, reserve: str) -> dict[str, Any]:
+        return {"kind": "reserve", "reason": "Reserve test", "reserve_delta": reserve, "authority_delta": "0.00",
+                "legs": [{"plan_id": plan["id"], "line_key": line, "month": month, "delta": delta, "expected_version": plan["version"]}]}  # fmt: skip
+
+    async def preview(body: dict[str, Any]) -> Any:
+        return await call(
+            api, "POST", fp.path(fin, "/adjustments/preview"), ADMIN, json=body, headers=key()
+        )
+
+    # nothing is held: "releasing" 50,000 into May would create authority from nothing
+    refused = await preview(move(m1, "50000.00", "-50000.00"))
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "over_allocated"
+    # a retain cannot push authority into a month: -150,000 and +50,000 balance a 100,000 reserve, but it is refused
+    mixed = move(m0, "-150000.00", "100000.00")
+    mixed["legs"].append({**mixed["legs"][0], "month": m1, "delta": "50000.00"})
+    assert (await preview(mixed)).status_code == 422
+    # hold 100,000, then up to 100,000 may be released and not a paisa more
+    held = move(m0, "-100000.00", "100000.00")
+    pre = await fp.post(api, fin, "/adjustments/preview", ADMIN, held)
+    adj = await fp.post(
+        api, fin, "/adjustments", ADMIN, {"data": held, "digest": pre["digest"]}, 201
+    )
+    assert (await fp.decide(api, ids, "/adjustments", adj))["status"] == "approved"
+    assert (await preview(move(m1, "60000.00", "-60000.00"))).status_code == 200
+    over = await preview(move(m1, "100000.01", "-100000.01"))
+    assert over.status_code == 409
+    assert over.json()["error"]["code"] == "over_allocated"

@@ -22,7 +22,13 @@ from app.modules.fpna import calc
 from app.modules.fpna.models import FpnaCash, FpnaCollectionRevision, FpnaExportFile
 from app.modules.fpna.rc432 import Rc432
 from app.modules.fpna.rc432_access import AccessMixin
+from app.modules.fpna.scope import export_covered
 from app.modules.planhub.models import PlanningFile
+
+LIMITED_EXPORT = (
+    "This saved file holds departments outside your current access (or does not record which it holds), "
+    "so it is not offered to you. Prepare the report again to read your departments' figures."
+)
 
 
 class Rc432Export(Rc432):
@@ -37,6 +43,10 @@ class Rc432Export(Rc432):
     file_id: uuid.UUID | None
     can_download: bool
     reason: str | None
+    # The department scope the file was prepared under: its departments for a limited person, null for
+    # every department (or not recorded). ``scope_recorded`` is false on files made before RC4 final.2.
+    departments: list[uuid.UUID] | None = None
+    scope_recorded: bool = False
 
 
 class Rc432ExportPage(Rc432):
@@ -133,6 +143,9 @@ class ReadsMixin(AccessMixin):
             )
         }
         now = datetime.now().astimezone()
+        # A saved file is offered to a department-limited person only while every department it holds is
+        # still theirs; a file with no reliable record of its departments fails closed (D-09).
+        current = await self.dept_scope(caller, project_id)
         out: list[Rc432Export] = []
         for e in rows[:limit]:
             f = files[e.document_id]
@@ -144,10 +157,11 @@ class ReadsMixin(AccessMixin):
                 e.view_grant and not caller.can(e.view_grant)
             ):
                 state, why = "revoked", "You no longer hold the grant this report needs."
-            elif not caller.can("fpna_access:all_departments") and (
-                e.scope not in (None, "project") or e.report not in ("budget", "cash")
-            ):
-                state, why = "revoked", "That file covers more than your departments."
+            elif not export_covered(
+                current, scope=e.scope, report=e.report, scope_recorded=e.scope_recorded,
+                departments=e.departments,
+            ):  # fmt: skip
+                state, why = "revoked", LIMITED_EXPORT
             if status and state != status:
                 continue
             out.append(
@@ -163,6 +177,8 @@ class ReadsMixin(AccessMixin):
                     file_id=f.id,
                     can_download=state == "ready",
                     reason=why,
+                    departments=[uuid.UUID(d) for d in e.departments] if e.departments else None,
+                    scope_recorded=e.scope_recorded,
                 )  # fmt: skip
             )
         return Rc432ExportPage(items=out, next_cursor=self.next_cursor(rows, limit))

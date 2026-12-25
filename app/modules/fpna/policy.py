@@ -17,9 +17,10 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ForbiddenError
+from app.core.errors import ConflictError, ForbiddenError
 from app.modules.fpna.errors import PolicyMissingError
 from app.modules.fpna.models import FpnaApprovalPolicy, FpnaPolicyBinding
 
@@ -95,7 +96,15 @@ async def validate(
     *,
     exclude_key: uuid.UUID | None = None,
 ) -> dict[str, list[str]]:
-    """Everything wrong or doubtful about a policy before it is saved or activated. Writes nothing."""
+    """Everything wrong or doubtful about a policy before it is saved or activated. Writes nothing.
+
+    Two saves of overlapping bands at once would each see the other's band as absent and both land, so
+    the check runs under a transaction lock on the kind of transaction and currency: a second save waits,
+    then sees the first one committed. The lock ends with the transaction."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 7))"),
+        {"k": f"fpna.policy.bands:{org}:{data['transaction_type']}:{data['currency']}"},
+    )
     issues: dict[str, list[str]] = {
         "conflicts": [],
         "gaps": [],
@@ -287,13 +296,23 @@ async def bind_on_submit(
         raise PolicyMissingError(
             f"Approval policy '{pol.name}' applies, but no independent approver is eligible for it. Nothing was sent."
         )
+    already = ConflictError("This request version was already sent under an approval policy.")
+    if await binding_for(session, source_type, source_id, source_version) is not None:
+        raise already
     binding = FpnaPolicyBinding(
         organization_id=org, project_id=project_id, source_type=source_type, source_id=source_id,
         source_version=source_version, policy_id=pol.id, policy_version=pol.version, amount=amount,
         snapshot=snapshot_of(pol), approvals=[],
     )  # fmt: skip
-    session.add(binding)
-    await session.flush()
+    try:  # a racing send of the same version loses cleanly, not as a 500
+        async with session.begin_nested():
+            session.add(binding)
+            await session.flush()
+    except IntegrityError as exc:
+        # only the one-binding-per-version key means "already sent"; any other violation is a real error
+        if "uq_fpna_policy_bindings_source" not in str(exc.orig):
+            raise
+        raise already from exc
     return binding
 
 
