@@ -1,0 +1,594 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Bonsai OS RC4 final.1: pool_release preview label (additive)",
+    "version": "rc4-final-1"
+  },
+  "paths": {
+    "/api/v1/projects/{project_id}/fpna/budget-pool/release-preview": {
+      "post": {
+        "tags": [
+          "rc4_3_2"
+        ],
+        "summary": "Rc432 Preview Pool Release",
+        "operationId": "rc432PreviewPoolRelease",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rc432PoolReleaseInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432UnusedPreview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_budget:edit"
+      }
+    },
+    "/api/v1/projects/{project_id}/fpna/unused-actions/preview": {
+      "post": {
+        "tags": [
+          "rc4_3_2"
+        ],
+        "summary": "Rc432 Preview Unused",
+        "operationId": "rc432PreviewUnusedAction",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rc432UnusedInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc432UnusedPreview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Missing or outside scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, wrong state or duplicate",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rc4Error"
+                }
+              }
+            }
+          }
+        },
+        "x-permission": "fpna_budget:edit"
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Rc432PoolReleaseInput": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Plan Id"
+          },
+          "line_key": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Line Key"
+          },
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,15})\\.[0-9]{2}$",
+            "title": "Amount"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_id",
+          "line_key",
+          "month",
+          "amount",
+          "reason"
+        ],
+        "title": "Rc432PoolReleaseInput"
+      },
+      "Rc432UnusedInput": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Plan Id"
+          },
+          "line_key": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Line Key"
+          },
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "retain",
+              "reserve",
+              "surrender",
+              "lapse"
+            ],
+            "title": "Kind"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,15})\\.[0-9]{2}$",
+            "title": "Amount"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Reason"
+          },
+          "recommendation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommendation Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_id",
+          "line_key",
+          "month",
+          "kind",
+          "amount",
+          "reason"
+        ],
+        "title": "Rc432UnusedInput"
+      },
+      "Rc432UnusedPreview": {
+        "properties": {
+          "valid": {
+            "type": "boolean",
+            "title": "Valid"
+          },
+          "available_before": {
+            "type": "string",
+            "title": "Available Before"
+          },
+          "available_after": {
+            "type": "string",
+            "title": "Available After"
+          },
+          "transferable": {
+            "type": "string",
+            "title": "Transferable"
+          },
+          "policy_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Id"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blockers"
+          },
+          "no_cash_effect": {
+            "type": "boolean",
+            "title": "No Cash Effect"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Rc4MoveInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string",
+            "enum": [
+              "retain",
+              "reserve",
+              "surrender",
+              "lapse",
+              "pool_release"
+            ],
+            "title": "Label",
+            "default": "retain"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "record_only",
+              "movement"
+            ],
+            "title": "Effect",
+            "default": "movement"
+          },
+          "pool_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool After"
+          },
+          "legacy_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "surrender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Legacy Label",
+            "description": "Deprecated, removed in a later release: the old label of a pool-release preview. Read `label`.",
+            "deprecated": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "valid",
+          "available_before",
+          "available_after",
+          "transferable",
+          "policy_id",
+          "blockers",
+          "no_cash_effect",
+          "data"
+        ],
+        "title": "Rc432UnusedPreview"
+      },
+      "Rc4Detail": {
+        "properties": {},
+        "additionalProperties": true,
+        "type": "object",
+        "title": "Rc4Detail"
+      },
+      "Rc4Error": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/Rc4Failure"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "Rc4Error"
+      },
+      "Rc4Failure": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Message"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Rc4Detail"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "request_id": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "details",
+          "request_id"
+        ],
+        "title": "Rc4Failure"
+      },
+      "Rc4Leg": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Plan Id"
+          },
+          "line_key": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Line Key"
+          },
+          "month": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "title": "Month"
+          },
+          "delta": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,15})\\.[0-9]{2}$",
+            "title": "Delta"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_id",
+          "line_key",
+          "month",
+          "delta",
+          "expected_version"
+        ],
+        "title": "Rc4Leg"
+      },
+      "Rc4MoveInput": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "carry_next",
+              "spread",
+              "transfer",
+              "reserve",
+              "defer",
+              "lapse",
+              "supplement"
+            ],
+            "title": "Kind"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Reason"
+          },
+          "legs": {
+            "items": {
+              "$ref": "#/components/schemas/Rc4Leg"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Legs"
+          },
+          "reserve_delta": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,15})\\.[0-9]{2}$",
+            "title": "Reserve Delta"
+          },
+          "authority_delta": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]{0,15})\\.[0-9]{2}$",
+            "title": "Authority Delta"
+          },
+          "insight_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Insight Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "reason",
+          "legs",
+          "reserve_delta",
+          "authority_delta"
+        ],
+        "title": "Rc4MoveInput"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "description": "Access token from POST /api/v1/auth/login",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

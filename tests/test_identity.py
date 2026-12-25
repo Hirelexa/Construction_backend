@@ -195,6 +195,7 @@ async def test_creating_a_user_writes_an_audit_entry_without_the_password(
     assert "argon2" not in dump
 
 
+@pytest.mark.shipped_viewer
 async def test_permissions_load_with_the_role(
     identity: IdentityService, session: AsyncSession
 ) -> None:

@@ -2,7 +2,7 @@
 SITE-013): what HR and the site manager record, what the contractor sees, and the rules."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -10,6 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.modules.auth.service import IdentityService
 from app.modules.hrms.attendance import today
 from app.modules.hrms.clearance_models import WorkerGatePass, WorkerSafetyClearance
@@ -372,7 +373,7 @@ async def test_the_matrix_counts_and_pages_in_the_database(
     await session.execute(
         update(ContractorWorkerDocument)
         .where(ContractorWorkerDocument.worker_id == uuid.UUID(divya["id"]))
-        .values(expiry_date=datetime.now(UTC).date() - timedelta(days=1))
+        .values(expiry_date=today_in("Asia/Kolkata") - timedelta(days=1))
     )
     # Esha: cleared, but her medical certificate ran out yesterday.
     esha = await deployed_worker(client, world, "Esha", "9000000105")

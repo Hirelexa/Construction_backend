@@ -15,10 +15,12 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import utcnow
 from app.modules.auth.interface import active_user_ids_with_permission
 from app.modules.notifications.interface import notify
 from app.modules.planhub.exceptions import raise_issue, resolve_issue
 from app.modules.planhub.models import PlanningException
+from app.modules.planhub.support import project_today
 
 DEFAULT_DUE_DAYS = 2
 ESCALATE_AFTER_DAYS = 2
@@ -171,7 +173,11 @@ async def open_action(
     owner = owner_id or await reviewer_for(
         session, organization_id, permission, not_user=requested_by
     )
-    due = (today or datetime.now(UTC)).date() + timedelta(days=DEFAULT_DUE_DAYS)
+    due = (
+        today.date()
+        if today is not None
+        else await project_today(session, organization_id, project_id)
+    ) + timedelta(days=DEFAULT_DUE_DAYS)
     row = await raise_issue(
         session,
         organization_id=organization_id,
@@ -224,12 +230,18 @@ async def escalate_overdue(session: AsyncSession, *, limit: int = 200) -> int:
     """For the scheduled job: an action still open some days after it was due is escalated once to
     the people who manage the queue, and made blocking. Returns how many were escalated."""
     today = datetime.now(UTC).date()
+    # "Late" is judged on the calendar of the action's own project, not the server's or UTC.
+    late = text(
+        "planning_exceptions.due_on < ((CAST(:now AS timestamptz) AT TIME ZONE "
+        "(SELECT p.timezone FROM projects p WHERE p.id = planning_exceptions.project_id))::date"
+        " - CAST(:days AS integer))"
+    ).bindparams(now=utcnow(), days=ESCALATE_AFTER_DAYS - 1)
     rows = await session.scalars(
         select(PlanningException)
         .where(
             PlanningException.status != "resolved",
             PlanningException.due_on.is_not(None),
-            PlanningException.due_on < today - timedelta(days=ESCALATE_AFTER_DAYS - 1),
+            late,
             PlanningException.threshold["escalated"].astext.is_(None),
         )
         .order_by(PlanningException.due_on)

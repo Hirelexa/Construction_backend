@@ -8,14 +8,20 @@ needs: identity, code, department, designation, financial roles, assigned projec
 """
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from sqlalchemy import select, text
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.pagination import PageParams
 from app.modules.auth.dependencies import ModuleCaller
 from app.modules.fpna.models import FpnaAccessRequest, FpnaDepartmentScope
+from app.modules.fpna.rc4_access_impact import (
+    Rc432AccessImpactFilter,
+    Rc432AccessImpactPage,
+    access_impact,
+)
 from app.modules.fpna.rc432 import PolicyMixin, Rc432, Reason
 from app.modules.planhub.errors import StaleVersionError
 from app.modules.planhub.idempotency import Stored
@@ -229,6 +235,12 @@ class AccessMixin(PolicyMixin):
                         "The request is decided by someone other than the requester and the person it is for."
                     )
                 if body.action == "approve":
+                    # the request gives a department on every project: only an all-departments holder grants it
+                    # (the route gate already refuses limited people; this keeps the rule next to the write)
+                    if not caller.can("fpna_access:all_departments"):
+                        raise ForbiddenError(
+                            "Only a person with access to all departments can give a department on every project."
+                        )
                     if not await self.session.scalar(
                         text(
                             "SELECT 1 FROM departments WHERE id = :d AND organization_id = :o AND is_active"
@@ -248,7 +260,7 @@ class AccessMixin(PolicyMixin):
                     r.status = "approved"
                 else:
                     r.status = "rejected"
-                r.decided_by, r.decided_at = who, datetime.now().astimezone()
+                r.decided_by, r.decided_at = who, datetime.now(UTC)
             r.decision_reason = body.reason
             r.version += 1
             await self.session.flush()
@@ -356,3 +368,15 @@ class AccessMixin(PolicyMixin):
             items=out,
             next_cursor=encode_cursor(str(page[-1].user_id)) if len(rows) > limit else None,
         )
+
+    async def rc432_access_impact(
+        self,
+        caller: ModuleCaller,
+        project_id: uuid.UUID,
+        page: PageParams,
+        flt: Rc432AccessImpactFilter,
+    ) -> Rc432AccessImpactPage:
+        """D-11, read only: which roles keep every department, which are limited, and what a rollback
+        would remove. Role names and counts only."""
+        await self.project(caller, project_id)
+        return await access_impact(self.session, caller.organization_id, project_id, page, flt)

@@ -34,7 +34,7 @@ from app.modules.planhub.approvals import (
 from app.modules.planhub.errors import StaleVersionError
 from app.modules.planhub.idempotency import Idempotency, Stored
 from app.modules.planhub.models import PlanningApprovalBinding, PlanningAudit
-from app.modules.planhub.support import require_project
+from app.modules.planhub.support import project_today, require_project
 from app.modules.workflows.choices import SubjectType
 from app.modules.workflows.interface import independent_approver_exists
 
@@ -100,6 +100,10 @@ class Rc4Base:
             and len({r.amount for r in rows}) == 1
             for c in rows
         }
+
+    async def today(self, org: uuid.UUID, project_id: uuid.UUID) -> date:
+        """Today on the project's own calendar (its timezone): the date every business rule uses."""
+        return await project_today(self.session, org, project_id)
 
     async def scope_projects(
         self, caller: ModuleCaller, project_id: uuid.UUID, scope: str
@@ -378,6 +382,7 @@ class Rc4Base:
                     self.session, caller.organization_id, project_id=project_id, source_type=source_type,
                     source_id=row.id, source_version=row.version, transaction_type=policy[0],
                     department_id=policy[2], amount=policy[1], submitter=who,
+                    today=await self.today(caller.organization_id, project_id),
                 )  # fmt: skip
             row.approval_id = await request_approval(
                 self.session, caller.context, caller.client, project_id, subject=subject,

@@ -11,6 +11,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.modules.forecast.interface import refresh_forecasts
 from app.modules.forecast.service import process_pending
 from tests import finance_support as fs
@@ -111,14 +112,17 @@ async def test_the_old_behaviour_is_what_broke_the_months(
     fin = j["fin"]
     first = await run_forecast_job(api, session, app_role, j)
     assert_workbook(await matrix(api, fin, first["result_id"]))
+    project_day = today_in(
+        "Asia/Kolkata"
+    )  # the project's calendar day, whatever hour the test runs at
     monkeypatch.setattr(interface, "is_rolling", lambda *a, **k: True)
     await change_a_source(api, fin)
     async with inv.tamper(session, app_role):
-        await refresh_forecasts(session, fin.org, fin.project, today=date(2026, 12, 23))
+        await refresh_forecasts(session, fin.org, fin.project, today=project_day)
         await session.commit()
     await worker(session, app_role)
     moved = await latest(api, fin, j["scenario"]["id"])
-    assert moved["as_of"] == "2026-12-23"
+    assert moved["as_of"] == str(project_day)
     seen = await matrix(api, fin, moved["id"])
     assert seen.get(("2026-11", "booking"), 0) == 0  # November is gone, as the frontend saw
     with pytest.raises(AssertionError):

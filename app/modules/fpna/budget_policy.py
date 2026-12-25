@@ -69,12 +69,24 @@ async def check(
     project_id: uuid.UUID,
     data: Any,
     plans: dict[uuid.UUID, FpnaPlan],
+    today: date,
+    *,
+    action: str | None = None,
 ) -> FpnaBudgetPolicy | None:
-    """Refuse a movement the applicable policy does not allow. Returns the policy that applied, if any."""
+    """Refuse a movement the applicable policy does not allow. Returns the policy that applied, if any.
+
+    The action a movement is for decides what the policy must allow: a surrender needs ``surrender``, a lapse
+    needs ``lapse``, a reserve needs ``retain`` or ``reserve``; ``action`` names it when the movement does not."""
     kinds = KIND_ACTIONS.get(data.kind)
+    from app.modules.fpna.authority import label_of
+
+    label = action or label_of(data.kind, data.reason)
+    if label in ("surrender", "lapse"):
+        kinds = (label,)
+    elif label in ("retain", "reserve"):
+        kinds = ("retain", "reserve") if label == "reserve" else ("retain",)
     if kinds is None:
         return None
-    today = date.today()
     lines: dict[tuple[uuid.UUID, uuid.UUID], FpnaPlanLine] = {}
     for leg in data.legs:
         line = await session.scalar(

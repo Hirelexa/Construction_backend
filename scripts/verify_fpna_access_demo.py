@@ -24,6 +24,7 @@ from app.core.config import get_settings
 from app.db.session import create_engine, create_session_factory
 from app.db.tenancy import bind_tenant
 from scripts.seed_planning_demo import ORG, guard
+from scripts.throttle import retry_after
 
 CEDAR = "aa3f7a34-0e23-4989-ad4e-b1b13823fc86"
 TODAY = datetime.now(UTC).date()
@@ -52,7 +53,7 @@ async def main() -> None:
                 r = await http.post("/auth/login", json=creds[who])
                 if r.status_code != 429:
                     break
-                await asyncio.sleep(15)
+                await asyncio.sleep(retry_after(r))
             r.raise_for_status()
             tokens[who] = r.json()["access_token"]
         return await http.request(

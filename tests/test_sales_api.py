@@ -134,9 +134,9 @@ async def test_converting_a_lead_creates_one_opportunity(
     lead_id = await lead(api, site, source)
     opportunity = await convert(api, site, lead_id, expected_value="5000000.00")
     assert opportunity["opportunity_number"] == "OP-000001"
-    assert (opportunity["outcome"], opportunity["stage_name"]) == ("open", "New")
+    assert (opportunity["outcome"], opportunity["stage_name"]) == ("open", "Opportunity Created")
     assert opportunity["expected_value"] == "5000000.00"  # money is a string
-    assert [h["to_stage"] for h in opportunity["stage_history"]] == ["New"]
+    assert [h["to_stage"] for h in opportunity["stage_history"]] == ["Opportunity Created"]
     assert (await lead_row(api, site, lead_id))["status"] == "Converted to Opportunity"
     again = await call(api, "POST", site.path(f"/leads/{lead_id}/convert"), ADMIN)
     assert again.status_code == 409
@@ -213,13 +213,21 @@ async def test_stage_actions(api: AsyncClient, site: Site, source: str) -> None:
         "lost", "Bought elsewhere", "Lost",
     )  # fmt: skip
     assert detail["closed_at"] is not None
-    assert [h["to_stage"] for h in detail["stage_history"]] == ["Lost", "Negotiation", "New"]
+    assert [h["to_stage"] for h in detail["stage_history"]] == [
+        "Lost",
+        "Negotiation",
+        "Opportunity Created",
+    ]
     # Reopening is a manager action.
     assert (await act(SALES, action="reopen")).status_code == 403
     reopened = await ok(await act(PM, action="reopen"))
     assert reopened["changed"] == 1
     back = await ok(await call(api, "GET", site.path(f"/opportunities/{ids[0]}")))
-    assert (back["outcome"], back["stage_name"], back["closed_at"]) == ("open", "New", None)
+    assert (back["outcome"], back["stage_name"], back["closed_at"]) == (
+        "open",
+        "Opportunity Created",
+        None,
+    )
     nothing = await ok(await act(PM, action="reopen"))
     assert nothing["skipped"][0]["reason"] == "The opportunity is open."
 
@@ -287,7 +295,7 @@ async def test_list_stats_and_board_agree(api: AsyncClient, site: Site, source: 
     )
     assert (stats["total"], stats["total_value"]) == (3, "3000000.00")
     board = await ok(await call(api, "GET", site.path("/opportunities?view=board"), ADMIN))
-    new = next(c for c in board["columns"] if c["stage"]["name"] == "New")
+    new = next(c for c in board["columns"] if c["stage"]["name"] == "Opportunity Created")
     assert new["count"] == 3
     assert len(new["cards"]) == 3
     by_stage = await ok(

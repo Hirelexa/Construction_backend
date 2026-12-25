@@ -5,12 +5,13 @@ tenancy. Each test runs as the superuser and as a plain role, where row level se
 """
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
 from httpx import AsyncClient
 
+from app.core.clock import today_in
 from tests.test_inventory_api import (  # noqa: F401  (fixtures)
     ADMIN,
     BETA,
@@ -25,7 +26,7 @@ from tests.test_inventory_api import (  # noqa: F401  (fixtures)
 from tests.test_lead_audiences_api import add_members, make_list, make_segment
 from tests.test_leads_api import Setup, add, make_project, site  # noqa: F401  (fixtures)
 
-TODAY = datetime.now(UTC).date()
+TODAY = today_in("Asia/Kolkata")
 
 
 async def lead(api: AsyncClient, site: Setup, n: int, **extra: Any) -> str:

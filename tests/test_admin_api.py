@@ -3,6 +3,7 @@
 Each test runs as the superuser and as a plain role, where row level security really applies.
 """
 
+import itertools
 import time
 import uuid
 from typing import cast
@@ -59,6 +60,18 @@ async def api(
     return client
 
 
+def _client_ns(api: object) -> int:
+    """A number that belongs to this client object alone. ``id(api)`` is reused by Python once a client is gone, so
+    a token signed in by an earlier test (whose session the rebuilt database no longer has) could be picked up
+    by a later one and fail with 401 ``invalid_token`` depending on how fast the run was."""
+    ns = vars(api).get("_token_ns")
+    if ns is None:
+        ns = next(_NS)
+        vars(api)["_token_ns"] = ns
+    return int(ns)
+
+
+_NS = itertools.count(1)
 _TOKENS: dict[tuple[int, str], str] = {}
 _ISSUED: dict[tuple[int, str], float] = {}
 _TOKEN_REUSE_SECONDS = 420.0  # a long run must not fail on a token the server rightly expired
@@ -66,7 +79,7 @@ _TOKEN_REUSE_SECONDS = 420.0  # a long run must not fail on a token the server r
 
 async def token_for(api: AsyncClient, email: str, *, fresh: bool = False) -> str:
     """Sign in once per person per test (login is throttled, as it should be)."""
-    key = (id(api), email)
+    key = (_client_ns(api), email)
     if time.time() - _ISSUED.get(key, 0.0) > _TOKEN_REUSE_SECONDS:
         _TOKENS.pop(key, None)
     if fresh or key not in _TOKENS:

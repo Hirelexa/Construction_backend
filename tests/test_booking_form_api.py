@@ -5,7 +5,7 @@ together, and the draft that holds a unit while the form is open.
 Each API test runs as the superuser and as a plain role, where row level security really applies.
 """
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -14,6 +14,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.modules.owners.interface import shares
 from app.modules.sales.bookings import _fingerprint, _receipt_key
 from app.modules.sales.drafts import scrub
@@ -44,7 +45,7 @@ from tests.test_sales_api import (  # noqa: F401  (fixtures)
     unit_status,
 )
 
-TODAY = datetime.now(UTC).date()
+TODAY = today_in("Asia/Kolkata")
 YESTERDAY = (TODAY - timedelta(days=1)).isoformat()
 LISTED = Decimal("5000000.00")  # A-0101: 1,000 sq ft at 5,000, no floor rise, no view
 

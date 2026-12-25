@@ -264,7 +264,11 @@ class MiscMixin(InsightMixin):
             plans = await self._plans_for(caller, [pid], None, start, end)
             any_plan = any_plan or bool(plans)
             for _p, ln, _m, u in await self.use_rows(
-                pid, caller.organization_id, plans, months, min(as_of, date.today())
+                pid,
+                caller.organization_id,
+                plans,
+                months,
+                min(as_of, await self.today(caller.organization_id, pid)),
             ):
                 if (
                     (limit_to is not None and ln.department_id not in limit_to)
@@ -416,7 +420,8 @@ class MiscMixin(InsightMixin):
 
         async def work() -> tuple[int, Rc4Closure]:
             month = calc.first_of(body.month)
-            if month > date(date.today().year, date.today().month, 1):
+            now_day = await self.today(caller.organization_id, project_id)
+            if month > date(now_day.year, now_day.month, 1):
                 raise UnprocessableError("A month that has not started cannot be closed.")
             row = await self.session.scalar(
                 select(FpnaClosure)
@@ -843,6 +848,8 @@ class MiscMixin(InsightMixin):
                     scope=body.scope,
                     format=body.format,
                     view_grant=EXPORT_GRANT[body.report],
+                    departments=None if limit_to is None else sorted(str(d) for d in limit_to),
+                    scope_recorded=True,
                 )
             )
             self.audit(
@@ -888,7 +895,7 @@ class MiscMixin(InsightMixin):
                     caller.organization_id,
                     await self._plans_for(caller, [pid], None, body.start, body.end),
                     None,
-                    min(body.end, date.today()),
+                    min(body.end, await self.today(caller.organization_id, pid)),
                 ):
                     if limit_to is not None and ln.department_id not in limit_to:
                         continue

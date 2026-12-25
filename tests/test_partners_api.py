@@ -7,6 +7,7 @@ Each test runs as the superuser and as a plain role, where row level security re
 
 import csv
 import io
+import itertools
 import uuid
 from typing import Any
 
@@ -47,6 +48,18 @@ async def world(identity: IdentityService) -> None:
         )  # fmt: skip
 
 
+def _client_ns(api: object) -> int:
+    """A number that belongs to this client object alone. ``id(api)`` is reused by Python once a client is gone, so
+    a token signed in by an earlier test (whose session the rebuilt database no longer has) could be picked up
+    by a later one and fail with 401 ``invalid_token`` depending on how fast the run was."""
+    ns = vars(api).get("_token_ns")
+    if ns is None:
+        ns = next(_NS)
+        vars(api)["_token_ns"] = ns
+    return int(ns)
+
+
+_NS = itertools.count(1)
 _TOKENS: dict[tuple[int, str], str] = {}
 
 
@@ -71,7 +84,7 @@ async def call(
     api.cookies.clear()
     headers: dict[str, str] = {}
     if who:
-        key = (id(api), who)
+        key = (_client_ns(api), who)
         if key not in _TOKENS:
             login = await api.post(f"{API}/auth/login", json={"email": who, "password": PW})
             assert login.status_code == 200, login.text

@@ -30,6 +30,7 @@ from sqlalchemy import text
 from app.core.config import get_settings
 from app.db.session import create_engine
 from scripts.seed_planning_demo import TODAY, first_of_month, guard
+from scripts.throttle import retry_after
 
 FY = date(TODAY.year if TODAY.month >= 4 else TODAY.year - 1, 4, 1)
 SUBJECTS = (
@@ -56,7 +57,7 @@ class Api:
             r = await self.http.post("/auth/login", json=cred)
             if r.status_code != 429:
                 break
-            await asyncio.sleep(10)
+            await asyncio.sleep(retry_after(r))
         r.raise_for_status()
         self.tokens[who] = r.json()["access_token"]
 

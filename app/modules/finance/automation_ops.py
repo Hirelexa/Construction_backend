@@ -28,6 +28,7 @@ from app.modules.finance.rcv_models import CollectionFollowup
 from app.modules.finance.repository import FinanceRepository
 from app.modules.inventory.models import Unit
 from app.modules.planhub.exceptions import raise_issue, resolve_issue
+from app.modules.planhub.support import project_today
 from app.modules.sales.models import Booking
 
 Viewer = require_module_permission("crm", "finance:view")
@@ -744,7 +745,7 @@ async def get_inflow_projections(
     Money is counted once, at the furthest point it has reached: a letter only while no live invoice
     asks for the same money, a stage of the schedule only while neither does."""
     await _assert_project(session, auth.organization.id, project_id)
-    today = datetime.now(UTC).date()
+    today = await project_today(session, auth.organization.id, project_id)
     months: list[str] = []
     y, m = today.year, today.month
     for _ in range(6):

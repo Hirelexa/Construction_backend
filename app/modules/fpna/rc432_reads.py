@@ -22,7 +22,13 @@ from app.modules.fpna import calc
 from app.modules.fpna.models import FpnaCash, FpnaCollectionRevision, FpnaExportFile
 from app.modules.fpna.rc432 import Rc432
 from app.modules.fpna.rc432_access import AccessMixin
+from app.modules.fpna.scope import export_covered
 from app.modules.planhub.models import PlanningFile
+
+LIMITED_EXPORT = (
+    "This saved file holds departments outside your current access (or does not record which it holds), "
+    "so it is not offered to you. Prepare the report again to read your departments' figures."
+)
 
 
 class Rc432Export(Rc432):
@@ -37,6 +43,10 @@ class Rc432Export(Rc432):
     file_id: uuid.UUID | None
     can_download: bool
     reason: str | None
+    # The department scope the file was prepared under: its departments for a limited person, null for
+    # every department (or not recorded). ``scope_recorded`` is false on files made before RC4 final.2.
+    departments: list[uuid.UUID] | None = None
+    scope_recorded: bool = False
 
 
 class Rc432ExportPage(Rc432):
@@ -59,8 +69,11 @@ class Rc432Collection(Rc432):
     amount: str
     remaining: str
     planned_on: date | None
+    planned_on_basis: Literal["plan", "contract", "unavailable"]
     contractual_due_on: date | None
     expected_on: date | None
+    actual_received_on: date | None
+    bank_cleared_on: date | None
     overdue_days: int
     behind_plan_days: int
     status: Literal["open", "overdue", "behind_plan", "cleared"]
@@ -130,6 +143,9 @@ class ReadsMixin(AccessMixin):
             )
         }
         now = datetime.now().astimezone()
+        # A saved file is offered to a department-limited person only while every department it holds is
+        # still theirs; a file with no reliable record of its departments fails closed (D-09).
+        current = await self.dept_scope(caller, project_id)
         out: list[Rc432Export] = []
         for e in rows[:limit]:
             f = files[e.document_id]
@@ -141,10 +157,11 @@ class ReadsMixin(AccessMixin):
                 e.view_grant and not caller.can(e.view_grant)
             ):
                 state, why = "revoked", "You no longer hold the grant this report needs."
-            elif not caller.can("fpna_access:all_departments") and (
-                e.scope not in (None, "project") or e.report not in ("budget", "cash")
-            ):
-                state, why = "revoked", "That file covers more than your departments."
+            elif not export_covered(
+                current, scope=e.scope, report=e.report, scope_recorded=e.scope_recorded,
+                departments=e.departments,
+            ):  # fmt: skip
+                state, why = "revoked", LIMITED_EXPORT
             if status and state != status:
                 continue
             out.append(
@@ -160,6 +177,8 @@ class ReadsMixin(AccessMixin):
                     file_id=f.id,
                     can_download=state == "ready",
                     reason=why,
+                    departments=[uuid.UUID(d) for d in e.departments] if e.departments else None,
+                    scope_recorded=e.scope_recorded,
                 )  # fmt: skip
             )
         return Rc432ExportPage(items=out, next_cursor=self.next_cursor(rows, limit))
@@ -195,8 +214,33 @@ class ReadsMixin(AccessMixin):
                 .order_by(FpnaCollectionRevision.created_at, FpnaCollectionRevision.id)
             ):
                 revs.setdefault(rv.cash_id, []).append(rv)
+        banked: dict[uuid.UUID, date] = {}
+        if ids:
+            from sqlalchemy import text
+
+            for r in await self.session.execute(
+                text(
+                    "SELECT p.cash_id, min(l.txn_date) AS d FROM fpna_match_parts p "
+                    "JOIN fpna_matches m ON m.id = p.match_id AND m.status = 'approved' AND m.reversal_of IS NULL "
+                    "JOIN bank_statement_lines l ON l.id = m.bank_row_id WHERE p.cash_id = ANY(CAST(:ids AS uuid[])) "
+                    "AND NOT EXISTS (SELECT 1 FROM fpna_matches x WHERE x.reversal_of = m.id AND x.status = 'approved') "
+                    "GROUP BY p.cash_id"
+                ),
+                {"ids": [str(i) for i in ids]},
+            ):
+                banked[r.cash_id] = r.d
         out: list[Rc432Collection] = []
         for c in rows[:limit]:
+            # The original date is reported only when it was recorded from the plan or the contract; a value a
+            # migration backfilled from a date that may since have moved is "unavailable", never invented.
+            basis: Literal["plan", "contract", "unavailable"] = (
+                "plan"
+                if c.planned_on_basis == "plan"
+                else "contract"
+                if c.planned_on_basis == "contract"
+                else "unavailable"
+            )
+            original = c.planned_on if basis != "unavailable" else None
             etype = (c.source or {}).get("entity_type", "")
             cleared = c.stage == "cleared" or c.remaining <= 0
             kind: Literal["demand", "plan_projection", "receipt"] = (
@@ -210,8 +254,8 @@ class ReadsMixin(AccessMixin):
             if not cleared:
                 if kind == "demand" and c.due_on is not None:
                     overdue = max(0, (as_of - c.due_on).days)
-                if kind == "plan_projection" and c.planned_on is not None:
-                    behind = max(0, (as_of - c.planned_on).days)
+                if kind == "plan_projection" and original is not None:
+                    behind = max(0, (as_of - original).days)
             state: Literal["open", "overdue", "behind_plan", "cleared"] = (
                 "cleared"
                 if cleared
@@ -232,9 +276,12 @@ class ReadsMixin(AccessMixin):
                     stage=str((c.source or {}).get("hint", c.stage)),
                     amount=calc.text(c.amount),
                     remaining=calc.text(c.remaining),
-                    planned_on=c.planned_on,
+                    planned_on=original,
+                    planned_on_basis=basis,
                     contractual_due_on=c.due_on if etype == "invoice" else None,
                     expected_on=c.forecast_on,
+                    actual_received_on=c.cleared_on if c.stage == "cleared" else None,
+                    bank_cleared_on=banked.get(c.id),
                     overdue_days=overdue,
                     behind_plan_days=behind,
                     status=state,

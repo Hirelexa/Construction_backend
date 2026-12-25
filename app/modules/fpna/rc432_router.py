@@ -4,14 +4,18 @@ from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.api.deps import SessionDep
+from app.core.errors import UnprocessableError
+from app.core.pagination import PageQuery
 from app.modules.auth.dependencies import ModuleCaller
 from app.modules.fpna.automation import Rc432AutomationInput, Rc432AutomationRunPage
 from app.modules.fpna.contract import Rc4Error
+from app.modules.fpna.rc4_access_impact import Rc432AccessImpactFilter, Rc432AccessImpactPage
 from app.modules.fpna.rc432 import (
+    Rc432ApproverPage,
     Rc432Policy,
     Rc432PolicyAction,
     Rc432PolicyInput,
@@ -31,6 +35,13 @@ from app.modules.fpna.rc432_budget import (
     Rc432BudgetPolicy,
     Rc432BudgetPolicyInput,
     Rc432BudgetPolicyPage,
+    Rc432BudgetPool,
+    Rc432CarryBalancePage,
+    Rc432CarryExtension,
+    Rc432ExtensionDecision,
+    Rc432ExtensionRequest,
+    Rc432LedgerEntry,
+    Rc432PoolReleaseInput,
     Rc432Recommendation,
     Rc432RecommendationAction,
     Rc432RecommendationPage,
@@ -71,15 +82,142 @@ CASH_VIEW = scoped_gate("rc432ListCollections", "fpna_cash:view")
 CASH_CLASS = scoped_gate("rc432ListClassifiedCash", "fpna_cash:view")
 EXPORTS = scoped_gate("rc432ListExports", "fpna_report:export")
 BUDGET_VIEW = scoped_gate("rc432ListBudgetPolicies", "fpna_budget:view")
+# Unused-budget policies are configuration, not money: whoever may read budgets, or read or manage
+# policies, may list them (a policy manager creates them, so a policy manager can see what they made).
+# Holding a policy key alone opens no budget figure; every budget read still needs fpna_budget:view.
+POLICY_LIST_KEYS = ("fpna_budget:view", "fpna_policy:view", "fpna_policy:manage")
+BUDGET_POLICY_LIST = scoped_gate("rc432ListBudgetPolicies", *POLICY_LIST_KEYS, any_of=True)
+# Decision (4): the preparer (fpna_policy:manage) withdraws a draft; the approver (fpna_budget:act, the
+# Finance Head) activates, rejects or retires; the service refuses the preparer activating their own.
+BUDGET_POLICY_GET = scoped_gate("rc432GetBudgetPolicy", *POLICY_LIST_KEYS, any_of=True)
+POLICY_DECIDE_KEYS = ("fpna_policy:manage", "fpna_budget:act")
+BUDGET_POLICY_ACT = scoped_gate("closed", *POLICY_DECIDE_KEYS, any_of=True)
 BUDGET_EDIT = scoped_gate("rc432PreviewUnusedAction", "fpna_budget:edit")
-INSIGHT_VIEW = scoped_gate("closed", "fpna_insight:view")
+RETAIN = scoped_gate("rc432RetainUnused", "fpna_budget:edit")
+EXTEND = scoped_gate("rc432RequestCarryExtension", "fpna_budget:edit")
+EXTEND_DECIDE = scoped_gate("rc432DecideCarryExtension", "fpna_budget:act")
+POOL_VIEW = scoped_gate("closed", "fpna_budget:view")
+POOL_EDIT = scoped_gate("closed", "fpna_budget:edit")
 POLICY_VIEW = scoped_gate("closed", "fpna_policy:view")
 POLICY_MANAGE = scoped_gate("closed", "fpna_policy:manage")
+# Automation has its own keys (RC4 final.2), separate from financial insight access: view reads the runs,
+# run starts them, manage configures automation and includes both. A run row holds a rule, a period, a
+# status and counts only, never an insight's figures; insights stay behind fpna_insight:view.
+AUTOMATION_RUN_KEYS = ("fpna_automation:view", "fpna_automation:run", "fpna_automation:manage")
+AUTOMATION_RUNS = scoped_gate("closed", *AUTOMATION_RUN_KEYS, any_of=True)
+AUTOMATION_START_KEYS = ("fpna_automation:run", "fpna_automation:manage")
+AUTOMATION_START = scoped_gate("closed", *AUTOMATION_START_KEYS, any_of=True)
+# D-11: an organization-wide review, so only an all-departments holder with the dedicated key reads it
+ACCESS_IMPACT = scoped_gate("closed", "fpna_access:impact")
 Limit = Annotated[int, Query(ge=1, le=100)]
 
 
 def perm(key: str) -> dict[str, str]:
     return {"x-permission": key}
+
+
+@router.post(
+    "/unused-retentions",
+    operation_id="rc432RetainUnused",
+    status_code=201,
+    response_model=Rc432LedgerEntry,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:edit"),
+)
+async def rc432_retain_unused(
+    project_id: UUID, body: Rc432UnusedInput, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, RETAIN], service: Service,
+) -> JSONResponse:  # fmt: skip
+    return respond(await service.rc432_retain_unused(caller, project_id, body, idempotency_key))
+
+
+@router.get(
+    "/budget-pool",
+    operation_id="rc432GetBudgetPool",
+    response_model=Rc432BudgetPool,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:view"),
+)
+async def rc432_get_budget_pool(
+    project_id: UUID, caller: Annotated[ModuleCaller, POOL_VIEW], service: Service,
+    cursor: str | None = None, limit: Limit = 50,
+) -> Rc432BudgetPool:  # fmt: skip
+    return await service.rc432_get_budget_pool(caller, project_id, cursor=cursor, limit=limit)
+
+
+@router.post(
+    "/budget-pool/release-preview",
+    operation_id="rc432PreviewPoolRelease",
+    response_model=Rc432UnusedPreview,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:edit"),
+)
+async def rc432_preview_pool_release(
+    project_id: UUID, body: Rc432PoolReleaseInput, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, POOL_EDIT], service: Service,
+) -> Rc432UnusedPreview:  # fmt: skip
+    return await service.rc432_preview_pool_release(caller, project_id, body)
+
+
+@router.post(
+    "/carry-balances/{balance_id}/extensions",
+    operation_id="rc432RequestCarryExtension",
+    status_code=201,
+    response_model=Rc432CarryExtension,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:edit"),
+)
+async def rc432_request_carry_extension(
+    project_id: UUID, balance_id: UUID, body: Rc432ExtensionRequest, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, EXTEND], service: Service,
+) -> JSONResponse:  # fmt: skip
+    return respond(
+        await service.rc432_request_carry_extension(
+            caller, project_id, balance_id, body, idempotency_key
+        )
+    )
+
+
+@router.post(
+    "/carry-extensions/{extension_id}/actions",
+    operation_id="rc432DecideCarryExtension",
+    response_model=Rc432CarryExtension,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:act"),
+)
+async def rc432_decide_carry_extension(
+    project_id: UUID, extension_id: UUID, body: Rc432ExtensionDecision, idempotency_key: Key,
+    caller: Annotated[ModuleCaller, EXTEND_DECIDE], service: Service,
+) -> JSONResponse:  # fmt: skip
+    return respond(
+        await service.rc432_decide_carry_extension(
+            caller, project_id, extension_id, body, idempotency_key
+        )
+    )
+
+
+@router.get(
+    "/approval-policy-approvers",
+    operation_id="rc432ListPolicyApprovers",
+    response_model=Rc432ApproverPage,
+    responses=ERR,
+    openapi_extra=perm("fpna_policy:manage"),
+)
+async def rc432_list_policy_approvers(
+    project_id: UUID, transaction_type: str, caller: Annotated[ModuleCaller, POLICY_MANAGE], service: Service,
+    kind: Annotated[str, Query(pattern="^(user|role)$")] = "user",
+    search: Annotated[str, Query(min_length=1, max_length=200)] | None = None,
+    cursor: str | None = None, limit: Limit = 50,
+) -> Rc432ApproverPage:  # fmt: skip
+    return await service.rc432_list_policy_approvers(
+        caller,
+        project_id,
+        transaction_type=transaction_type,
+        kind=kind,
+        search=search,
+        cursor=cursor,
+        limit=limit,
+    )
 
 
 @router.get(
@@ -297,6 +435,33 @@ async def rc432_search_people(
     )
 
 
+def _impact_filter(
+    request: Request, role_id: UUID | None = None, affected_only: bool = False
+) -> Rc432AccessImpactFilter:
+    """The query is closed like a body (extra="forbid"): an unknown parameter is refused, not ignored."""
+    unknown = set(request.query_params) - {"role_id", "affected_only", "limit", "offset"}
+    if unknown:
+        raise UnprocessableError(f"Unknown query parameter: {', '.join(sorted(unknown))}.")
+    return Rc432AccessImpactFilter(role_id=role_id, affected_only=affected_only)
+
+
+@router.get(
+    "/access-impact",
+    operation_id="rc432ListAccessImpact",
+    response_model=Rc432AccessImpactPage,
+    responses=ERR,
+    openapi_extra=perm("fpna_access:impact"),
+)
+async def rc432_list_access_impact(
+    project_id: UUID,
+    page: PageQuery,
+    flt: Annotated[Rc432AccessImpactFilter, Depends(_impact_filter)],
+    caller: Annotated[ModuleCaller, ACCESS_IMPACT],
+    service: Service,
+) -> Rc432AccessImpactPage:
+    return await service.rc432_access_impact(caller, project_id, page, flt)
+
+
 @router.get(
     "/exports",
     operation_id="rc432ListExports",
@@ -353,10 +518,10 @@ async def rc432_list_classified_cash(
     operation_id="rc432ListBudgetPolicies",
     response_model=Rc432BudgetPolicyPage,
     responses=ERR,
-    openapi_extra=perm("fpna_budget:view"),
+    openapi_extra={**perm("fpna_budget:view"), "x-permission-any": list(POLICY_LIST_KEYS)},
 )
 async def rc432_list_budget_policies(
-    project_id: UUID, caller: Annotated[ModuleCaller, BUDGET_VIEW], service: Service,
+    project_id: UUID, caller: Annotated[ModuleCaller, BUDGET_POLICY_LIST], service: Service,
     status: str | None = None, cursor: str | None = None, limit: Limit = 50,
 ) -> Rc432BudgetPolicyPage:  # fmt: skip
     return await service.rc432_list_budget_policies(
@@ -384,6 +549,19 @@ async def rc432_create_budget_policy(
     )
 
 
+@router.get(
+    "/budget-policies/{id}",
+    operation_id="rc432GetBudgetPolicy",
+    response_model=Rc432BudgetPolicy,
+    responses=ERR,
+    openapi_extra={**perm("fpna_budget:view"), "x-permission-any": list(POLICY_LIST_KEYS)},
+)
+async def rc432_get_budget_policy(
+    project_id: UUID, id: UUID, caller: Annotated[ModuleCaller, BUDGET_POLICY_GET], service: Service
+) -> Rc432BudgetPolicy:
+    return await service.rc432_get_budget_policy(caller, project_id, id)
+
+
 @router.put(
     "/budget-policies/{id}",
     operation_id="rc432UpdateBudgetPolicy",
@@ -409,14 +587,14 @@ async def rc432_update_budget_policy(
     operation_id="rc432ActBudgetPolicy",
     response_model=Rc432BudgetPolicy,
     responses=ERR,
-    openapi_extra=perm("fpna_policy:manage"),
+    openapi_extra={**perm("fpna_policy:manage"), "x-permission-any": list(POLICY_DECIDE_KEYS)},
 )
 async def rc432_act_budget_policy(
     project_id: UUID,
     id: UUID,
     body: Rc432PolicyAction,
     idempotency_key: Key,
-    caller: Annotated[ModuleCaller, POLICY_MANAGE],
+    caller: Annotated[ModuleCaller, BUDGET_POLICY_ACT],
     service: Service,
 ) -> JSONResponse:
     return respond(
@@ -496,10 +674,10 @@ async def rc432_annual_reconciliation(
     operation_id="rc432ListAutomationRuns",
     response_model=Rc432AutomationRunPage,
     responses=ERR,
-    openapi_extra=perm("fpna_insight:view"),
+    openapi_extra={**perm("fpna_automation:view"), "x-permission-any": list(AUTOMATION_RUN_KEYS)},
 )
 async def rc432_list_runs(
-    project_id: UUID, caller: Annotated[ModuleCaller, INSIGHT_VIEW], service: Service,
+    project_id: UUID, caller: Annotated[ModuleCaller, AUTOMATION_RUNS], service: Service,
     rule: str | None = None, cursor: str | None = None, limit: Limit = 50,
 ) -> Rc432AutomationRunPage:  # fmt: skip
     return await service.rc432_list_runs(caller, project_id, rule=rule, cursor=cursor, limit=limit)
@@ -511,13 +689,30 @@ async def rc432_list_runs(
     status_code=202,
     response_model=Rc432AutomationRunPage,
     responses=ERR,
-    openapi_extra=perm("fpna_policy:manage"),
+    openapi_extra={**perm("fpna_automation:run"), "x-permission-any": list(AUTOMATION_START_KEYS)},
 )
 async def rc432_run_automation(
     project_id: UUID,
     body: Rc432AutomationInput,
     idempotency_key: Key,
-    caller: Annotated[ModuleCaller, POLICY_MANAGE],
+    caller: Annotated[ModuleCaller, AUTOMATION_START],
     service: Service,
 ) -> JSONResponse:
     return respond(await service.rc432_run_automation(caller, project_id, body, idempotency_key))
+
+
+@router.get(
+    "/carry-balances",
+    operation_id="rc432ListCarryBalances",
+    response_model=Rc432CarryBalancePage,
+    responses=ERR,
+    openapi_extra=perm("fpna_budget:view"),
+)
+async def rc432_list_carry_balances(
+    project_id: UUID, caller: Annotated[ModuleCaller, BUDGET_VIEW], service: Service,
+    status: str | None = None, month: Annotated[str | None, Query(pattern="^[0-9]{4}-(0[1-9]|1[0-2])$")] = None,
+    cursor: str | None = None, limit: Limit = 50,
+) -> Rc432CarryBalancePage:  # fmt: skip
+    return await service.rc432_list_carry_balances(
+        caller, project_id, status=status, month=month, cursor=cursor, limit=limit
+    )

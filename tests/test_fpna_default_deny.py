@@ -140,21 +140,20 @@ async def test_the_scope_api_cannot_escalate(
     ).status_code == 403
 
 
-async def test_a_record_of_several_departments_is_shown_only_to_a_person_who_has_all_of_them(
+async def test_a_record_of_several_departments_is_shown_whole_only_to_a_person_who_has_all_of_them(
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
-    """Line-level separation of a plan that spans departments is not offered: the whole record is visible
-    only when every department on it is the person's, and never partly."""
+    """D-09 (approved): a plan that spans departments is read by a limited person as the lines of their
+    departments only, never another department's line; with every department on it, it is whole."""
     ids = await setup(api, session, app_role)
     fin, mixed = ids["fin"], ids["p_mixed"]["id"]
     year = str(ids["years"][2])
     await scope(api, ids, ids["viewer_id"], "marketing")
     page = await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=year)
-    assert page["items"] == []
-    assert (await call(api, "GET", fp.path(fin, f"/budgets/{mixed}"), VIEWER)).status_code in (
-        403,
-        404,
-    )
+    assert [b["id"] for b in page["items"]] == [mixed]
+    lines = page["items"][0]["data"]["lines"]
+    assert [ln["dimensions"]["department_id"] for ln in lines] == [ids["marketing"]]
+    assert (page["items"][0]["total"], page["items"][0]["actions"]) == ("6000000.00", [])
     await scope(api, ids, ids["viewer_id"], "sales")
     page = await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=year)
     assert [b["id"] for b in page["items"]] == [mixed]
@@ -204,8 +203,8 @@ async def test_access_can_be_reviewed_and_every_change_is_listed(
 async def test_the_dashboard_and_the_budget_register_reconcile_for_a_limited_person(
     api: AsyncClient, session: AsyncSession, app_role: AppRole
 ) -> None:
-    """The overview counts only the budgets the register lists: a budget with another department's lines
-    is in neither, so the two never disagree for the same authorised scope."""
+    """The overview counts exactly what the register lists: their budgets and their slice of a mixed one,
+    so the two never disagree for the same authorised scope."""
     ids = await setup(api, session, app_role)
     fin = ids["fin"]
     await scope(api, ids, ids["viewer_id"], "marketing")
@@ -219,9 +218,9 @@ async def test_the_dashboard_and_the_budget_register_reconcile_for_a_limited_per
     for y in ids["years"]:
         page = await fp.get(api, fin, "/budgets", VIEWER, fiscal_start=str(y))
         listed += len(page["items"])
-    assert listed == 1  # the marketing budget; the construction and the mixed one are not theirs
+    assert listed == 2  # the marketing budget and the marketing slice of the mixed one
     board = await fp.get(api, fin, "/overview", VIEWER, **window)
-    assert board["approved"] == "6000000.00"  # exactly that budget, none of the others
+    assert board["approved"] == "12000000.00"  # those two marketing lines, nothing of the others
     everyone = await fp.get(api, fin, "/overview", ADMIN, **window)
     # 6m (marketing) + 6m (construction) + the mixed budget's two lines of 6m
     assert everyone["approved"] == "24000000.00"

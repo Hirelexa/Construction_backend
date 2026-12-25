@@ -14,6 +14,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.modules.outreach.models import ScheduledSend
 from app.modules.outreach.scheduling import run_campaign_schedule
 from tests.conftest import AppRole
@@ -121,7 +122,7 @@ async def test_the_calendar_starts_completes_and_repeats(
     a = await lead(api, site, "+919876502031", "Lata", "lata@example.com")
     expo = await make_list(api, site)
     await add_members(api, site, expo["id"], [a])
-    today = datetime.now(UTC).date()
+    today = today_in("Asia/Kolkata")
     weekly = await campaign(
         api,
         site,

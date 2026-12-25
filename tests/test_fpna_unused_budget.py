@@ -201,11 +201,12 @@ async def test_f03_and_the_policy_limits_what_may_be_done_with_unused_budget(
             "POST",
             fp.path(fin, "/unused-actions/preview"),
             ADMIN,
-            json={**pv, "kind": "retain", "reason": "Hold it for May"},
+            json={**pv, "kind": "reserve", "reason": "Hold it for the May launch"},
             headers=key(),
         )
     ).json()
     assert retain["valid"] is True
+    assert (retain["label"], retain["effect"]) == ("reserve", "movement")
     assert (
         retain["available_before"],
         retain["available_after"],
@@ -213,6 +214,27 @@ async def test_f03_and_the_policy_limits_what_may_be_done_with_unused_budget(
         retain["policy_id"],
     ) == ("200000.00", "100000.00", True, pol["id"])
     assert retain["data"]["kind"] == "reserve"
+    assert retain["data"]["reason"].startswith(
+        "[reserve] "
+    )  # the purpose travels with the movement
+    # RETAIN is a different thing: nothing moves, the authority stays available where it is, the decision is recorded
+    keep = (
+        await call(
+            api, "POST", fp.path(fin, "/unused-actions/preview"), ADMIN, headers=key(),
+            json={**pv, "kind": "retain", "reason": "Keep it for May"},
+        )
+    ).json()  # fmt: skip
+    assert (keep["valid"], keep["effect"], keep["data"]) == (True, "record_only", None), keep
+    assert keep["available_after"] == keep["available_before"] == "200000.00"
+    ledger_before = await _cash_rows(session, app_role, fin)
+    kept = await call(
+        api, "POST", fp.path(fin, "/unused-retentions"), ADMIN, headers=key(),
+        json={**pv, "kind": "retain", "reason": "Keep it for May"},
+    )  # fmt: skip
+    assert kept.status_code == 201, kept.text
+    assert (kept.json()["entry"], kept.json()["pool_effect"]) == ("retain", "0.00")
+    assert (await april(api, ids, plan))["revised"] == "1000000.00"  # still all there
+    assert await _cash_rows(session, app_role, fin) == ledger_before
     # the preview's movement goes through the ordinary approval; it makes no cash and keeps the annual total
     cash_before = await _cash_rows(session, app_role, fin)
     pre = await fp.post(api, fin, "/adjustments/preview", ADMIN, retain["data"])
@@ -235,7 +257,8 @@ async def test_f03_and_the_policy_limits_what_may_be_done_with_unused_budget(
         "0.00",
     )
     assert any("held in reserve" in d for d in rec["differences"])
-    # surrender (the existing lapse) reduces the annual authority and the reconciliation says so
+    # SURRENDER returns the authority to the central pool: it leaves this budget, the pool holds it, and the annual
+    # identity (authority change + pool effect = supplements - lapses) still says nothing external changed
     pol2 = pol  # the first policy allows carry and retain only; retire it and allow surrender
     await call(
         api,
@@ -272,7 +295,50 @@ async def test_f03_and_the_policy_limits_what_may_be_done_with_unused_budget(
     rec2 = (
         await call(api, "GET", fp.path(fin, f"/budgets/{plan['id']}/annual-reconciliation"), VIEWER)
     ).json()
-    assert (rec2["annual_unchanged"], rec2["adjustments_net"]) == (False, "-50000.00")
+    assert (rec2["annual_unchanged"], rec2["adjustments_net"]) == (True, "-50000.00")
+    assert (rec2["pool_balance"], rec2["external_change"]) == ("50000.00", "0.00")
+    pool = (await call(api, "GET", fp.path(fin, "/budget-pool"), ADMIN)).json()
+    assert (pool["balance"], pool["available"]) == ("50000.00", "50000.00")
+    assert [e["entry"] for e in pool["entries"] if e["pool_effect"] != "0.00"] == ["surrender"]
+    # a LAPSE expires authority instead: it never reaches the pool and is a real reduction
+    lp = (
+        await call(
+            api, "POST", fp.path(fin, "/unused-actions/preview"), ADMIN, headers=key(),
+            json={**pv, "kind": "lapse", "amount": "20000.00", "reason": "Not needed"},
+        )
+    ).json()  # fmt: skip
+    assert lp["valid"] is False  # this policy allows surrender and retain, not lapse
+    # pooled authority is redistributed only through a release the second person approves; never more than the pool holds
+    may = fp.month_of(plan, 1)
+    big = (
+        await call(
+            api, "POST", fp.path(fin, "/budget-pool/release-preview"), ADMIN, headers=key(),
+            json={"plan_id": plan["id"], "line_key": pv["line_key"], "month": may, "amount": "60000.00", "reason": "Too much"},
+        )
+    ).json()  # fmt: skip
+    assert big["valid"] is False
+    rel = (
+        await call(
+            api, "POST", fp.path(fin, "/budget-pool/release-preview"), ADMIN, headers=key(),
+            json={"plan_id": plan["id"], "line_key": pv["line_key"], "month": may, "amount": "30000.00", "reason": "Fund the May launch"},
+        )
+    ).json()  # fmt: skip
+    assert rel["valid"] is True, rel
+    rp = await fp.post(api, fin, "/adjustments/preview", ADMIN, rel["data"])
+    ra = await fp.post(
+        api, fin, "/adjustments", ADMIN, {"data": rel["data"], "digest": rp["digest"]}, 201
+    )
+    assert (await fp.decide(api, ids, "/adjustments", ra))["status"] == "approved"
+    pool2 = (await call(api, "GET", fp.path(fin, "/budget-pool"), ADMIN)).json()
+    assert pool2["balance"] == "20000.00"
+    rec3 = (
+        await call(api, "GET", fp.path(fin, f"/budgets/{plan['id']}/annual-reconciliation"), VIEWER)
+    ).json()
+    assert (rec3["annual_unchanged"], rec3["adjustments_net"], rec3["pool_balance"]) == (
+        True,
+        "-20000.00",
+        "20000.00",
+    )
 
 
 async def _cash_rows(session: AsyncSession, app_role: AppRole, fin: Any) -> int:
@@ -414,3 +480,41 @@ async def test_automation_recommends_once_never_moves_money_and_survives_a_faili
     assert (await run(["not_a_rule"])).status_code == 422
     history = (await call(api, "GET", fp.path(fin, "/automation/runs"), PM)).json()["items"]
     assert {h["rule"] for h in history} >= {"unused_budget", "overspend"}
+
+
+async def test_a_reserve_can_only_be_released_up_to_what_is_held(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    ids, plan = await f03(api, session, app_role)
+    fin = ids["fin"]
+    line = plan["data"]["lines"][0]["key"]
+    m0, m1 = fp.month_of(plan, 0), fp.month_of(plan, 1)
+
+    def move(month: str, delta: str, reserve: str) -> dict[str, Any]:
+        return {"kind": "reserve", "reason": "Reserve test", "reserve_delta": reserve, "authority_delta": "0.00",
+                "legs": [{"plan_id": plan["id"], "line_key": line, "month": month, "delta": delta, "expected_version": plan["version"]}]}  # fmt: skip
+
+    async def preview(body: dict[str, Any]) -> Any:
+        return await call(
+            api, "POST", fp.path(fin, "/adjustments/preview"), ADMIN, json=body, headers=key()
+        )
+
+    # nothing is held: "releasing" 50,000 into May would create authority from nothing
+    refused = await preview(move(m1, "50000.00", "-50000.00"))
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "over_allocated"
+    # a retain cannot push authority into a month: -150,000 and +50,000 balance a 100,000 reserve, but it is refused
+    mixed = move(m0, "-150000.00", "100000.00")
+    mixed["legs"].append({**mixed["legs"][0], "month": m1, "delta": "50000.00"})
+    assert (await preview(mixed)).status_code == 422
+    # hold 100,000, then up to 100,000 may be released and not a paisa more
+    held = move(m0, "-100000.00", "100000.00")
+    pre = await fp.post(api, fin, "/adjustments/preview", ADMIN, held)
+    adj = await fp.post(
+        api, fin, "/adjustments", ADMIN, {"data": held, "digest": pre["digest"]}, 201
+    )
+    assert (await fp.decide(api, ids, "/adjustments", adj))["status"] == "approved"
+    assert (await preview(move(m1, "60000.00", "-60000.00"))).status_code == 200
+    over = await preview(move(m1, "100000.01", "-100000.01"))
+    assert over.status_code == 409
+    assert over.json()["error"]["code"] == "over_allocated"

@@ -18,6 +18,7 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.core.config import get_settings
 from app.modules.marketing.service import MarketingService, SpendActor, purge_deleted_attachments
 from app.modules.marketing.storage import LocalFileStorage
@@ -37,7 +38,7 @@ call, ok, tamper = inventory.call, inventory.ok, inventory.tamper
 world = inventory.world
 api = inventory.api
 
-TODAY = datetime.now(UTC).date()
+TODAY = today_in("Asia/Kolkata")
 PDF = b"%PDF-1.4\n" + b"invoice " * 50
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 EXE = b"MZ\x90\x00" + b"\x00" * 64

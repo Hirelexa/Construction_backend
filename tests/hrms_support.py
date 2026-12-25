@@ -1,12 +1,13 @@
 """Shared setup for the HRMS API tests: a company, its people, and a ready-to-use work order."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.db.tenancy import clear_bindings
 from app.modules.auth.models import ModuleMembership, ModuleRole, ModuleRolePermission, User
 from app.modules.auth.service import IdentityService
@@ -37,7 +38,7 @@ CONTRACTOR_PERMISSIONS = (
     "hrms:muster_view",
 )
 
-WORK_DAY = datetime.now(UTC).date() - timedelta(days=1)
+WORK_DAY = today_in("Asia/Kolkata") - timedelta(days=1)
 
 
 async def sign_in(client: AsyncClient, email: str) -> dict[str, str]:

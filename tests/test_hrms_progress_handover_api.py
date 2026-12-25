@@ -10,6 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import today_in
 from app.db.tenancy import bind_tenant, clear_bindings
 from app.modules.auth.models import ModuleMembership, ModuleRole, ModuleRolePermission
 from app.modules.auth.service import IdentityService
@@ -321,7 +322,7 @@ async def test_daily_progress_photos_and_labour_productivity(
             "work_site_id": site_id,
             "location_id": ctx["loc1_id"],
             "activity_id": ctx["act1_id"],
-            "work_date": (datetime.now(UTC).date() + timedelta(days=2)).isoformat(),
+            "work_date": (today_in("Asia/Kolkata") + timedelta(days=2)).isoformat(),
             "planned_qty": "25.000",
             "completed_qty": "20.000",
         },
@@ -486,7 +487,7 @@ async def test_shift_handover_create_list_and_acknowledge(
             "project_id": world.project["id"],
             "work_site_id": site_id,
             "shift_id": world.shift["id"],
-            "handover_date": (datetime.now(UTC).date() + timedelta(days=1)).isoformat(),
+            "handover_date": (today_in("Asia/Kolkata") + timedelta(days=1)).isoformat(),
             "active_activities_summary": "Footing formwork in progress",
         },
     )

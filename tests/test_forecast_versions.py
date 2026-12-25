@@ -151,7 +151,7 @@ async def test_a_planning_forecast_is_versioned_too_and_a_refresh_follows_its_pa
     first = await run_forecast(api, session, app_role, ids)
     v = await version(api, fin, first["id"])
     assert v["kind"] == "planning"
-    assert v["engine_version"] == "fpna-forecast/3"
+    assert v["engine_version"] == "fpna-forecast/4"
     assert v["trigger"] == "manual"
     head = await fs.head(api, fin)
     await fs.expense(api, fin, head["id"], "25000.00", day=fp.TODAY)

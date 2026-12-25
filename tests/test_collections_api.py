@@ -214,9 +214,9 @@ async def test_a_submission_can_link_an_existing_receipt_and_never_makes_another
         assert await session.scalar(text("select count(*) from payments")) == 1
 
 
-async def test_a_bounced_receipt_is_mirrored_not_remapped(
-    api: AsyncClient, session: AsyncSession, app_role: AppRole
-) -> None:
+async def _verified_receipt(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole, **over: Any
+) -> tuple[fs.Fin, str, dict[str, Any], dict[str, Any]]:
     fin, booking, _ = await with_invoice(api, session, app_role)
     p = await proof(api, session, app_role, fin)
     made = await ok(
@@ -225,7 +225,7 @@ async def test_a_bounced_receipt_is_mirrored_not_remapped(
             "POST",
             fin.path("/payment-submissions"),
             ADMIN,
-            json=proof_body(booking, p),
+            json=proof_body(booking, p, **over),
             headers=key(),
         ),
         201,
@@ -234,13 +234,11 @@ async def test_a_bounced_receipt_is_mirrored_not_remapped(
         await call(api, "POST", fin.path(f"/payment-submissions/{made['id']}/actions"), PM,
                    json={"action": "verify", "expected_version": 1}, headers=key())
     )  # fmt: skip
-    await ok(
-        await call(api, "POST", fin.path("/payments/actions"), ADMIN,
-                   json={"action": "bounce", "payment_id": verified["payment_id"], "reason": "cheque bounced"})
-    )  # fmt: skip
-    got = await ok(await call(api, "GET", fin.path(f"/payment-submissions/{made['id']}"), VIEWER))
-    assert (got["payment_status"], got["settlement"]) == ("bounced", "bounced")
-    pos = await ok(
+    return fin, booking, made, verified
+
+
+async def _position(api: AsyncClient, fin: fs.Fin, booking: str) -> Any:
+    return await ok(
         await call(
             api,
             "GET",
@@ -249,6 +247,49 @@ async def test_a_bounced_receipt_is_mirrored_not_remapped(
             params={"as_of": str(TODAY)},
         )
     )
+
+
+async def test_a_bounced_receipt_is_mirrored_not_remapped(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    """The original bank-transfer case. Only a cheque or a demand draft can bounce (1ec680b,
+    d427d8d), so bouncing a transfer is refused and changes nothing; the transfer is voided
+    instead, and that status is mirrored too. The cheque bounce is its own test below."""
+    fin, booking, made, verified = await _verified_receipt(api, session, app_role)
+    refused = await call(api, "POST", fin.path("/payments/actions"), ADMIN,
+                         json={"action": "bounce", "payment_id": verified["payment_id"],
+                               "reason": "transfer recalled"})  # fmt: skip
+    assert refused.status_code == 422, refused.text
+    assert "Only a cheque or a demand draft can bounce" in refused.text
+    # the refusal changed nothing: the receipt is still recorded and still pays the invoice
+    got = await ok(await call(api, "GET", fin.path(f"/payment-submissions/{made['id']}"), VIEWER))
+    assert (got["payment_status"], got["allocated"]) == ("recorded", "40000.00")
+    pos = await _position(api, fin, booking)
+    assert (pos["allocated"], pos["outstanding"]) == ("40000.00", "60000.00")
+    await ok(
+        await call(api, "POST", fin.path("/payments/actions"), ADMIN,
+                   json={"action": "void", "payment_id": verified["payment_id"],
+                         "reason": "transfer recalled"})
+    )  # fmt: skip
+    got = await ok(await call(api, "GET", fin.path(f"/payment-submissions/{made['id']}"), VIEWER))
+    assert (got["payment_status"], got["settlement"]) == ("void", "reversed")
+    pos = await _position(api, fin, booking)
+    assert (pos["allocated"], pos["outstanding"]) == ("0.00", "100000.00")  # the receivable is back
+
+
+async def test_a_bounced_cheque_receipt_is_mirrored_not_remapped(
+    api: AsyncClient, session: AsyncSession, app_role: AppRole
+) -> None:
+    fin, booking, made, verified = await _verified_receipt(
+        api, session, app_role, mode="cheque", instrument_date=str(TODAY)
+    )
+    await ok(
+        await call(api, "POST", fin.path("/payments/actions"), ADMIN,
+                   json={"action": "bounce", "payment_id": verified["payment_id"], "reason": "cheque bounced"})
+    )  # fmt: skip
+    got = await ok(await call(api, "GET", fin.path(f"/payment-submissions/{made['id']}"), VIEWER))
+    assert (got["payment_status"], got["settlement"]) == ("bounced", "bounced")
+    pos = await _position(api, fin, booking)
     assert (pos["allocated"], pos["outstanding"]) == ("0.00", "100000.00")  # the receivable is back
 
 

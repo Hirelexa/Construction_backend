@@ -15,7 +15,7 @@ revenue, reports of those) is closed to anyone who is not ``all``, as a whole, n
 """
 
 import uuid
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends
 from sqlalchemy import select
@@ -34,7 +34,7 @@ DEPT_AWARE = frozenset(
         "rc4ListAdjustments", "rc4GetAdjustment", "rc4PreviewAdjustment", "rc4CreateAdjustment",
         "rc4ActAdjustment", "rc4GetOverview", "rc4ListInsights", "rc4GetInsight", "rc4ReviewInsight",
         "rc4ListApprovals", "rc4ListCash", "rc4GetCash", "rc4CreateExport",
-        "rc41ResolvePeople", "rc43MyScope", "rc432ListCollections", "rc432ListClassifiedCash", "rc432ListExports", "rc432ListBudgetPolicies", "rc432PreviewUnusedAction", "rc432ListBudgetRecommendations", "rc432ActBudgetRecommendation", "rc432GetAnnualReconciliation",
+        "rc41ResolvePeople", "rc43MyScope", "rc432ListCollections", "rc432ListClassifiedCash", "rc432ListExports", "rc432ListBudgetPolicies", "rc432GetBudgetPolicy", "rc432PreviewUnusedAction", "rc432ListBudgetRecommendations", "rc432ActBudgetRecommendation", "rc432GetAnnualReconciliation", "rc432ListCarryBalances", "rc432RetainUnused", "rc432RequestCarryExtension", "rc432DecideCarryExtension",
     }
 )  # fmt: skip
 
@@ -68,3 +68,52 @@ def scoped_gate(op_id: str, *needed: str, any_of: bool = False) -> Any:
         return caller
 
     return Depends(check)
+
+
+# The reports a department-limited person may prepare (and so read again): project scope only.
+LIMITED_REPORTS = frozenset({"budget", "cash"})
+
+
+def export_covered(
+    current: frozenset[uuid.UUID] | None,
+    *,
+    scope: str | None,
+    report: str,
+    scope_recorded: bool,
+    departments: list[str] | None,
+) -> bool:
+    """Whether a saved export may be read by a person whose departments are ``current`` now (None: all).
+    The file is judged by what it holds, not by who made it: a limited person reads it only when it
+    recorded its departments when it was prepared and every one of them is still theirs. A file with no
+    reliable record (made before the departments were recorded, or covering every department) fails
+    closed for them; they can prepare the report again for their departments."""
+    if current is None:
+        return True
+    if not scope_recorded or departments is None:
+        return False
+    if (scope or "project") != "project" or report not in LIMITED_REPORTS:
+        return False
+    return {uuid.UUID(d) for d in departments} <= current
+
+
+async def scope_coverage(
+    session: AsyncSession, caller: ModuleCaller, project_id: uuid.UUID
+) -> dict[uuid.UUID, Literal["organization", "project"]]:
+    """How each visible department reaches this person on the project: ``organization`` (a row for every
+    project, for example an approved access request) or ``project`` (a row for this project only). An
+    organization-wide department is still one department: it is not the all-departments grant."""
+    rows = (
+        await session.execute(
+            select(FpnaDepartmentScope.department_id, FpnaDepartmentScope.project_id).where(
+                FpnaDepartmentScope.organization_id == caller.organization_id,
+                FpnaDepartmentScope.user_id == caller.context.actor_id,
+                (FpnaDepartmentScope.project_id.is_(None))
+                | (FpnaDepartmentScope.project_id == project_id),
+            )
+        )
+    ).all()
+    out: dict[uuid.UUID, Literal["organization", "project"]] = {}
+    for d, p in rows:
+        if p is None or d not in out:
+            out[d] = "organization" if p is None else "project"
+    return out

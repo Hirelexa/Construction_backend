@@ -233,7 +233,7 @@ def fake_s3(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 # today and the test's today differ and such a test fails for a reason that is not a regression.
 # Nothing is skipped or weakened: the failure stands, and the report says plainly that it came after the
 # date changed, so it is rerun (a rerun on the new date passes or fails on its own merits).
-_RUN_DATE = __import__("datetime").date.today()
+_RUN_DATE = __import__("app.core.clock", fromlist=["today_in"]).today_in("Asia/Kolkata")
 _AFTER_ROLLOVER: list[str] = []
 
 
@@ -241,7 +241,7 @@ _AFTER_ROLLOVER: list[str] = []
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Iterator[Any]:
     outcome: Any = yield
     report = outcome.get_result()
-    today = __import__("datetime").date.today()
+    today = __import__("app.core.clock", fromlist=["today_in"]).today_in("Asia/Kolkata")
     if report.failed and today != _RUN_DATE:
         _AFTER_ROLLOVER.append(item.nodeid)
         report.sections.append(
