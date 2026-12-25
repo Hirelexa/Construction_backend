@@ -11,10 +11,10 @@ Additive and a reviewable data step.
   insight, approval or audit keys are **not** granted it: their people see a department only when one is
   assigned. ``scripts/report_fpna_access_impact.py`` lists, before and after, which roles and how many
   people are affected (a dry run that changes nothing). Rollback removes the grant rows this step wrote
-  (all rows of that key) and the new table and column; ``alembic downgrade 0132``.
+  (all rows of that key) and the new table and column; ``alembic downgrade 0133``.
 
-Revision ID: 0133
-Revises: 0132
+Revision ID: 0134
+Revises: 0133
 Create Date: 2026-12-23 18:53:34.377513
 """
 
@@ -24,8 +24,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = '0133'
-down_revision: str | None = '0132'
+revision: str = '0134'
+down_revision: str | None = '0133'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -89,8 +89,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Remove only the grants this migration's rule wrote when migration 0131 recorded them (a grant given
-    # independently stays); without that record (0131 never applied) every such grant is removed.
+    # Remove only the grants this migration's rule wrote when migration 0135 recorded them (a grant given
+    # independently stays); without that record (0135 never applied) every such grant is removed.
     if sa.inspect(op.get_bind()).has_table("fpna_access_grant_provenance"):
         op.execute(
             "DELETE FROM module_role_permissions g USING fpna_access_grant_provenance v "

@@ -4,10 +4,10 @@ Additive: ``forecast_versions`` (how each forecast snapshot was made: engine ver
 fingerprint, source versions, assumptions, trigger, parent; a snapshot with no row is reported as having an
 unknown version), ``fpna_department_scopes`` (a person limited to some departments, optionally one
 project), and ``trigger`` and ``parent_id`` on both forecast job tables. Rollback: ``alembic downgrade
-0128`` (the version and scope rows are dropped with their tables; snapshots themselves are untouched).
+0132`` (the version and scope rows are dropped with their tables; snapshots themselves are untouched).
 
-Revision ID: 0132
-Revises: 0128
+Revision ID: 0133
+Revises: 0132
 Create Date: 2026-12-23 17:36:11.878241
 """
 
@@ -17,8 +17,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0132'
-down_revision: str | None = '0131'
+revision: str = '0133'
+down_revision: str | None = '0132'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

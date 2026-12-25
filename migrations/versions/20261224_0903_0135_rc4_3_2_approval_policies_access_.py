@@ -5,15 +5,15 @@ organization-wide department assignment needs a second person), budget policies,
 recommendations, automation runs, the original planned date of a collection (``fpna_cash.planned_on``,
 backfilled from the plan month) and its revisions, and the **provenance** of the all-departments grants.
 
-Provenance: the rows migration 0133 wrote are recorded here (inferred: a role that holds the grant and a
-cross-department planning key, which is exactly what 0133's rule granted), so a rollback removes only
-those and never a grant someone gave independently. 0133's ``downgrade`` reads this table when it
-exists. The table is therefore **not** dropped by this migration's downgrade (0133's downgrade drops it);
-upgrading again finds it and keeps it. Rows granted by hand to a role that 0133's rule also covers cannot
-be told apart and are treated as 0133's: review roles with ``scripts/report_fpna_access_impact.py`` first.
+Provenance: the rows migration 0134 wrote are recorded here (inferred: a role that holds the grant and a
+cross-department planning key, which is exactly what 0134's rule granted), so a rollback removes only
+those and never a grant someone gave independently. 0134's ``downgrade`` reads this table when it
+exists. The table is therefore **not** dropped by this migration's downgrade (0134's downgrade drops it);
+upgrading again finds it and keeps it. Rows granted by hand to a role that 0134's rule also covers cannot
+be told apart and are treated as 0134's: review roles with ``scripts/report_fpna_access_impact.py`` first.
 
-Revision ID: 0134
-Revises: 0133
+Revision ID: 0135
+Revises: 0134
 Create Date: 2026-12-23 23:20:34.414849
 """
 
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0134'
-down_revision: str | None = '0133'
+revision: str = '0135'
+down_revision: str | None = '0134'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -243,7 +243,8 @@ def upgrade() -> None:
             f"CREATE POLICY {table}_tenant ON {table} "
             "USING (organization_id = app_org_id()) WITH CHECK (organization_id = app_org_id())"
         )
-    # What migration 0130's rule granted (inferred), so a rollback keeps independently given grants.
+    # What migration 0134's rule granted (inferred), so a rollback keeps independently given grants.
+    # The origin label keeps the number that migration first had; its downgrade looks for this text.
     op.execute(
         """
         INSERT INTO fpna_access_grant_provenance (id, role_id, permission, origin, created_at, updated_at)
@@ -284,7 +285,7 @@ def downgrade() -> None:
     op.drop_index('ix_fpna_budget_recommendations_project', table_name='fpna_budget_recommendations')
     op.drop_index(op.f('ix_fpna_budget_recommendations_organization_id'), table_name='fpna_budget_recommendations')
     op.drop_table('fpna_budget_recommendations')
-    # fpna_access_grant_provenance is kept on purpose: migration 0130's downgrade reads and drops it
+    # fpna_access_grant_provenance is kept on purpose: migration 0134's downgrade reads and drops it
     op.drop_index(op.f('ix_fpna_automation_runs_organization_id'), table_name='fpna_automation_runs')
     op.drop_index('ix_fpna_automation_runs_org', table_name='fpna_automation_runs')
     op.drop_table('fpna_automation_runs')
