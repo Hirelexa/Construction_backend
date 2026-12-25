@@ -14,12 +14,18 @@ from typing import Any, Literal
 from pydantic import Field
 from sqlalchemy import case, func, select
 
-from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
+from app.core.errors import (
+    AppError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    UnprocessableError,
+)
 from app.modules.auth.dependencies import ModuleCaller
 from app.modules.fpna import authority as ledger
 from app.modules.fpna import budget_policy as bp
 from app.modules.fpna import calc
-from app.modules.fpna.contract import Rc4Leg, Rc4MoveInput
+from app.modules.fpna.contract import Rc4Leg, Rc4MoveInput, Rc4Plan, Rc4PlanPage
 from app.modules.fpna.models import (
     FpnaAdjustment,
     FpnaAdjustmentLeg,
@@ -142,9 +148,25 @@ class Rc432UnusedPreview(Rc432):
     blockers: list[str]
     no_cash_effect: bool
     data: Rc4MoveInput | None
-    label: Literal["retain", "reserve", "surrender", "lapse"] = "retain"
+    label: Literal["retain", "reserve", "surrender", "lapse", "pool_release"] = "retain"
     effect: Literal["record_only", "movement"] = "movement"
     pool_after: str | None = None
+    # Deprecated, removed in a later release: the pool-release preview used to report ``label="surrender"``.
+    # It now reports ``pool_release`` (the ledger's name for it); this carries the old value for clients that
+    # still read it, and is None on every other preview. Marked deprecated in the schema only: Field(deprecated=...)
+    # would warn on attribute access, which the suite turns into an error.
+    legacy_label: Literal["surrender"] | None = Field(
+        default=None,
+        description="Deprecated, removed in a later release: the old label of a pool-release preview. Read `label`.",
+        json_schema_extra={"deprecated": True},
+    )
+
+
+def _bp_scope(body: Rc432BudgetPolicyInput, project_id: uuid.UUID) -> None:
+    """A budget policy is the organization's or this project's: it is listed and acted on only from there, so
+    another project (of any organization) is refused before it can be stored out of everyone's reach."""
+    if body.project_id is not None and body.project_id != project_id:
+        raise UnprocessableError("A budget policy is organization-wide or for this project.")
 
 
 class Rc432PoolReleaseInput(Rc432):
@@ -309,30 +331,174 @@ def _move_for(
     )
 
 
+def may_approve_policy(caller: ModuleCaller) -> bool:
+    """Decision (4): a Policy Administrator prepares unused-budget policies (fpna_policy:manage); the
+    Finance Head approves and activates them with the budget decision grant, never their own draft."""
+    return caller.can("fpna_budget:act")
+
+
+def _has_line_in(allowed: frozenset[uuid.UUID]) -> Any:
+    """The budget has at least one line of these departments (none for an empty set)."""
+    return (
+        select(FpnaPlanLine.id)
+        .where(FpnaPlanLine.plan_id == FpnaPlan.id, FpnaPlanLine.department_id.in_(list(allowed)))
+        .exists()
+    )
+
+
 class BudgetMixin2(ReadsMixin):
+    # --- D-09: a department person's slice of a budget that spans departments -------------------
+    #
+    # The approved rule is "separate departmental budgets with consolidated management reporting;
+    # protect mixed-department records", and a department person's overview and budget register must
+    # agree. A budget whose lines span departments is therefore *read* by a limited person as their
+    # slice only: the lines of their departments, the total of those lines and no actions. The other
+    # departments' lines and amounts are never returned, and every write (act, revise, versions,
+    # movements, retain, reconciliation) keeps closing the whole record (``_plan`` is unchanged), so a
+    # limited person can neither see nor change another department's money. The same slice feeds the
+    # overview and the use of budget, which already count only the person's departments' lines, so the
+    # list, the detail, the overview and the utilization give the same figure for the same filters.
+
+    async def _plans_for(
+        self,
+        caller: ModuleCaller,
+        project_ids: list[uuid.UUID],
+        plan_id: uuid.UUID | None,
+        start: date,
+        end: date,
+    ) -> list[FpnaPlan]:
+        allowed = await self.dept_scope(caller, project_ids[0])
+        if allowed is None:
+            return await super()._plans_for(caller, project_ids, plan_id, start, end)
+        stmt = select(FpnaPlan).where(
+            FpnaPlan.project_id.in_(project_ids),
+            FpnaPlan.organization_id == caller.organization_id,
+            _has_line_in(allowed),  # a budget with none of their lines is not theirs at all
+        )
+        if plan_id is not None:
+            stmt = stmt.where(
+                FpnaPlan.id == plan_id,
+                FpnaPlan.status.in_(
+                    ("draft", "submitted", "returned", "approved", "active", "superseded", "closed")
+                ),
+            )
+        else:
+            stmt = stmt.where(FpnaPlan.status == "active")
+        rows = [
+            p
+            for p in await self.session.scalars(stmt.order_by(FpnaPlan.fiscal_start, FpnaPlan.id))
+            if calc.add_months(p.fiscal_start, 12) > start and p.fiscal_start <= end
+        ]
+        if plan_id is not None and not rows:
+            raise NotFoundError("Budget not found.")
+        return (
+            rows  # every caller keeps only the lines of ``allowed`` (overview, utilization, export)
+        )
+
+    async def slice_dto(
+        self, caller: ModuleCaller, row: FpnaPlan, allowed: frozenset[uuid.UUID]
+    ) -> Rc4Plan:
+        """The budget as a limited person may read it: their departments' lines only."""
+        dto = await self.plan_dto(caller, row)
+        mine = [ln for ln in dto.data.lines if ln.dimensions.department_id in allowed]
+        if len(mine) == len(dto.data.lines):
+            return dto
+        total = sum((Decimal(ln.annual) for ln in mine), Decimal(0))
+        return dto.model_copy(
+            update={
+                "data": dto.data.model_copy(update={"lines": mine}),
+                "total": calc.text(total),
+                "actions": [],  # read only: deciding it would decide the other departments' lines
+            }
+        )
+
+    async def rc4_get_budget(
+        self, caller: ModuleCaller, project_id: uuid.UUID, id: uuid.UUID
+    ) -> Rc4Plan:
+        allowed = await self.dept_scope(caller, project_id)
+        if allowed is None:
+            return await super().rc4_get_budget(caller, project_id, id)
+        await self.project(caller, project_id)
+        row = await self.session.scalar(
+            select(FpnaPlan).where(
+                FpnaPlan.id == id,
+                FpnaPlan.project_id == project_id,
+                FpnaPlan.organization_id == caller.organization_id,
+                _has_line_in(allowed),
+            )
+        )
+        if row is None:
+            raise NotFoundError("Budget not found.")
+        return await self.slice_dto(caller, row, allowed)
+
+    async def rc4_list_budgets(
+        self,
+        caller: ModuleCaller,
+        project_id: uuid.UUID,
+        *,
+        fiscal_start: date,
+        status: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> Rc4PlanPage:
+        allowed = await self.dept_scope(caller, project_id)
+        if allowed is None:
+            return await super().rc4_list_budgets(
+                caller, project_id, fiscal_start=fiscal_start, status=status, cursor=cursor, limit=limit
+            )  # fmt: skip
+        await self.project(caller, project_id)
+        stmt = select(FpnaPlan).where(
+            FpnaPlan.project_id == project_id,
+            FpnaPlan.organization_id == caller.organization_id,
+            FpnaPlan.fiscal_start == fiscal_start,
+            _has_line_in(allowed),
+        )
+        if status:
+            stmt = stmt.where(FpnaPlan.status == status)
+        rows = list(
+            await self.session.scalars(
+                self.keyset(stmt, FpnaPlan.created_at, FpnaPlan.id, cursor, limit)
+            )
+        )
+        return Rc4PlanPage(
+            items=[await self.slice_dto(caller, r, allowed) for r in rows[:limit]],
+            next_cursor=self.next_cursor(rows, limit),
+        )
+
     # --- policies ---------------------------------------------------------------------------------
 
-    def bp_dto(self, caller: ModuleCaller, p: FpnaBudgetPolicy) -> Rc432BudgetPolicy:
+    def bp_dto(
+        self, caller: ModuleCaller, p: FpnaBudgetPolicy, *, limited: bool = False
+    ) -> Rc432BudgetPolicy:
+        """``limited``: a department-limited reader sees the policy's rules only, with no actions and no
+        preparer (who made a policy is not theirs to read)."""
         acts: list[Literal["activate", "retire"]] = []
-        if caller.can("fpna_policy:manage"):
-            if p.status == "draft" and (p.edited_by or p.created_by) != caller.context.actor_id:
-                acts.append("activate")
-            if p.status in ("draft", "active"):
-                acts.append("retire")  # on a draft: a rejection or the editor's withdrawal
+        preparer = (p.edited_by or p.created_by) == caller.context.actor_id
+        if p.status == "draft" and may_approve_policy(caller) and not preparer:
+            acts.append("activate")
+        if (
+            p.status == "draft" and (caller.can("fpna_policy:manage") or may_approve_policy(caller))
+        ) or (p.status == "active" and may_approve_policy(caller)):
+            acts.append(
+                "retire"
+            )  # a draft: the preparer's withdrawal or a rejection; an active one: the approver
         return Rc432BudgetPolicy(
             id=p.id, version=p.version, status=p.status, name=p.name, project_id=p.project_id, department_id=p.department_id,
             eligible_category_ids=[uuid.UUID(str(x)) for x in p.eligible_category_ids], actions_allowed=list(p.actions_allowed),
             carry_cap_percent=None if p.carry_cap_percent is None else str(p.carry_cap_percent.normalize()),
             carry_cap_amount=None if p.carry_cap_amount is None else calc.text(p.carry_cap_amount), expiry_months=p.expiry_months,
             same_year_only=p.same_year_only, max_months_ahead=p.max_months_ahead, effective_from=p.effective_from,
-            expires_on=p.expires_on, created_by=p.created_by, actions=acts,
+            expires_on=p.expires_on, created_by=None if limited else p.created_by, actions=[] if limited else acts,
         )  # fmt: skip
 
     async def _bpolicy(
-        self, caller: ModuleCaller, pid: uuid.UUID, *, lock: bool = False
+        self, caller: ModuleCaller, project_id: uuid.UUID, pid: uuid.UUID, *, lock: bool = False
     ) -> FpnaBudgetPolicy:
+        """A policy that applies on this project: organization-wide or this project's own."""
         stmt = select(FpnaBudgetPolicy).where(
-            FpnaBudgetPolicy.id == pid, FpnaBudgetPolicy.organization_id == caller.organization_id
+            FpnaBudgetPolicy.id == pid,
+            FpnaBudgetPolicy.organization_id == caller.organization_id,
+            FpnaBudgetPolicy.project_id.is_(None) | (FpnaBudgetPolicy.project_id == project_id),
         )
         row = await self.session.scalar(stmt.with_for_update() if lock else stmt)
         if row is None:
@@ -407,9 +573,20 @@ class BudgetMixin2(ReadsMixin):
         limit: int,
     ) -> Rc432BudgetPolicyPage:
         await self.project(caller, project_id)
+        # the policies that apply on this project: organization-wide ones and this project's own
         stmt = select(FpnaBudgetPolicy).where(
-            FpnaBudgetPolicy.organization_id == caller.organization_id
+            FpnaBudgetPolicy.organization_id == caller.organization_id,
+            (FpnaBudgetPolicy.project_id.is_(None)) | (FpnaBudgetPolicy.project_id == project_id),
         )
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None:
+            # a limited person reads the policies that apply to them: active, for every department or
+            # for one of theirs; drafts and retired versions are the preparers' and approvers' work
+            stmt = stmt.where(
+                FpnaBudgetPolicy.status == "active",
+                FpnaBudgetPolicy.department_id.is_(None)
+                | FpnaBudgetPolicy.department_id.in_(list(limit_to)),
+            )
         if status:
             stmt = stmt.where(FpnaBudgetPolicy.status == status)
         rows = list(
@@ -425,9 +602,22 @@ class BudgetMixin2(ReadsMixin):
             )
         )
         return Rc432BudgetPolicyPage(
-            items=[self.bp_dto(caller, r) for r in rows[:limit]],
+            items=[self.bp_dto(caller, r, limited=limit_to is not None) for r in rows[:limit]],
             next_cursor=self.next_cursor(rows, limit),
         )
+
+    async def rc432_get_budget_policy(
+        self, caller: ModuleCaller, project_id: uuid.UUID, pid: uuid.UUID
+    ) -> Rc432BudgetPolicy:
+        await self.project(caller, project_id)
+        row = await self._bpolicy(caller, project_id, pid)
+        limit_to = await self.dept_scope(caller, project_id)
+        if limit_to is not None and (
+            row.status != "active"
+            or (row.department_id is not None and row.department_id not in limit_to)
+        ):
+            raise NotFoundError("Budget policy not found.")
+        return self.bp_dto(caller, row, limited=limit_to is not None)
 
     async def rc432_create_budget_policy(
         self, caller: ModuleCaller, project_id: uuid.UUID, body: Rc432BudgetPolicyInput, key: str
@@ -435,6 +625,7 @@ class BudgetMixin2(ReadsMixin):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc432BudgetPolicy]:
+            _bp_scope(body, project_id)
             await self._bp_conflicts(caller, body, None)
             row = FpnaBudgetPolicy(
                 organization_id=caller.organization_id,
@@ -473,11 +664,12 @@ class BudgetMixin2(ReadsMixin):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc432BudgetPolicy]:
-            row = await self._bpolicy(caller, pid, lock=True)
+            row = await self._bpolicy(caller, project_id, pid, lock=True)
             if row.status != "draft":
                 raise ConflictError(
                     "Only a draft policy is changed; retire an active one and make a new one."
                 )
+            _bp_scope(body, project_id)
             await self._bp_conflicts(caller, body, row.id)
             self._bp_fill(row, body, caller.context.actor_id)
             row.version += 1
@@ -510,12 +702,16 @@ class BudgetMixin2(ReadsMixin):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc432BudgetPolicy]:
-            row = await self._bpolicy(caller, pid, lock=True)
+            row = await self._bpolicy(caller, project_id, pid, lock=True)
             if row.version != body.expected_version:
                 raise StaleVersionError
             if body.action == "activate":
                 if row.status != "draft":
                     raise ConflictError(f"A {row.status} policy cannot be activated.")
+                if not may_approve_policy(caller):
+                    raise ForbiddenError(
+                        "A budget policy is approved and activated by a budget approver (fpna_budget:act)."
+                    )
                 if (row.edited_by or row.created_by) == caller.context.actor_id:
                     raise ForbiddenError(
                         "A policy is activated by someone other than the person who last changed it."
@@ -524,6 +720,12 @@ class BudgetMixin2(ReadsMixin):
             else:
                 if row.status not in ("draft", "active"):
                     raise ConflictError(f"A {row.status} policy cannot be retired.")
+                if not may_approve_policy(caller) and not (
+                    row.status == "draft" and caller.can("fpna_policy:manage")
+                ):
+                    raise ForbiddenError(
+                        "An active budget policy is retired by a budget approver (fpna_budget:act)."
+                    )
                 row.status = "retired"
             row.version += 1
             await self.session.flush()
@@ -673,7 +875,7 @@ class BudgetMixin2(ReadsMixin):
                     dest=dest,
                 )  # fmt: skip
                 await self.guard_leg_departments(caller, project_id, data.legs)
-                await self._check_move(caller, project_id, data)
+                await self._check_move(caller, project_id, data, lock=True)
                 adj = FpnaAdjustment(
                     organization_id=caller.organization_id, project_id=project_id, kind=data.kind, reason=data.reason,
                     reserve_delta=calc.dec(data.reserve_delta), authority_delta=calc.dec(data.authority_delta), created_by=caller.context.actor_id,
@@ -780,7 +982,7 @@ class BudgetMixin2(ReadsMixin):
                 action=body.kind,
             )
             policy_id = applied.id if applied else None
-        except Exception as exc:  # the reason is the answer, not an error
+        except AppError as exc:  # the reason is the answer, not an error
             blockers.append(str(getattr(exc, "message", exc)))
         return Rc432UnusedPreview(
             valid=not blockers, available_before=calc.text(use.available), available_after=calc.text(use.available if body.kind == "retain" else use.available - amount),
@@ -907,12 +1109,12 @@ class BudgetMixin2(ReadsMixin):
         )  # fmt: skip
         try:
             await self.guard_leg_departments(caller, project_id, data.legs)
-        except Exception as exc:
+        except AppError as exc:
             blockers.append(str(getattr(exc, "message", exc)))
         return Rc432UnusedPreview(
             valid=not blockers, available_before=calc.text(free), available_after=calc.text(free - amount), transferable=calc.text(free),
-            policy_id=None, blockers=blockers, no_cash_effect=True, data=data, label="surrender", effect="movement",
-            pool_after=calc.text(free - amount),
+            policy_id=None, blockers=blockers, no_cash_effect=True, data=data, label="pool_release", effect="movement",
+            pool_after=calc.text(free - amount), legacy_label="surrender",
         )  # fmt: skip
 
     # --- carried authority and its validity ------------------------------------------------------

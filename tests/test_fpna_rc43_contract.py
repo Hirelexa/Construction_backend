@@ -13,15 +13,17 @@ from app.main import create_app
 HERE = Path(__file__).parent.parent / "docs/fpna/contract"
 CONTRACTS = {
     name: json.loads((HERE / f"Bonsai_{name}_OpenAPI.json").read_text())
-    for name in ("RC4_3", "RC4_3_1", "RC4_3_2")
+    for name in ("RC4_3", "RC4_3_1", "RC4_3_2", "RC4_Final", "RC4_Final_1", "RC4_Final_2")
 }
 RUNTIME = create_app().openapi()
-OPS = [
-    (name, method, path, op["operationId"])
+# Oldest first: an operation revised by a later published file is checked against its latest revision.
+LATEST = {
+    op["operationId"]: (name, method, path)
     for name, doc in CONTRACTS.items()
     for path, item in doc["paths"].items()
     for method, op in item.items()
-]
+}
+OPS = [(name, method, path, op_id) for op_id, (name, method, path) in LATEST.items()]
 
 
 def resolve(doc: dict[str, Any], node: Any) -> Any:

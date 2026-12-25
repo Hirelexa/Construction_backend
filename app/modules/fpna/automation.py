@@ -14,7 +14,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import UnprocessableError
@@ -420,38 +420,54 @@ class AutomationMixin(BudgetMixin2):
         policy names. Nothing is decided."""
         made = dups = 0
         now = datetime.now(UTC)
-        for b in await self.session.scalars(
-            select(FpnaPolicyBinding).where(FpnaPolicyBinding.project_id == project_id)
-        ):
-            esc = b.snapshot.get("escalation") or {}
-            after = esc.get("after_hours")
-            if not after:
-                continue
-            from app.modules.fpna import policy as pol
+        # keyset pages of 500: every binding is visited, never the whole table at once
+        last: tuple[datetime, uuid.UUID] | None = None
+        while True:
+            q = select(FpnaPolicyBinding).where(
+                FpnaPolicyBinding.organization_id == org, FpnaPolicyBinding.project_id == project_id
+            )
+            if last is not None:
+                q = q.where(
+                    tuple_(FpnaPolicyBinding.created_at, FpnaPolicyBinding.id) > tuple_(*last)
+                )
+            page = list(
+                await self.session.scalars(
+                    q.order_by(FpnaPolicyBinding.created_at, FpnaPolicyBinding.id).limit(500)
+                )
+            )
+            for b in page:
+                esc = b.snapshot.get("escalation") or {}
+                after = esc.get("after_hours")
+                if not after:
+                    continue
+                from app.modules.fpna import policy as pol
 
-            if pol.satisfied(b) or b.created_at + timedelta(hours=int(after)) > now:
-                continue
-            if b.escalated_at is not None:
-                dups += 1
-                continue
-            target = esc.get("to_user_id")
-            who: list[uuid.UUID] = [uuid.UUID(str(target))] if target else []
-            if esc.get("to_role_id"):
-                for r in await self.session.execute(
-                    text(
-                        "SELECT u.id FROM users u JOIN module_memberships m ON m.account_id = u.account_id AND m.organization_id = u.organization_id AND m.module_id = 'crm' AND m.status = 'active' WHERE m.role_id = :r AND u.organization_id = :o AND u.status = 'active'"
-                    ),
-                    {"r": uuid.UUID(str(esc["to_role_id"])), "o": org},
-                ):
-                    who.append(r.id)
-            for u in who:
-                await notify(
-                    self.session, organization_id=org, user_id=u, kind="fpna_escalation", title="An approval is waiting",
-                    body=f"{b.source_type} {b.source_id} has waited more than {after} hours under '{b.snapshot['name']}'."[:280],
-                    link="/crm/finance/fpna/approvals", project_id=project_id, dedupe_key=f"fpna_escalation:{b.id}", actor_id=None,
-                )  # fmt: skip
-            b.escalated_at = now
-            made += 1
+                if pol.satisfied(b) or b.created_at + timedelta(hours=int(after)) > now:
+                    continue
+                if b.escalated_at is not None:
+                    dups += 1
+                    continue
+                target = esc.get("to_user_id")
+                who: list[uuid.UUID] = [uuid.UUID(str(target))] if target else []
+                if esc.get("to_role_id"):
+                    for r in await self.session.execute(
+                        text(
+                            "SELECT u.id FROM users u JOIN module_memberships m ON m.account_id = u.account_id AND m.organization_id = u.organization_id AND m.module_id = 'crm' AND m.status = 'active' WHERE m.role_id = :r AND u.organization_id = :o AND u.status = 'active'"
+                        ),
+                        {"r": uuid.UUID(str(esc["to_role_id"])), "o": org},
+                    ):
+                        who.append(r.id)
+                for u in who:
+                    await notify(
+                        self.session, organization_id=org, user_id=u, kind="fpna_escalation", title="An approval is waiting",
+                        body=f"{b.source_type} {b.source_id} has waited more than {after} hours under '{b.snapshot['name']}'."[:280],
+                        link="/crm/finance/fpna/approvals", project_id=project_id, dedupe_key=f"fpna_escalation:{b.id}", actor_id=None,
+                    )  # fmt: skip
+                b.escalated_at = now
+                made += 1
+            if len(page) < 500:
+                break
+            last = (page[-1].created_at, page[-1].id)
         return made, dups
 
     async def run_rules(

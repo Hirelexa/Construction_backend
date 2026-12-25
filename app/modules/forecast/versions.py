@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.forecast.models import ForecastVersion
 
-ENGINES = {"planning": "fpna-forecast/3", "collections": "cashflow-forecast/4"}
+ENGINES = {"planning": "fpna-forecast/4", "collections": "cashflow-forecast/4"}
 
 
 async def stamp(

@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from datetime import date
 from typing import Any
 
 import pytest
@@ -822,3 +823,262 @@ def test_hrms_staff_become_employees_and_hrms_org_roles_are_copied() -> None:
         ]
         accounts = [account for account, _ in people.values()]
         asyncio.run(run([(sql, {"org": org, "accounts": accounts}) for sql in cleanup]))
+
+
+def test_rc4_planning_backfills_and_rollback_with_data() -> None:
+    """0133 to 0137 on a database that already holds data: the match owner, the all-departments grant and
+    its provenance, the original planned date and its basis, the original expiry of a carry, and the
+    project keys. Going down with data present works to 0136; below it, an ``extended`` carry event stops
+    the rollback at 0136's check and the whole run leaves the database as it was."""
+    config = _config()
+    org, project, user, account, org_role = (uuid.uuid4() for _ in range(5))
+    roles = {name: uuid.uuid4() for name in ("Planner", "Budgeter", "Manual")}
+    match, balance = uuid.uuid4(), uuid.uuid4()
+    cash = {name: uuid.uuid4() for name in ("plan", "invoice", "undated")}
+    # Tables whose rows the triggers of 0133, 0135 and 0136 keep forever; the test removes its own.
+    append_only = {
+        "fpna_match_history": "fpna_match_history_append_only",
+        "fpna_carry_events": "fpna_carry_events_append_only",
+        "fpna_authority_ledger": "fpna_authority_ledger_append_only",
+    }
+
+    async def run(
+        sql: list[tuple[str, dict[str, object]]], read: str | None = None, **values: object
+    ) -> list[Any]:
+        engine = create_async_engine(get_settings().database_url)
+        try:
+            async with engine.begin() as c:
+                forced = [
+                    name
+                    for (name,) in (
+                        await c.execute(
+                            text(
+                                "SELECT relname FROM pg_class WHERE relkind = 'r' "
+                                "AND relforcerowsecurity AND relnamespace = current_schema()::regnamespace"
+                            )
+                        )
+                    ).all()
+                ]
+                for name in forced:
+                    await c.execute(text(f'ALTER TABLE "{name}" NO FORCE ROW LEVEL SECURITY'))
+                await c.execute(text("SET LOCAL row_security = off"))
+                for statement, params in sql:
+                    await c.execute(text(statement), params)
+                params = {"org": org, **values}
+                rows = list((await c.execute(text(read), params)).all()) if read else []
+                for name in forced:
+                    await c.execute(text(f'ALTER TABLE "{name}" FORCE ROW LEVEL SECURITY'))
+                return rows
+        finally:
+            await engine.dispose()
+
+    def one(read: str, **values: object) -> Any:
+        rows = asyncio.run(run([], read, **values))
+        return rows[0][0] if rows else None
+
+    def has(table: str, column: str | None = None) -> bool:
+        if column is None:
+            return bool(one("SELECT to_regclass(:t) IS NOT NULL", t=table))
+        return bool(
+            one(
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = :t AND column_name = :c",
+                t=table,
+                c=column,
+            )
+        )
+
+    def held(role: str) -> set[str]:
+        read = "SELECT permission FROM module_role_permissions WHERE role_id = :r"
+        return {r[0] for r in asyncio.run(run([], read, r=roles[role]))}
+
+    def cash_row(
+        key: str, entity: str, reference: str, due: str | None
+    ) -> tuple[str, dict[str, object]]:
+        return (
+            "INSERT INTO fpna_cash (id, organization_id, project_id, obligation_key, source, direction, "
+            "class, stage, amount, remaining, digest, due_on) VALUES (:id, :org, :p, :k, "
+            "jsonb_build_object('entity_type', CAST(:e AS text), 'reference', CAST(:r AS text)), 'in', "
+            "'operating', 'planned', 125000.00, 125000.00, :k, CAST(:due AS date))",
+            {"id": cash[key], "org": org, "p": project, "k": f"m-{key}-{org.hex[:8]}", "e": entity,
+             "r": reference, "due": date.fromisoformat(due) if due else None},
+        )  # fmt: skip
+
+    seed: list[tuple[str, dict[str, object]]] = [
+        (
+            "INSERT INTO organizations (id, name, slug) VALUES (:id, 'Rc4 Migration Check', :slug)",
+            {"id": org, "slug": f"rc4-mig-{org.hex}"},
+        ),
+        (
+            "INSERT INTO projects (id, organization_id, code, name, project_number) "
+            "VALUES (:id, :org, 'RC4M', 'Rc4 Migration Project', 1)",
+            {"id": project, "org": org},
+        ),
+        (
+            "INSERT INTO roles (id, organization_id, name) VALUES (:id, :org, 'Member')",
+            {"id": org_role, "org": org},
+        ),
+        (
+            "INSERT INTO accounts (id, email, name, password_hash) "
+            "VALUES (:id, :mail, 'Match Maker', 'not-a-real-hash')",
+            {"id": account, "mail": f"maker.{org.hex[:8]}@migration.test"},
+        ),
+        (
+            "INSERT INTO users (id, organization_id, role_id, account_id, email, name, password_hash) "
+            "VALUES (:id, :org, :role, :acct, :mail, 'Match Maker', 'not-a-real-hash')",
+            {
+                "id": user,
+                "org": org,
+                "role": org_role,
+                "acct": account,
+                "mail": f"maker.{org.hex[:8]}@migration.test",
+            },
+        ),
+        (
+            "INSERT INTO fpna_matches (id, organization_id, project_id, bank_row_id, bank_version, "
+            "reason, created_by) VALUES (:id, :org, :p, :bank, 1, 'Seeded before 0133', :u)",
+            {"id": match, "org": org, "p": project, "bank": uuid.uuid4(), "u": user},
+        ),
+        cash_row("plan", "sales_plan", "planned sales of Mar 2027 (Tower A)", "2027-04-15"),
+        cash_row("invoice", "invoice", "INV-7", "2027-05-10"),
+        cash_row("undated", "expense", "Site fencing", None),
+    ]
+    # Planner holds a cross-department key (0133 grants it everything); Budgeter does not; Manual was
+    # given the grant by hand and holds no such key, so it is not 0133's and must survive its rollback.
+    for name, keys in (
+        ("Planner", ("fpna_forecast:view",)),
+        ("Budgeter", ("fpna_budget:view",)),
+        ("Manual", ("fpna_budget:view", "fpna_access:all_departments")),
+    ):
+        seed.append(
+            (
+                "INSERT INTO module_roles (id, organization_id, module_id, name) "
+                "VALUES (:id, :org, 'crm', :name)",
+                {"id": roles[name], "org": org, "name": name},
+            )
+        )
+        seed += [
+            (
+                "INSERT INTO module_role_permissions (role_id, permission) VALUES (:id, :k)",
+                {"id": roles[name], "k": k},
+            )
+            for k in keys
+        ]
+
+    def without_append_only(sql: list[tuple[str, dict[str, object]]]) -> None:
+        present = [t for t in append_only if has(t)]
+        none: dict[str, object] = {}
+        off = [(f"ALTER TABLE {t} DISABLE TRIGGER {append_only[t]}", none) for t in present]
+        on = [(f"ALTER TABLE {t} ENABLE TRIGGER {append_only[t]}", none) for t in present]
+        asyncio.run(run([*off, *sql, *on]))
+
+    try:
+        command.downgrade(config, "0132")
+        asyncio.run(run(seed))
+        command.upgrade(config, "0135")
+        asyncio.run(
+            run(
+                [
+                    (
+                        "INSERT INTO fpna_carry_balances (id, organization_id, project_id, plan_id, "
+                        "root_id, line_key, adjustment_id, source_month, destination_month, "
+                        "original_amount, expires_on, status) VALUES (:id, :org, :p, :a, :a, :a, :a, "
+                        "'2027-01-01', '2027-02-01', 50000.00, '2027-03-31', 'active')",
+                        {"id": balance, "org": org, "p": project, "a": uuid.uuid4()},
+                    )
+                ]
+            )
+        )
+        command.upgrade(config, "head")
+
+        # 0133: the owner of an existing match is the person who made it; the grant follows the rule.
+        assert one("SELECT owner_id FROM fpna_matches WHERE id = :m", m=match) == user
+        assert "fpna_access:all_departments" in held("Planner")
+        assert "fpna_access:all_departments" not in held("Budgeter")
+        # 0134: the provenance names 0133's grant only, under the origin 0133's downgrade reads.
+        provenance = asyncio.run(
+            run(
+                [],
+                "SELECT r.name, v.origin FROM fpna_access_grant_provenance v "
+                "JOIN module_roles r ON r.id = v.role_id WHERE r.organization_id = :org",
+            )
+        )
+        assert [tuple(r) for r in provenance] == [("Planner", "migration-0130")]
+        # 0134 and 0136: the original planned date and where it came from.
+        dated = asyncio.run(
+            run(
+                [],
+                "SELECT id, planned_on, planned_on_basis FROM fpna_cash WHERE organization_id = :org",
+            )
+        )
+        by_id = {r[0]: (str(r[1]) if r[1] else None, r[2]) for r in dated}
+        assert by_id[cash["plan"]] == ("2027-03-01", "plan")
+        assert by_id[cash["invoice"]] == ("2027-05-10", "legacy")
+        assert by_id[cash["undated"]] == (None, "unavailable")
+        # 0136: a balance's original expiry is its expiry.
+        expiry = one("SELECT original_expires_on FROM fpna_carry_balances WHERE id = :b", b=balance)
+        assert str(expiry) == "2027-03-31"
+        # 0137: the three tables take only a project of the same organization.
+        insert_run = (
+            "INSERT INTO fpna_automation_runs (organization_id, project_id, rule, period, status, "
+            "created_count, duplicates_skipped, attempts) VALUES (:org, :p, 'migration_check', "
+            "'2027-01', 'succeeded', 0, 0, 1)"
+        )
+        asyncio.run(run([(insert_run, {"org": org, "p": project})]))
+        with pytest.raises(IntegrityError):
+            asyncio.run(run([(insert_run, {"org": org, "p": uuid.uuid4()})]))
+
+        # An extension was used: the carry now holds an ``extended`` event, which is never removed.
+        asyncio.run(
+            run(
+                [
+                    (
+                        "INSERT INTO fpna_carry_extensions (organization_id, project_id, balance_id, "
+                        "status, from_expires_on, to_expires_on, reason) VALUES (:org, :p, :b, "
+                        "'approved', '2027-03-31', '2027-04-30', 'Contractor delay')",
+                        {"org": org, "p": project, "b": balance},
+                    ),
+                    (
+                        "INSERT INTO fpna_carry_events (organization_id, project_id, balance_id, event, "
+                        "amount, business_date) VALUES (:org, :p, :b, 'extended', 50000.00, '2027-03-20')",
+                        {"org": org, "p": project, "b": balance},
+                    ),
+                ]
+            )
+        )
+        command.downgrade(config, "0136")
+        assert not one(
+            "SELECT count(*) FROM pg_constraint WHERE conname = 'fk_fpna_policy_bindings_project_id_projects'"
+        )
+        with pytest.raises(IntegrityError, match="ck_fpna_carry_events_event"):
+            command.downgrade(config, "0135")
+        # One transaction: nothing of 0136 was undone.
+        assert one("SELECT version_num FROM alembic_version") == "0136"
+        assert has("fpna_carry_extensions")
+        assert has("fpna_cash", "planned_on_basis")
+        assert one(
+            "SELECT count(*) FROM fpna_carry_events WHERE event = 'extended' AND organization_id = :org"
+        )
+
+        # Without the extension (only a test may remove an append-only row) the rollback runs with data.
+        without_append_only(
+            [("DELETE FROM fpna_carry_events WHERE organization_id = :org", {"org": org})]
+        )
+        command.downgrade(config, "0132")
+        reason = one("SELECT reason FROM fpna_matches WHERE id = :m", m=match)
+        assert reason == "Seeded before 0133"
+        assert not has("fpna_matches", "owner_id")
+        assert not has("fpna_cash", "planned_on")
+        assert one("SELECT count(*) FROM fpna_cash WHERE organization_id = :org") == 3
+        assert not has("fpna_carry_balances")
+        assert not has("fpna_access_grant_provenance")
+        assert "fpna_access:all_departments" not in held("Planner")
+        assert "fpna_access:all_departments" in held("Manual")
+    finally:
+        command.upgrade(config, "head")
+        without_append_only(
+            [
+                ("DELETE FROM organizations WHERE id = :org", {"org": org}),
+                ("DELETE FROM accounts WHERE id = :acct", {"acct": account}),
+            ]
+        )

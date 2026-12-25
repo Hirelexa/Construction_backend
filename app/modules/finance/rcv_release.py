@@ -25,6 +25,20 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Rc432ReleaseLocation(_Model):
+    """Where the rule's release is decided, by name: the project, the tower and the unit (the rule's own
+    unit, or for a tower or project rule the reference unit whose stage certificate releases it)."""
+
+    project_id: uuid.UUID
+    project_name: str
+    tower_id: uuid.UUID | None
+    tower_name: str | None
+    floor: int | None
+    unit_id: uuid.UUID | None
+    unit_number: str | None
+    milestone_name: str | None
+
+
 class Rc432ReleaseRule(_Model):
     id: uuid.UUID
     sequence: int
@@ -36,6 +50,7 @@ class Rc432ReleaseRule(_Model):
     released: bool
     detail: str
     version: int
+    location: Rc432ReleaseLocation | None = None
 
 
 class Rc432ReleaseRulePage(_Model):
@@ -63,6 +78,43 @@ async def _dto(
         tower_id=m.tower_id, unit_id=m.unit_id, milestone_id=m.milestone_id,
         condition=m.release_condition,
         released=ok, detail=why or "Nothing further is awaited.", version=m.version,
+        location=await _location(session, org, project_id, m, tower),
+    )  # fmt: skip
+
+
+async def _location(
+    session: AsyncSession,
+    org: uuid.UUID,
+    project_id: uuid.UUID,
+    m: PaymentMilestoneMapping,
+    tower: uuid.UUID | None,
+) -> Rc432ReleaseLocation | None:
+    """Names for the rule, all within this project of this organization: the unit is the rule's own or
+    the milestone's (a stage certificate is issued for one unit), its tower, floor and number."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT p.id AS project_id, p.name AS project_name, t.id AS tower_id, t.name AS tower_name,"
+                " u.id AS unit_id, u.number AS unit_number, u.floor, um.name AS milestone_name"
+                " FROM projects p"
+                " LEFT JOIN unit_milestones um ON um.id = :mi AND um.project_id = p.id"
+                " AND um.organization_id = p.organization_id"
+                " LEFT JOIN units u ON u.id = coalesce(CAST(:u AS uuid), um.unit_id) AND u.project_id = p.id"
+                " AND u.organization_id = p.organization_id"
+                " LEFT JOIN towers t ON t.id = coalesce(u.tower_id, CAST(:t AS uuid), um.tower_id)"
+                " AND t.project_id = p.id AND t.organization_id = p.organization_id"
+                " WHERE p.id = :p AND p.organization_id = :o"
+            ),
+            {"p": project_id, "o": org, "u": m.unit_id, "t": tower, "mi": m.milestone_id},
+        )
+    ).first()
+    if row is None:
+        return None
+    return Rc432ReleaseLocation(
+        project_id=row.project_id, project_name=row.project_name, tower_id=row.tower_id,
+        tower_name=row.tower_name, floor=row.floor, unit_id=row.unit_id,
+        unit_number=None if row.unit_number is None else str(row.unit_number),
+        milestone_name=row.milestone_name,
     )  # fmt: skip
 
 
@@ -126,4 +178,9 @@ async def set_release_condition(
         source_type="payment_milestone_mapping", source_id=m.id, source_version=m.version,
         action="release_condition_changed", reason=f"{before} -> {body.condition}: {body.reason}",
     )  # fmt: skip
-    return await _dto(session, org, project_id, m)
+    out = await _dto(session, org, project_id, m)
+    # D-03: the change and its audit row are stored together. Without this commit the request's
+    # session closed with the change unsaved, so the answer said version n+1 while a later read
+    # (a new request, a new session) still found version n.
+    await session.commit()
+    return out

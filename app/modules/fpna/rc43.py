@@ -30,7 +30,7 @@ from app.modules.fpna.models import (
     FpnaMatchPart,
 )
 from app.modules.fpna.rc42 import TransferMixin
-from app.modules.fpna.scope import scope_of
+from app.modules.fpna.scope import scope_coverage, scope_of
 from app.modules.planhub.actions import open_action
 from app.modules.planhub.errors import StaleVersionError
 from app.modules.planhub.idempotency import Stored
@@ -130,10 +130,19 @@ class Rc431ChangePage(Rc43):
     items: list[Rc431Change]
 
 
+class Rc43MyAssignment(Rc43):
+    department_id: uuid.UUID
+    department_name: str
+    coverage: Literal["organization", "project"]
+
+
 class Rc43MyScope(Rc43):
     limited: bool
+    # the role grant fpna_access:all_departments (every department); an organization-wide department
+    # (an approved access request) is NOT this: it is one department on every project, in assignments
     all_departments_grant: bool
     departments: list[Rc43Department]
+    assignments: list[Rc43MyAssignment] = Field(default_factory=list)
     note: str
 
 
@@ -152,6 +161,10 @@ class Rc43Version(Rc43):
     trigger: str | None
     parent_id: uuid.UUID | None
     note: str | None
+    # RC4 final.2, only from what the snapshot recorded (null when it did not record it, never guessed):
+    # whether financing was asked for, and whether the calculation applied it (a scenario can turn it off).
+    include_financing: bool | None = None
+    financing_effective: bool | None = None
 
 
 class Rc43VersionPage(Rc43):
@@ -173,6 +186,8 @@ class Rc43Comparison(Rc43):
     same_cutoff: bool
     same_scenario: bool
     same_source_fingerprint: bool | None
+    # both versions recorded the financing they applied and it is the same (null: one did not record it)
+    same_financing: bool | None = None
     identical: bool
     differences: list[Rc43Difference]
 
@@ -186,6 +201,21 @@ class Rc43Recalculation(Rc43):
 
 
 LEGACY = "Made before calculation versions were kept: the engine version is unknown."
+
+
+def _financing(kind: str, f: Any, v: ForecastVersion | None) -> tuple[bool | None, bool | None]:
+    """(asked for, applied) from what the snapshot itself recorded; None where it recorded nothing.
+    The request is in every planning snapshot's run; what was applied is kept from RC4 final.2 on."""
+    if kind != "planning":
+        return None, None
+    recorded = ((v.assumptions or {}).get("financing") if v is not None else None) or {}
+    run = f.run or {}
+    requested = recorded.get("requested", run.get("include_financing"))
+    effective = recorded.get("effective")
+    return (
+        None if requested is None else bool(requested),
+        None if effective is None else bool(effective),
+    )
 
 
 class VersionMixin(TransferMixin):
@@ -591,8 +621,14 @@ class VersionMixin(TransferMixin):
                 {"o": caller.organization_id, "d": list(allowed)},
             )
             names = [Rc43Department(id=r.id, name=r.name) for r in rows]
+        coverage = await scope_coverage(self.session, caller, project_id)
+        assigned = [
+            Rc43MyAssignment(department_id=d.id, department_name=d.name, coverage=coverage[d.id])
+            for d in names
+            if d.id in coverage
+        ]
         return Rc43MyScope(
-            limited=True, all_departments_grant=False, departments=names,
+            limited=True, all_departments_grant=False, departments=names, assignments=assigned,
             note="You see and prepare only these departments on this project."
             if names
             else "No department is assigned to you on this project: you have no departmental access.",
@@ -601,6 +637,7 @@ class VersionMixin(TransferMixin):
     # --- forecast versions ------------------------------------------------------------------------
 
     async def _version_dto(self, kind: str, f: Any, v: ForecastVersion | None) -> Rc43Version:
+        requested, effective = _financing(kind, f, v)
         if v is not None:
             return Rc43Version(
                 forecast_id=f.id, kind=kind,
@@ -608,6 +645,7 @@ class VersionMixin(TransferMixin):
                 as_of=v.as_of, pinned=v.pinned, scenario_id=v.scenario_id,
                 source_fingerprint=v.source_fingerprint, source_versions=v.source_versions,
                 assumptions=v.assumptions, trigger=v.trigger, parent_id=v.parent_id, note=None,
+                include_financing=requested, financing_effective=effective,
             )  # fmt: skip
         as_of = date.fromisoformat(str(f.run["as_of"])) if kind == "planning" else f.as_of
         fingerprint = f.fingerprint if kind == "planning" else (f.summary or {}).get("fingerprint")
@@ -617,6 +655,7 @@ class VersionMixin(TransferMixin):
             calculated_at=f.generated_at if kind == "planning" else f.computed_at, as_of=as_of, pinned=None,
             scenario_id=f.scenario_id, source_fingerprint=fingerprint, source_versions=None,
             assumptions=None, trigger=None, parent_id=None, note=LEGACY,
+            include_financing=requested, financing_effective=effective,
         )  # fmt: skip
 
     async def _snapshot(
@@ -805,6 +844,8 @@ class VersionMixin(TransferMixin):
             same_scenario=a.scenario_id == b.scenario_id,
             same_source_fingerprint=a.source_fingerprint == b.source_fingerprint
             if a.source_fingerprint and b.source_fingerprint else None,
+            same_financing=a.financing_effective == b.financing_effective
+            if a.financing_effective is not None and b.financing_effective is not None else None,
             identical=not diffs, differences=diffs,
         )  # fmt: skip
 

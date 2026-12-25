@@ -444,20 +444,37 @@ class ForecastMixin(CashMixin):
                     ),
                     Decimal(0),
                 )
+                # The schedule is built on the sanction; principal and interest are owed only on what was
+                # drawn. An annuity is linear in its principal, so those scale by drawn / sanctioned; fees
+                # are charged on the facility and stay as scheduled.
+                reversed_ids = {
+                    e.reverses_id for e in events.values() if e.kind == "reversal" and e.reverses_id
+                }
+                drawn = sum(
+                    (
+                        e.principal
+                        for e in events.values()
+                        if e.facility_id == fac.id and e.kind == "draw" and e.id not in reversed_ids
+                    ),
+                    Decimal(0),
+                )
+                ratio = min(Decimal(1), drawn / fac.sanctioned) if fac.sanctioned else Decimal(0)
                 for srow in _rows_from_json(fac.schedule or []):
-                    take = min(paid, srow.due)
+                    p, n, fee = srow.principal * ratio, srow.interest * ratio, srow.fees
+                    due = p + n + fee
+                    take = min(paid, due)
                     paid -= take
-                    left = srow.due - take
+                    left = due - take
                     if left <= 0 or srow.due_on < run.as_of:
                         continue
                     i = place(max(srow.due_on, h_start))
                     if i is None:
-                        beyond += left
+                        beyond += calc.q(left)
                         continue
-                    share = left / srow.due if srow.due else Decimal(0)
-                    flows[i].principal += calc.q(srow.principal * share)
-                    flows[i].interest += calc.q(srow.interest * share)
-                    flows[i].fees += calc.q(srow.fees * share)
+                    share = left / due
+                    flows[i].principal += calc.q(p * share)
+                    flows[i].interest += calc.q(n * share)
+                    flows[i].fees += calc.q(fee * share)
             st = await self.session.scalar(
                 text(
                     "SELECT restricted_cash_percent FROM forecast_settings WHERE project_id = :p AND organization_id = :o"
@@ -842,7 +859,20 @@ async def process_jobs(session: Any, *, limit: int = 20) -> dict[str, int]:
                         project_id=job.project_id, forecast_id=row.id, as_of=run.as_of,
                         calculated_at=row.generated_at, pinned=not rolling, scenario_id=run.scenario_id,
                         source_fingerprint=row.fingerprint, source_versions=row.source_versions,
-                        assumptions={"run": job.params, "scenario": scenario},
+                        assumptions={
+                            "run": job.params, "scenario": scenario,
+                            # what the calculation actually applied, kept so a financing and an
+                            # operations-only version compare on recorded facts (RC4 final.2)
+                            "financing": {
+                                "requested": bool(run.include_financing),
+                                "effective": bool(run.include_financing and (
+                                    scenario is None or scenario.get("include_financing", True)
+                                )),
+                                "debt_service_basis": "drawn_share_of_sanction",
+                                "fees_basis": "as_scheduled",
+                                "reserve": run.reserve,
+                            },
+                        },
                         trigger=job.trigger, parent_id=job.parent_id,
                     )  # fmt: skip
             job.state, job.result_id, job.error, job.locked_at = "succeeded", row.id, None, None
@@ -945,11 +975,17 @@ async def sweep_stale(
         stmt = stmt.where(FpnaForecast.project_id == project_id)
     from app.modules.forecast.interface import is_rolling
 
+    snapshots = list(await session.scalars(stmt))
+    # only the projects these (at most 500) snapshots belong to, never the whole projects table
+    ids = list({f.project_id for f in snapshots})
     zones = {
-        r.id: r.timezone for r in await session.execute(text("SELECT id, timezone FROM projects"))
+        r.id: r.timezone
+        for r in await session.execute(
+            text("SELECT id, timezone FROM projects WHERE id = ANY(:ids)"), {"ids": ids}
+        )
     }
     groups: dict[tuple[str, str], list[FpnaForecast]] = {}
-    for f in await session.scalars(stmt):
+    for f in snapshots:
         shown = dict(f.run)
         zone = zones.get(f.project_id)
         if zone and is_rolling(date.fromisoformat(str(f.run["as_of"])), f.generated_at, zone):

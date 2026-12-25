@@ -552,6 +552,13 @@ class PlanRulesService:
                 }
             )
             await self._validate(org, project_id, merged)
+            # D-03: a condition a person chose stays while what it waits for is unchanged; it is
+            # derived again only when the scope or the milestone/work package changes.
+            same_subject = (now.scope, now.milestone_id, now.wbs_id) == (
+                merged.scope,
+                merged.milestone_id,
+                merged.wbs_id,
+            )
             row.payment_plan_id, row.plan_version = merged.payment_plan_id, merged.plan_version
             row.sequence, row.trigger = merged.sequence, merged.trigger
             row.scope_kind, row.tower_id = merged.scope.kind, merged.scope.tower_id
@@ -559,7 +566,8 @@ class PlanRulesService:
             row.certificate_policy = merged.certificate_policy
             row.wbs_id, row.milestone_id = merged.wbs_id, merged.milestone_id
             row.percentage = Decimal(merged.percentage)
-            row.release_condition = await self._default_condition(org, project_id, merged)
+            if not same_subject:
+                row.release_condition = await self._default_condition(org, project_id, merged)
             row.version += 1
             await self.session.flush()
             add_audit(

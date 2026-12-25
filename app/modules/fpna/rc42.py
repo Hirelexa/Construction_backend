@@ -58,6 +58,26 @@ class Rc42TransferInput(Rc42):
     evidence_id: uuid.UUID | None = None
 
 
+class Rc42LegMatch(Rc42):
+    """One bank match of a transfer leg, linked by stable ids (the leg's cash row, the match, the bank
+    row), every status and reversal kept: the leg's full match history, oldest first."""
+
+    match_id: uuid.UUID
+    version: int
+    status: str
+    bank_row_id: uuid.UUID
+    bank_txn_date: date | None
+    bank_reference: str | None
+    amount: str  # the part of this match on the leg
+    reversal_of: uuid.UUID | None  # set when this match reverses an earlier one
+    reversed_by: uuid.UUID | None  # the reversal that undoes this match (pending or approved)
+    approval_id: uuid.UUID | None
+    created_by: uuid.UUID | None
+    submitted_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class Rc42Leg(Rc42):
     leg: Literal["source", "destination"]
     project_id: uuid.UUID
@@ -69,6 +89,7 @@ class Rc42Leg(Rc42):
     matched: str
     remaining: str
     stage: str | None
+    matches: list[Rc42LegMatch] = []
 
 
 class Rc42Transfer(Rc42):
@@ -220,8 +241,56 @@ class TransferMixin(SetupMixin):
             return "partially_reconciled"
         return "not_reconciled"
 
+    async def _leg_matches(
+        self, t: FpnaTransfer, cash_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, list[Rc42LegMatch]]:
+        """Every bank match touching the legs, by the leg's cash id (never a date window), with the
+        reversal that undoes each one. Bounded: a transfer has two legs and few matches."""
+        if not cash_ids:
+            return {}
+        rows = (
+            await self.session.execute(
+                text(
+                    "SELECT m.id, m.version, m.status, m.bank_row_id, m.reversal_of, m.approval_id,"
+                    " m.created_by, m.submitted_by, m.created_at, m.updated_at, p.cash_id, p.amount,"
+                    " l.txn_date, l.reference"
+                    " FROM fpna_match_parts p"
+                    " JOIN fpna_matches m ON m.id = p.match_id AND m.organization_id = p.organization_id"
+                    " LEFT JOIN bank_statement_lines l ON l.id = m.bank_row_id"
+                    " AND l.organization_id = m.organization_id"
+                    " WHERE p.organization_id = :o AND p.cash_id = ANY(:ids)"
+                    " ORDER BY m.created_at, m.id LIMIT 200"
+                ),
+                {"o": t.organization_id, "ids": cash_ids},
+            )
+        ).all()
+        ids = list({r.id for r in rows})
+        undone: dict[uuid.UUID, uuid.UUID] = {}
+        if ids:
+            for r in await self.session.execute(
+                text(
+                    "SELECT id, reversal_of FROM fpna_matches WHERE organization_id = :o"
+                    " AND reversal_of = ANY(:ids) AND status NOT IN ('cancelled', 'rejected')"
+                ),
+                {"o": t.organization_id, "ids": ids},
+            ):
+                undone[r.reversal_of] = r.id
+        out: dict[uuid.UUID, list[Rc42LegMatch]] = {}
+        for r in rows:
+            out.setdefault(r.cash_id, []).append(
+                Rc42LegMatch(
+                    match_id=r.id, version=r.version, status=r.status, bank_row_id=r.bank_row_id,
+                    bank_txn_date=r.txn_date, bank_reference=r.reference, amount=calc.text(r.amount),
+                    reversal_of=r.reversal_of, reversed_by=undone.get(r.id), approval_id=r.approval_id,
+                    created_by=r.created_by, submitted_by=r.submitted_by, created_at=r.created_at,
+                    updated_at=r.updated_at,
+                )  # fmt: skip
+            )
+        return out
+
     async def transfer_dto(self, t: FpnaTransfer) -> Rc42Transfer:
         cash = {c.project_id: c for c in await self._legs(t)}
+        matches = await self._leg_matches(t, [c.id for c in cash.values()])
         legs = []
         for name, pid, account, direction in (
             ("source", t.project_id, t.source_account_id, "out"),
@@ -240,6 +309,7 @@ class TransferMixin(SetupMixin):
                     matched=calc.text(c.matched if c else Decimal(0)),
                     remaining=calc.text(c.remaining if c else t.amount),
                     stage=c.stage if c else None,
+                    matches=matches.get(c.id, []) if c else [],
                 )  # fmt: skip
             )
         return Rc42Transfer(

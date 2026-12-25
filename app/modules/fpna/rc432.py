@@ -223,6 +223,7 @@ class PolicyMixin(VersionMixin):
         exclude: uuid.UUID | None = None,
     ) -> Rc432Validation:
         await self.project(caller, project_id)
+        await self._refuse_foreign_project(caller, project_id, body.project_id)
         d = _data(body)
         d["levels"] = _json_levels(body)
         issues = await pol.validate(self.session, caller.organization_id, d, exclude_key=exclude)
@@ -335,6 +336,21 @@ class PolicyMixin(VersionMixin):
         )  # a policy has few versions: newest first, no paging needed
         return Rc432PolicyPage(items=[self.policy_dto(caller, r) for r in rows], next_cursor=None)
 
+    async def _refuse_foreign_project(
+        self, caller: ModuleCaller, project_id: uuid.UUID, scope: uuid.UUID | None
+    ) -> None:
+        """A policy scoped to a project binds only a project of the caller's own organization; another
+        organization's project gets the same answer as one that does not exist, so nothing leaks. Policies are
+        administered for the whole organization from any of its projects (the list is not filtered by the
+        route's project), so a scope other than the route's project is allowed, behind the same project check
+        the route itself passes (the project in the caller's organization, under the caller's grants)."""
+        if scope is None or scope == project_id:
+            return
+        try:
+            await self.project(caller, scope)
+        except NotFoundError:
+            raise UnprocessableError("That project is not in this organization.") from None
+
     async def _refuse_if_invalid(
         self, caller: ModuleCaller, body: Rc432PolicyInput, exclude: uuid.UUID | None
     ) -> None:
@@ -380,6 +396,7 @@ class PolicyMixin(VersionMixin):
         await self.project(caller, project_id)
 
         async def work() -> tuple[int, Rc432Policy]:
+            await self._refuse_foreign_project(caller, project_id, body.project_id)
             await self._refuse_if_invalid(caller, body, None)
             row = FpnaApprovalPolicy(
                 organization_id=caller.organization_id, policy_key=uuid.uuid4(), version=1, status="draft",
@@ -417,6 +434,7 @@ class PolicyMixin(VersionMixin):
 
         async def work() -> tuple[int, Rc432Policy]:
             row = await self._policy(caller, pid, lock=True)
+            await self._refuse_foreign_project(caller, project_id, body.project_id)
             await self._refuse_if_invalid(caller, body, row.policy_key)
             if row.status == "draft":
                 self._fill(row, body, caller.context.actor_id)
@@ -503,6 +521,8 @@ class PolicyMixin(VersionMixin):
                     escalation=None if not row.escalation else Rc432Escalation.model_validate(row.escalation),
                     delegation_allowed=row.delegation_allowed, effective_from=row.effective_from, expires_on=row.expires_on, reason=row.reason,
                 )  # fmt: skip
+                # a draft saved before the project check existed is checked again before it can bind anything
+                await self._refuse_foreign_project(caller, project_id, row.project_id)
                 await self._refuse_if_invalid(caller, inp, row.policy_key)
                 for old in await self.session.scalars(
                     select(FpnaApprovalPolicy).where(

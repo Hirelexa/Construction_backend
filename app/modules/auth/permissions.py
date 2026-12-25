@@ -92,7 +92,8 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     ),
     # Financial planning, budgets, treasury and forecasting (RC4). Preparing and deciding
     # are separate grants; the workflow still checks the assigned level and refuses self-approval.
-    "fpna_access": ("view", "organization", "all_departments"),
+    # ``impact``: the read-only access-impact review of the department migration (D-11).
+    "fpna_access": ("view", "organization", "all_departments", "impact"),
     "fpna_dashboard": ("view",),
     "fpna_budget": ("view", "edit", "submit", "act"),
     "fpna_transfer": ("view", "create", "submit", "act"),
@@ -111,6 +112,9 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "fpna_setup": ("view", "manage"),
     # RC4.3.2: approval limits and unused-budget policies as data.
     "fpna_policy": ("view", "manage"),
+    # RC4 final.2: automation, separate from financial insight access. ``view`` reads the runs, ``run``
+    # starts them, ``manage`` configures automation (and includes both). None of them reads insights.
+    "fpna_automation": ("view", "run", "manage"),
     # RC4.2: money moved between two projects of the organization (approved, recorded, reconciled).
     "fpna_fundtransfer": ("view", "create", "act", "record", "reverse"),
     "hrms": (

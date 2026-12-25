@@ -848,6 +848,8 @@ class MiscMixin(InsightMixin):
                     scope=body.scope,
                     format=body.format,
                     view_grant=EXPORT_GRANT[body.report],
+                    departments=None if limit_to is None else sorted(str(d) for d in limit_to),
+                    scope_recorded=True,
                 )
             )
             self.audit(

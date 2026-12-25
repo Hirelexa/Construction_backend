@@ -760,6 +760,11 @@ class FpnaExportFile(Rc4Row):
     scope: Mapped[str | None] = mapped_column(String(12))
     format: Mapped[str | None] = mapped_column(String(4))
     view_grant: Mapped[str | None] = mapped_column(String(60))  # the grant the report itself needs
+    # The department scope it was prepared under (0139): the sorted department ids for a limited person,
+    # None for every department. ``scope_recorded`` is false on files made before it was recorded, which
+    # therefore fail closed for limited readers.
+    departments: Mapped[list[str] | None] = mapped_column(JSONB)
+    scope_recorded: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
 
 
 class FpnaPreview(Rc4Row):
@@ -930,7 +935,11 @@ class FpnaCollectionRevision(Rc4Row):
     in ``fpna_cash.planned_on``."""
 
     __tablename__ = "fpna_collection_revisions"
-    __table_args__ = (Index("ix_fpna_collection_revisions_cash", "cash_id", "created_at", "id"),)
+    __table_args__ = (
+        _project("fpna_collection_revisions"),
+        Index("ix_fpna_collection_revisions_cash", "cash_id", "created_at", "id"),
+        Index("ix_fpna_collection_revisions_project", "project_id"),
+    )
 
     organization_id: Mapped[uuid.UUID] = _org()
     project_id: Mapped[uuid.UUID] = mapped_column(Uuid)
@@ -985,6 +994,8 @@ class FpnaPolicyBinding(Rc4Row):
 
     __tablename__ = "fpna_policy_bindings"
     __table_args__ = (
+        _project("fpna_policy_bindings"),
+        Index("ix_fpna_policy_bindings_project", "project_id"),
         UniqueConstraint(
             "source_type", "source_id", "source_version", name="uq_fpna_policy_bindings_source"
         ),
@@ -1095,6 +1106,7 @@ class FpnaAutomationRun(Rc4Row):
 
     __tablename__ = "fpna_automation_runs"
     __table_args__ = (
+        _project("fpna_automation_runs"),
         CheckConstraint(_in("status", ("succeeded", "failed", "skipped")), name="status"),
         UniqueConstraint(
             "organization_id", "project_id", "rule", "period", name="uq_fpna_automation_period"

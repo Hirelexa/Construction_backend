@@ -173,6 +173,8 @@ class MoveMixin(BudgetMixin):
             await ledger.check_pool_release(
                 self.session, project_id, data.kind, data.reason, authority, adjustment_id
             )
+        if data.kind == "reserve":
+            await self._check_reserve_direction(data, plans, reserve, adjustment_id)
         frozen_now = await carry.frozen_by_key(self.session, project_id)
         for leg in legs:
             ident = (leg.plan_id, leg.line_key, calc.first_of(leg.month))
@@ -193,6 +195,53 @@ class MoveMixin(BudgetMixin):
                     f"{calc.month_key(ident[2])} has only {calc.text(ceiling)} that can move."
                 )
         return list(rows_before.values()), plans
+
+    async def _check_reserve_direction(
+        self,
+        data: Rc4MoveInput,
+        plans: dict[uuid.UUID, FpnaPlan],
+        reserve: Decimal,
+        adjustment_id: uuid.UUID | None,
+    ) -> None:
+        """A retain only takes authority out of months, and a release only puts back what is held.
+
+        Without this a "release" of reserve nobody ever held would create authority from nothing."""
+        deltas = [calc.dec(x.delta) for x in data.legs]
+        if reserve > 0:
+            if any(d > 0 for d in deltas):
+                raise PolicyMissingError(
+                    "Holding authority in reserve takes it out of months only."
+                )
+            return
+        if any(d < 0 for d in deltas):
+            raise PolicyMissingError("Releasing a reserve puts authority back into months only.")
+        roots = {p.root_id for p in plans.values()}
+        in_roots = select(FpnaAdjustmentLeg.adjustment_id).where(
+            FpnaAdjustmentLeg.plan_id.in_(select(FpnaPlan.id).where(FpnaPlan.root_id.in_(roots)))
+        )
+        base = select(func.coalesce(func.sum(FpnaAdjustment.reserve_delta), 0)).where(
+            FpnaAdjustment.kind == "reserve",
+            FpnaAdjustment.id.in_(in_roots),
+            FpnaAdjustment.id != (adjustment_id or uuid.UUID(int=0)),
+        )
+        approved = Decimal(
+            await self.session.scalar(base.where(FpnaAdjustment.status == "approved")) or 0
+        )
+        waiting = Decimal(
+            await self.session.scalar(
+                base.where(
+                    FpnaAdjustment.status.in_(("draft", "submitted")),
+                    FpnaAdjustment.reserve_delta < 0,
+                )
+            )
+            or 0
+        )  # releases already asked for
+        free = approved + waiting
+        if -reserve > free:
+            raise OverAllocatedError(
+                f"Only {calc.text(max(Decimal(0), free))} is held in reserve for this budget; "
+                f"{calc.text(-reserve)} cannot be released."
+            )
 
     async def _with_legs(self, rows: list[Any], legs: list[Rc4Leg]) -> list[Any]:
         by = {(x.plan_id, x.line_key, calc.first_of(x.month)): calc.dec(x.delta) for x in legs}

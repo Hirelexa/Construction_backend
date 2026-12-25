@@ -48,6 +48,15 @@ from app.modules.planhub.actions import close_action
 from app.modules.planhub.models import PlanningApprovalBinding
 from app.modules.workflows.choices import SubjectType
 
+# A contractor bill's own stage, whatever its payment date: only an approved bill is expenditure;
+# one still being verified is a commitment (the same mapping as the contractor outflow adapter).
+_INVOICE_BASE = {
+    "approved": "approved",
+    "records_verified": "certified",
+    "manpower_verified": "committed",
+    "submitted": "committed",
+}
+
 LIVE = ("draft", "submitted", "returned", "approved", "active")
 SOURCE = "fpna_plan"
 
@@ -683,11 +692,69 @@ class BudgetMixin(Rc4Base):
             return "payroll"
         return source_type
 
+    async def _incurred(
+        self, organization_id: uuid.UUID, obligations: list[Any]
+    ) -> dict[tuple[str, uuid.UUID], tuple[date, str | None]]:
+        """The month an unpaid obligation belongs to, and its own category, read from its record.
+
+        The outflow adapters date an unpaid amount by when the *cash* is expected: an overdue one is
+        moved to the cutoff, and its category becomes ``overdue``. A budget is used when the cost is
+        incurred, so utilization must not move with the cutoff of the query (an April bill is April's,
+        asked in April, May or December), and an overdue commitment is still a commitment, never
+        consumption. Bounded: only the ids the adapters returned for this project, in four queries.
+        """
+        wanted: dict[str, set[uuid.UUID]] = {}
+        for ob in obligations:
+            if ob.direction == "out" and not ob.is_cash and ob.category != "actual":
+                wanted.setdefault(ob.source_type, set()).add(ob.source_id)
+        found: dict[tuple[str, uuid.UUID], tuple[date, str | None]] = {}
+        invoices = wanted.get("contractor_invoice", set()) | wanted.get(
+            "contractor_retention", set()
+        )
+        if invoices:
+            for r in await self.session.execute(
+                text(
+                    "SELECT id, period_end, status FROM contractor_invoices WHERE organization_id = :o AND id = ANY(:i)"
+                ),
+                {"o": organization_id, "i": list(invoices)},
+            ):
+                base = _INVOICE_BASE.get(r.status)
+                found[("contractor_invoice", r.id)] = (r.period_end, base)
+                found[("contractor_retention", r.id)] = (r.period_end, "committed")
+        if wanted.get("contractor_payment"):
+            for r in await self.session.execute(
+                text(
+                    "SELECT x.id, i.period_end FROM contractor_payments x JOIN contractor_invoices i ON i.id = x.invoice_id AND i.organization_id = x.organization_id WHERE x.organization_id = :o AND x.id = ANY(:i)"
+                ),
+                {"o": organization_id, "i": list(wanted["contractor_payment"])},
+            ):
+                found[("contractor_payment", r.id)] = (r.period_end, None)
+        if wanted.get("labour_cost"):
+            for r in await self.session.execute(
+                text(
+                    "SELECT id, period FROM labour_cost_entries WHERE organization_id = :o AND id = ANY(:i)"
+                ),
+                {"o": organization_id, "i": list(wanted["labour_cost"])},
+            ):
+                found[("labour_cost", r.id)] = (r.period, "committed")
+        if wanted.get("payroll_run"):
+            for r in await self.session.execute(
+                text(
+                    "SELECT id, pay_month FROM hrms_pay_runs WHERE organization_id = :o AND id = ANY(:i)"
+                ),
+                {"o": organization_id, "i": list(wanted["payroll_run"])},
+            ):
+                found[("payroll_run", r.id)] = (r.pay_month, None)
+        return found
+
     async def used(
         self, project_id: uuid.UUID, organization_id: uuid.UUID, start: date, as_of: date
     ) -> tuple[dict[tuple[tuple[Any, ...], date], calc.Use], int]:
         """Consumed, committed and cleared by (department, cost centre, category, campaign) and month,
-        from the outflow adapters. Returns also how many source records no mapping covers."""
+        from the outflow adapters. Returns also how many source records no mapping covers.
+
+        Cash counts in the month it moved; an unpaid amount in the month its cost was incurred (see
+        ``_incurred``), so the figures of a month do not depend on the date they are asked on."""
         from app.modules.forecast import outflows as fo
         from app.modules.forecast import sources as fs
 
@@ -706,6 +773,7 @@ class BudgetMixin(Rc4Base):
             self.session, organization_id, project_id, start, as_of, out, skip=None
         )
         maps = await self._mappings(project_id)
+        incurred = await self._incurred(organization_id, out.obligations)
         table: dict[tuple[tuple[Any, ...], date], calc.Use] = {}
         unmapped = 0
         for ob in out.obligations:
@@ -713,9 +781,15 @@ class BudgetMixin(Rc4Base):
                 continue
             module = self._module_of(ob.source_type)
             m = maps.get((module, ob.source_id)) or maps.get((module, None))
-            when = ob.actual_on or ob.expected_on or ob.contract_due_on or as_of
             if ob.category in ("planned", None) and not ob.is_cash:
                 continue  # a budget or an estimate alone is neither spend nor commitment
+            category = ob.category
+            if ob.is_cash or ob.category == "actual":
+                when = ob.actual_on or ob.expected_on or ob.contract_due_on or as_of
+            else:
+                day, base = incurred.get((ob.source_type, ob.source_id), (None, None))
+                when = day or ob.expected_on or ob.contract_due_on or as_of
+                category = base or ob.category
             if m is None:
                 unmapped += 1
                 continue
@@ -725,13 +799,13 @@ class BudgetMixin(Rc4Base):
             )
             use = table.setdefault(key, calc.Use())
             amount = ob.amount
-            if ob.is_cash or ob.category == "actual":
+            if ob.is_cash or category == "actual":
                 use.consumed += amount
                 use.cleared_cash += amount
-            elif ob.category in ("approved", "scheduled", "overdue"):
+            elif category in ("approved", "scheduled", "overdue"):
                 use.consumed += amount
                 use.unpaid_in_consumed += amount
-            elif ob.category in ("committed", "certified"):
+            elif category in ("committed", "certified"):
                 use.open_commitments += amount
             use.sources.append(
                 source(
