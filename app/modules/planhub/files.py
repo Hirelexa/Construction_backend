@@ -181,7 +181,11 @@ class PlanningFiles:
         return row
 
     async def _check_export_access(
-        self, caller: ModuleCaller, project_id: uuid.UUID, export: Any, uploaded_by: uuid.UUID | None
+        self,
+        caller: ModuleCaller,
+        project_id: uuid.UUID,
+        export: Any,
+        uploaded_by: uuid.UUID | None,
     ) -> None:
         """The creator's own export is read while their access still covers it: the export grant,
         the grant of the report itself and, for a person limited to departments, only a file whose
@@ -212,6 +216,10 @@ class PlanningFiles:
         org = caller.organization_id
         await require_project(self.session, org, project_id)
         row = await self._row(org, project_id, document_id)
+        if row.purpose not in READ_PERMISSION:
+            # RC5 evidence and procurement exports are read only through the procurement file and
+            # export routes, which recheck the record's own scope: never through this one.
+            raise NotFoundError("File not found.")
         needed = READ_PERMISSION[row.purpose]
         if row.purpose == "export":
             # A financial planning export is read with its own grant, only until it expires, and

@@ -27,6 +27,26 @@ class SubjectType(StrEnum):
     FPNA_MATCH = "fpna_match"
     FPNA_CLOSURE = "fpna_closure"
     FPNA_TRANSFER = "fpna_transfer"
+    # Procurement and accounts payable (RC5): each document kind is approved as a record.
+    PROCUREMENT_POLICY = "procurement_policy"
+    PROCUREMENT_VENDOR = "procurement_vendor"
+    PROCUREMENT_BENEFICIARY = "procurement_beneficiary"
+    PROCUREMENT_ITEM = "procurement_item"
+    PROCUREMENT_STORE = "procurement_store"
+    PROCUREMENT_REQUISITION = "procurement_requisition"
+    PROCUREMENT_RFQ = "procurement_rfq"
+    PROCUREMENT_QUOTE = "procurement_quote"
+    PROCUREMENT_AWARD = "procurement_award"
+    PROCUREMENT_ORDER = "procurement_order"
+    PROCUREMENT_RECEIPT = "procurement_receipt"
+    PROCUREMENT_INSPECTION = "procurement_inspection"
+    PROCUREMENT_RETURN = "procurement_return"
+    PROCUREMENT_STOCK = "procurement_stock"
+    PROCUREMENT_INVOICE = "procurement_invoice"
+    PROCUREMENT_ADJUSTMENT = "procurement_adjustment"
+    PROCUREMENT_ADVANCE = "procurement_advance"
+    PROCUREMENT_PAYMENT = "procurement_payment"
+    PROCUREMENT_SETTLEMENT = "procurement_settlement"
 
 
 SUBJECT_LABELS: dict[SubjectType, str] = {
@@ -47,6 +67,25 @@ SUBJECT_LABELS: dict[SubjectType, str] = {
     SubjectType.FPNA_MATCH: "Bank match",
     SubjectType.FPNA_CLOSURE: "Month close",
     SubjectType.FPNA_TRANSFER: "Transfer between projects",
+    SubjectType.PROCUREMENT_POLICY: "Procurement policy",
+    SubjectType.PROCUREMENT_VENDOR: "Supplier",
+    SubjectType.PROCUREMENT_BENEFICIARY: "Supplier bank beneficiary",
+    SubjectType.PROCUREMENT_ITEM: "Catalogue item",
+    SubjectType.PROCUREMENT_STORE: "Store",
+    SubjectType.PROCUREMENT_REQUISITION: "Purchase requisition",
+    SubjectType.PROCUREMENT_RFQ: "Request for quotation",
+    SubjectType.PROCUREMENT_QUOTE: "Supplier quotation",
+    SubjectType.PROCUREMENT_AWARD: "Quotation award",
+    SubjectType.PROCUREMENT_ORDER: "Purchase order",
+    SubjectType.PROCUREMENT_RECEIPT: "Goods or service receipt",
+    SubjectType.PROCUREMENT_INSPECTION: "Quality inspection",
+    SubjectType.PROCUREMENT_RETURN: "Supplier return",
+    SubjectType.PROCUREMENT_STOCK: "Stock document",
+    SubjectType.PROCUREMENT_INVOICE: "Supplier invoice",
+    SubjectType.PROCUREMENT_ADJUSTMENT: "Supplier credit or debit note",
+    SubjectType.PROCUREMENT_ADVANCE: "Supplier advance",
+    SubjectType.PROCUREMENT_PAYMENT: "Supplier payment proposal",
+    SubjectType.PROCUREMENT_SETTLEMENT: "Supplier settlement",
 }
 
 PLANNING_SUBJECTS = frozenset(
@@ -63,6 +102,25 @@ PLANNING_SUBJECTS = frozenset(
         SubjectType.FPNA_MATCH.value,
         SubjectType.FPNA_CLOSURE.value,
         SubjectType.FPNA_TRANSFER.value,
+        SubjectType.PROCUREMENT_POLICY.value,
+        SubjectType.PROCUREMENT_VENDOR.value,
+        SubjectType.PROCUREMENT_BENEFICIARY.value,
+        SubjectType.PROCUREMENT_ITEM.value,
+        SubjectType.PROCUREMENT_STORE.value,
+        SubjectType.PROCUREMENT_REQUISITION.value,
+        SubjectType.PROCUREMENT_RFQ.value,
+        SubjectType.PROCUREMENT_QUOTE.value,
+        SubjectType.PROCUREMENT_AWARD.value,
+        SubjectType.PROCUREMENT_ORDER.value,
+        SubjectType.PROCUREMENT_RECEIPT.value,
+        SubjectType.PROCUREMENT_INSPECTION.value,
+        SubjectType.PROCUREMENT_RETURN.value,
+        SubjectType.PROCUREMENT_STOCK.value,
+        SubjectType.PROCUREMENT_INVOICE.value,
+        SubjectType.PROCUREMENT_ADJUSTMENT.value,
+        SubjectType.PROCUREMENT_ADVANCE.value,
+        SubjectType.PROCUREMENT_PAYMENT.value,
+        SubjectType.PROCUREMENT_SETTLEMENT.value,
     }
 )
 # What a project must configure before it can go live; planning approvals are optional setup.

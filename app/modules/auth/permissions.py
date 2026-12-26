@@ -112,11 +112,37 @@ _MODULE_ACTIONS: dict[str, tuple[str, ...]] = {
     "fpna_setup": ("view", "manage"),
     # RC4.3.2: approval limits and unused-budget policies as data.
     "fpna_policy": ("view", "manage"),
-    # RC4 final.2: automation, separate from financial insight access. ``view`` reads the runs, ``run``
-    # starts them, ``manage`` configures automation (and includes both). None of them reads insights.
+    # RC4 final.2: automation, separate from financial insight access. ``view`` reads the runs,
+    # ``run`` starts them, ``manage`` configures automation (and includes both). None of them reads
+    # insights.
     "fpna_automation": ("view", "run", "manage"),
     # RC4.2: money moved between two projects of the organization (approved, recorded, reconciled).
     "fpna_fundtransfer": ("view", "create", "act", "record", "reverse"),
+    # Procurement and accounts payable (RC5): the keys the shared RC5 contract names, one module per
+    # domain. Submitting, deciding, posting and releasing are separate keys (maker-checker).
+    "procurement_access": ("view",),
+    "procurement_adjust": ("view", "edit", "submit", "act", "post"),
+    "procurement_ap": ("view",),
+    "procurement_approval": ("view",),
+    "procurement_audit": ("view",),
+    "procurement_beneficiary": ("view", "submit", "act", "suspend", "create", "verify"),
+    "procurement_catalogue": ("view", "edit", "submit", "act", "activate", "suspend"),
+    "procurement_dashboard": ("view",),
+    "procurement_exception": ("view", "act"),
+    "procurement_file": ("view", "upload"),
+    "procurement_invoice": ("view", "edit", "submit", "act", "post", "dispute", "resolve"),
+    "procurement_order": ("view", "edit", "submit", "act", "issue", "close"),
+    "procurement_payment": ("view", "edit", "submit", "act", "schedule", "control"),
+    "procurement_quality": ("view", "edit", "submit", "act", "post"),
+    "procurement_quote": ("view", "edit", "submit", "act"),
+    "procurement_receive": ("view", "edit", "submit", "act", "post"),
+    "procurement_report": ("export",),
+    "procurement_request": ("view", "edit", "submit", "act", "close"),
+    "procurement_settle": ("view", "edit", "submit", "act", "post"),
+    "procurement_setup": ("view", "edit", "submit", "act", "activate", "suspend", "manage"),
+    "procurement_sourcing": ("view", "edit", "submit", "act", "issue", "close"),
+    "procurement_stock": ("view", "edit", "submit", "act", "post"),
+    "procurement_vendor": ("view", "edit", "submit", "act", "activate", "suspend"),
     "hrms": (
         "view",
         "manage",

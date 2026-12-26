@@ -107,6 +107,7 @@ from app.modules.planhub.actions import escalate_overdue as escalate_late_action
 from app.modules.planhub.actions import raise_overdue_collections
 from app.modules.planhub.files import scan_pending as scan_planning_files
 from app.modules.planhub.rbac import apply_mapping
+from app.modules.procurement.common import consumers as _procurement_consumers  # noqa: F401  (outbox handlers)
 from app.modules.sales.interface import visits_soon
 from app.modules.workflows.interface import escalate_overdue
 

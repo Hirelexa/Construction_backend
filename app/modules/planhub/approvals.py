@@ -58,9 +58,12 @@ async def request_approval(
     source_version: int,
     reference: str,
     note: str | None,
+    workflow_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
-    """Put this version of the record through its workflow and bind the two. No commit."""
-    workflow_id = await workflow_id_for(session, auth.organization_id, project_id, subject)
+    """Put this version of the record through its workflow and bind the two. No commit. A caller
+    that resolved the workflow itself (a procurement policy pins one) passes ``workflow_id``."""
+    if workflow_id is None:
+        workflow_id = await workflow_id_for(session, auth.organization_id, project_id, subject)
     if workflow_id is None:
         raise ApprovalUnavailableError
     facts = await submit_request_uncommitted(

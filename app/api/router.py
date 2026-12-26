@@ -51,6 +51,7 @@ from app.modules.partners.router import router as partners_router
 from app.modules.planhub.router import router as planhub_router
 from app.modules.planning.router import router as planning_router
 from app.modules.preferences.router import router as preferences_router
+from app.modules.procurement.router import router as procurement_router
 from app.modules.projects.router import router as projects_router
 from app.modules.readiness.router import router as readiness_router
 from app.modules.sales.plan_rc3_router import router as sales_plan_rc3_router
@@ -84,6 +85,7 @@ api_router.include_router(rc41_router)
 api_router.include_router(rc42_router)
 api_router.include_router(rc43_router)
 api_router.include_router(rc432_router)
+api_router.include_router(procurement_router)
 api_router.include_router(lead_sources_router)
 api_router.include_router(org_leads_router)
 api_router.include_router(leads_router)

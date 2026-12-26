@@ -43,6 +43,16 @@ FILE_PURPOSES = (
     "debt_evidence",
     "transfer_evidence",
     "export",
+    # RC5 procurement evidence and report files (read only through the procurement routes)
+    "rc5_vendor",
+    "rc5_quote",
+    "rc5_order",
+    "rc5_receipt",
+    "rc5_inspection",
+    "rc5_invoice",
+    "rc5_payment",
+    "rc5_other",
+    "rc5_export",
 )
 SCAN_STATES = ("pending", "clean", "infected")
 EVENT_STATES = ("pending", "processed", "failed", "ignored")

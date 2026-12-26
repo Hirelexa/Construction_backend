@@ -371,12 +371,21 @@ class CashMixin(DebtMixin):
         }
         seen: set[str] = set()
         for ob in out.obligations:
+            if ob.stage == "procurement_cash":
+                continue  # a supplier settlement's own cash row (``procurement:`` key), cleared by matches
             key = str(ob.id)
             seen.add(key)
             module = self._module_of(ob.source_type)
             m = maps.get((module, ob.source_id)) or maps.get((module, None))
             dims = (
-                None
+                {
+                    "department_id": str(ob.dims[0]),
+                    "cost_center_id": str(ob.dims[1]),
+                    "category_id": str(ob.dims[2]),
+                    "campaign_id": str(ob.dims[3]) if ob.dims[3] else None,
+                }
+                if ob.dims is not None
+                else None
                 if m is None
                 else {
                     "department_id": str(m.department_id),
@@ -448,7 +457,7 @@ class CashMixin(DebtMixin):
                 row.digest != digest
                 or (
                     row.stage == "reversed"
-                    and not key.startswith(("debt:", "transfer:", "assumption:"))
+                    and not key.startswith(("debt:", "transfer:", "assumption:", "procurement:"))
                 )
             ) and row.matched == 0:  # money cleared through a match is not rewritten; a source that
                 # lists an obligation again (an earlier day's view) brings it back
@@ -488,7 +497,7 @@ class CashMixin(DebtMixin):
             if (
                 key not in seen
                 and row.stage not in ("cleared", "reversed")
-                and not key.startswith(("debt:", "transfer:", "assumption:"))
+                and not key.startswith(("debt:", "transfer:", "assumption:", "procurement:"))
                 and row.matched == 0
             ):
                 row.stage, row.remaining, row.version = (

@@ -31,18 +31,6 @@ from app.modules.forecast.sources import Loaded, Status, _oid
 # What the ERP does not have at all. Each names the module that would have to exist.
 MISSING = (
     (
-        "procurement",
-        "Dependency: a procurement module. Purchase orders are not recorded in this ERP, so committed material spend is unknown.",
-    ),
-    (
-        "supplier_payment_schedules",
-        "Dependency: a procurement module. Supplier payment schedules are not recorded in this ERP.",
-    ),
-    (
-        "vendor_invoices",
-        "Dependency: an accounts-payable module. Invoices from suppliers and vendors other than contractors are not recorded; only payments entered as expenses are counted, as paid.",
-    ),
-    (
         "other_liabilities",
         "Dependency: a liabilities register. Statutory fees, land consideration and legal obligations carry no amounts and no paid status in this ERP, so they are not forecast.",
     ),
@@ -59,6 +47,7 @@ OUTFLOW_SOURCES = (
     "refunds",
     "loan_interest",
     "loan_repayments",
+    "procurement",
     *(m[0] for m in MISSING),
 )
 
@@ -111,6 +100,7 @@ async def load_outflows(
     await _payroll(session, org, project_id, as_of, date_from, date_to, since, out)
     await _marketing_budget(session, org, project_id, as_of, date_from, date_to, out)
     await _loan_interest(session, org, project_id, as_of, date_from, date_to, out)
+    await _procurement(session, org, project_id, as_of, out)
     for source, why in MISSING:
         out.statuses.append(Status(source, "missing", why))
     return matched
@@ -609,4 +599,116 @@ async def _loan_interest(
             if loans
             else None,
         )
+    )
+
+
+# The RC5 obligation projection holds each supplier obligation portion once, with its stage replaced
+# at source (an earmark becomes a commitment, a commitment becomes billed consumption, consumption is
+# recorded and then cleared). Each portion is read here as up to four parts that never overlap:
+# open commitment, billed but not yet paid, recorded (pending bank) and bank-cleared cash.
+# Earmarks of approved requisitions are not RC4 commitments and are left out. The recorded and
+# cleared parts are already rows of the RC4 cash register (written when a settlement is posted and
+# cleared only by approved bank matches), so the cash rebuild skips them (stage ``procurement_cash``).
+PROCUREMENT_CASH = "procurement_cash"
+
+
+async def _procurement(
+    session: AsyncSession, org: uuid.UUID, project_id: uuid.UUID, as_of: date, out: Loaded
+) -> None:
+    rows = (
+        await session.execute(
+            text(
+                "SELECT o.id, o.obligation_key, o.source_kind, o.source_id, o.source_version, o.committed,"
+                " o.consumed, o.recorded, o.cleared, o.expected_on, o.due_on, o.planned_on, o.budget_month,"
+                " o.updated_at, l.department_id, l.cost_center_id, l.category_id, l.campaign_id"
+                " FROM procurement_obligations o LEFT JOIN fpna_plan_lines l ON l.plan_id = o.budget_plan_id"
+                " AND l.key = o.budget_line_key AND l.organization_id = o.organization_id"
+                " WHERE o.project_id = :p AND o.organization_id = :o AND o.closed IS FALSE"
+                " AND (o.committed > 0 OR o.consumed > 0 OR o.recorded > 0 OR o.cleared > 0)"
+                " ORDER BY o.obligation_key LIMIT 20000"
+            ),
+            {"p": project_id, "o": org},
+        )
+    ).all()
+    unmapped = 0
+    for r in rows:
+        dims = (
+            (r.department_id, r.cost_center_id, r.category_id, r.campaign_id)
+            if r.department_id is not None
+            else None
+        )
+        unmapped += dims is None
+        month = r.budget_month
+        common: dict[str, Any] = {
+            "direction": "out",
+            "source_type": f"procurement_{r.source_kind}",
+            "source_id": r.source_id,
+            "source_version": r.source_version,
+            "dims": dims,
+            "budget_month": month,
+            "planned_on": r.planned_on,
+        }
+        committed = Decimal(r.committed)
+        billed = max(Decimal(0), Decimal(r.consumed) - Decimal(r.recorded))
+        pending = max(Decimal(0), Decimal(r.recorded) - Decimal(r.cleared))
+        cleared = Decimal(r.cleared)
+        if committed > 0:
+            out.obligations.append(
+                Obligation(
+                    id=_oid("procurement", r.obligation_key, "committed"),
+                    stage="procurement",
+                    amount=money(committed),
+                    expected_on=max(r.expected_on or as_of, as_of),
+                    contract_due_on=r.expected_on,
+                    category="committed",
+                    explanation=f"{r.obligation_key}: open purchase commitment",
+                    **common,
+                )
+            )
+        if billed > 0:
+            due = r.due_on or r.expected_on
+            out.obligations.append(
+                Obligation(
+                    id=_oid("procurement", r.obligation_key, "billed"),
+                    stage="procurement",
+                    amount=money(billed),
+                    expected_on=max(due or as_of, as_of),
+                    contract_due_on=due,
+                    category="overdue" if due is not None and due < as_of else "approved",
+                    explanation=f"{r.obligation_key}: supplier bill not yet paid",
+                    **common,
+                )
+            )
+        if pending > 0:
+            out.obligations.append(
+                Obligation(
+                    id=_oid("procurement", r.obligation_key, "recorded"),
+                    stage=PROCUREMENT_CASH,
+                    amount=money(pending),
+                    expected_on=as_of,
+                    category="scheduled",
+                    explanation=f"{r.obligation_key}: paid, awaiting bank clearance",
+                    **common,
+                )
+            )
+        if cleared > 0:
+            out.obligations.append(
+                Obligation(
+                    id=_oid("procurement", r.obligation_key, "cleared"),
+                    stage=PROCUREMENT_CASH,
+                    amount=money(cleared),
+                    settled=money(cleared),
+                    actual_on=r.updated_at.date(),
+                    is_cash=True,
+                    category="actual",
+                    explanation=f"{r.obligation_key}: supplier payment cleared by the bank",
+                    **common,
+                )
+            )
+    out.statuses.append(
+        Status(
+            "procurement", "partial", f"{unmapped} procurement line(s) name no usable budget line."
+        )
+        if unmapped
+        else Status("procurement", "current")
     )

@@ -402,6 +402,19 @@ class MiscMixin(InsightMixin):
         )
         if m_pending:
             blockers.append(f"{m_pending} bank match(es) await a decision.")
+        # RC5: an unresolved blocking procurement control difference dated in the month (an unmatched
+        # or disputed bill, a return awaiting supplier credit, a settlement whose cash and allocation
+        # disagree) blocks the close. An ordinary open payable does not.
+        rc5 = await self.session.scalar(
+            text(
+                "SELECT count(*) FROM planning_exceptions WHERE project_id = :p AND organization_id = :o"
+                " AND source_type LIKE 'procurement_%' AND severity = 'blocking' AND status <> 'resolved'"
+                " AND created_at < :end"
+            ),
+            {"p": project_id, "o": caller.organization_id, "end": last + timedelta(days=1)},
+        )
+        if rc5:
+            blockers.append(f"{rc5} procurement control difference(s) are unresolved.")
         fc = await self.session.scalar(
             select(FpnaForecast)
             .where(FpnaForecast.project_id == project_id)

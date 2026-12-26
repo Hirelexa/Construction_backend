@@ -790,13 +790,19 @@ class BudgetMixin(Rc4Base):
                 day, base = incurred.get((ob.source_type, ob.source_id), (None, None))
                 when = day or ob.expected_on or ob.contract_due_on or as_of
                 category = base or ob.category
-            if m is None:
+            if ob.dims is not None:
+                # A procurement line names its own budget line and month: no mapping, and the month
+                # is the budget month it was charged to, whatever the cash dates say.
+                when = ob.budget_month or when
+                key = (ob.dims, date(when.year, when.month, 1))
+            elif m is None:
                 unmapped += 1
                 continue
-            key = (
-                (m.department_id, m.cost_center_id, m.category_id, m.campaign_id),
-                date(when.year, when.month, 1),
-            )
+            else:
+                key = (
+                    (m.department_id, m.cost_center_id, m.category_id, m.campaign_id),
+                    date(when.year, when.month, 1),
+                )
             use = table.setdefault(key, calc.Use())
             amount = ob.amount
             if ob.is_cash or category == "actual":

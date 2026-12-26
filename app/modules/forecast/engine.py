@@ -59,6 +59,10 @@ class Obligation:
     category: str | None = None
     # The date the plan or schedule gave, before any rolling forecast moved the expected date.
     planned_on: date | None = None
+    # Procurement (RC5) lines name their budget line themselves: the line's (department, cost
+    # centre, category, campaign) and the budget month, used instead of a source mapping.
+    dims: tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID | None] | None = None
+    budget_month: date | None = None
 
 
 @dataclass(frozen=True)

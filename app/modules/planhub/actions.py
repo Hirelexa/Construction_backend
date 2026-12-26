@@ -129,6 +129,13 @@ KINDS = {
         "Review a month close",
         "/crm/finance/fpna/approvals",
     ),
+    # Procurement and AP (RC5): the assigned reviewer opens the shared approvals queue; the decision
+    # itself is made by the record's own action, with its exact grant and the workflow's assignment.
+    "procurement_review": (
+        "procurement_approval:view",
+        "Review a procurement or payables record",
+        "/crm/finance/ap/approvals",
+    ),
 }
 
 
